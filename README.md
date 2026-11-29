@@ -32,7 +32,9 @@ Stutter Watch records system activity in the background and saves the context ar
 
 ## Android
 
-Android 10+ builds support Standard, Shizuku, and optional Root providers, Eco/Full recording modes, optional floating metrics, and local Perfetto trace analysis. See the [Android guide](docs/ANDROID.md).
+Android 10+ builds support Standard, Shizuku, and optional Root providers, Eco/Full recording modes, optional floating metrics, and local Perfetto trace analysis.
+
+While recording, you can mark a stutter directly in the app (**Mark stutter**), from the persistent recording notification (**Mark stutter**, **Pause**, **Stop**), or with the **Quick Settings tile** without leaving your current app. See the [Android guide](docs/ANDROID.md).
 
 <p>
   <img src="docs/images/android-monitor.png" width="240" alt="Android monitor">
@@ -42,8 +44,8 @@ Android 10+ builds support Standard, Shizuku, and optional Root providers, Eco/F
 
 ## Use
 
-1. Open Stutter Watch and leave it running.
-2. When a freeze happens, press **Ctrl+Shift+F12** or **Mark stutter**.
+1. Open Stutter Watch and leave it running (on Android, tap **Start recording**).
+2. When a freeze happens, press **Ctrl+Shift+F12** or **Mark stutter** (or use the notification / Quick Settings tile on Android).
 3. Open **Incidents** to view the recording.
 
 Closing the window keeps recording. **Quit** stops the application. History defaults to **500 MB / 24 hours**; bookmarked incidents are protected from rotation.

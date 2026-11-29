@@ -17,7 +17,7 @@ Stutter Watch for Android 10 and newer records locally, restores chart history, 
 
 FPS measures frames produced by the active app, rather than the display refresh rate. Availability depends on Android, the driver and the selected access provider. A static app can legitimately produce very few frames. Missed frame deadlines are recorded separately from long frame delays.
 
-Start recording explicitly. The notification provides Mark, Pause and Stop. Eco mode pauses expensive sources after the screen has been off for 30 seconds. Full mode keeps selected sources active while Android permits. Background restrictions and manufacturer autostart settings can affect both modes.
+Start recording explicitly. While recording, you can mark a stutter inside the app (**Mark stutter**), from the persistent recording notification (**Mark stutter**, **Pause**, **Stop**), or via the **Quick Settings tile**. Eco mode pauses expensive sources after the screen has been off for 30 seconds. Full mode keeps selected sources active while Android permits. Background restrictions and manufacturer autostart settings can affect both modes.
 
 The app uses no account and does not upload recordings. Detailed system traces can contain app and process names. Root is optional; Stutter Watch does not root or modify a phone.
 
