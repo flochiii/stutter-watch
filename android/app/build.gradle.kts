@@ -12,7 +12,7 @@ android {
         applicationId = "io.github.flochiii.stutterwatch"
         minSdk = 29
         targetSdk = 37
-        versionCode = 3
+        versionCode = 7
         versionName = "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -45,8 +45,10 @@ android {
     sourceSets.getByName("main") {
         jniLibs.directories.add(layout.buildDirectory.dir("generated/jniLibs").get().asFile.absolutePath)
         assets.directories.add(layout.buildDirectory.dir("generated/assets").get().asFile.absolutePath)
+        assets.directories.add(layout.buildDirectory.dir("generated/nativeAssets").get().asFile.absolutePath)
     }
     packaging { resources.excludes += setOf("META-INF/AL2.0", "META-INF/LGPL2.1") }
+    packaging { jniLibs.useLegacyPackaging = true }
     testOptions { unitTests.isReturnDefaultValues = true }
 }
 
@@ -55,7 +57,9 @@ val nativeBuild by tasks.registering(Exec::class) {
     commandLine(providers.environmentVariable("PYTHON").orElse("python").get(), "scripts/build-android-native.py", "--abis", nativeAbis.joinToString(","))
     environment("ANDROID_HOME", androidComponents.sdkComponents.sdkDirectory.get().asFile.absolutePath)
     inputs.files(fileTree("../../src"), file("../../Cargo.toml"), file("../../Cargo.lock"), fileTree("../native/src"))
+    inputs.files(file("../native/Cargo.toml"), file("../../scripts/build-android-native.py"), file("../../scripts/fetch-android-trace-processor.py"))
     outputs.dir(layout.buildDirectory.dir("generated/jniLibs"))
+    outputs.dir(layout.buildDirectory.dir("generated/nativeAssets"))
 }
 val appAssets by tasks.registering(Copy::class) {
     from("../../locales") { into("locales") }

@@ -170,7 +170,7 @@ impl Session {
             manual_post_seconds: 10,
             ..Config::default()
         };
-        config.history.ordinary_budget_bytes = open.budget_mb * 1024 * 1024;
+        config.history.ordinary_budget_bytes = open.budget_mb * 1_000_000;
         config.history.retention_hours = open.retention_hours;
         config.history.reserve_free_bytes = 64 * 1024 * 1024;
         let mut session = Self {
@@ -250,7 +250,7 @@ impl Session {
                         && (1..=168).contains(&open.retention_hours),
                     "Invalid history limits"
                 );
-                self.config.history.ordinary_budget_bytes = open.budget_mb * 1024 * 1024;
+                self.config.history.ordinary_budget_bytes = open.budget_mb * 1_000_000;
                 self.config.history.retention_hours = open.retention_hours;
                 self.recorder.configure(&self.config);
                 json!({})
@@ -414,10 +414,35 @@ impl Session {
     }
 
     fn point(&self, s: &Sample) -> Value {
+        // Chart snapshots omit diagnostic-only fields; full measurements remain in storage.
+        let metrics = s.android.as_ref().map(|a| {
+            let mut values = serde_json::Map::new();
+            values.insert("session_id".into(), json!(a.session_id));
+            values.insert("target_package".into(), json!(a.target_package));
+            values.insert("provider".into(), json!(a.provider));
+            for (key, value) in [
+                ("fps", a.fps),
+                ("frame_ms", a.frame_ms),
+                ("frame_duration_ms", a.frame_duration_ms),
+                ("battery_pct", a.battery_pct),
+                ("battery_temperature_c", a.battery_temperature_c),
+                ("cpu_frequency_mhz", a.cpu_frequency_mhz),
+                ("gpu_frequency_mhz", a.gpu_frequency_mhz),
+                ("cpu_temperature_c", a.cpu_temperature_c),
+                ("gpu_temperature_c", a.gpu_temperature_c),
+                ("cpu_headroom", a.cpu_headroom),
+                ("gpu_headroom", a.gpu_headroom),
+            ] {
+                if let Some(value) = value {
+                    values.insert(key.into(), json!(value));
+                }
+            }
+            Value::Object(values)
+        });
         json!({"ts": s.ts_ms, "elapsed": s.elapsed_ms, "interval": s.interval_ms,
             "interactive": s.interactive, "cpu": s.cpu.usage_pct,
             "ram": (s.memory.total_bytes > 0).then(|| s.memory.used_bytes as f64 / s.memory.total_bytes as f64 * 100.0),
-            "metrics": s.android, "alerts": assessment::signals(&self.config, s)})
+            "metrics": metrics, "alerts": assessment::signals(&self.config, s)})
     }
     fn snapshot(&self) -> Value {
         json!({"points": self.history.iter().map(|s| self.point(s)).collect::<Vec<_>>(),

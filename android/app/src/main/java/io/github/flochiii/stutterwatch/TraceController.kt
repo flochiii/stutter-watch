@@ -41,20 +41,23 @@ class TraceController(private val context: Context) {
         val status=runCatching { JSONObject((backend ?: lastBackend)?.stopTrace() ?: "{}") }.getOrDefault(JSONObject())
         val destination=root.resolve(current.name.removeSuffix(".partial")+if(protected) "-protected.perfetto-trace" else ".perfetto-trace")
         if(current.length()>0 && current.length()<=17L*1024*1024) {
-            if(current.renameTo(destination)) destination.resolveSibling(destination.name+".meta.json").writeText(
+            if(current.renameTo(destination)) {
+                destination.resolveSibling(destination.name+".meta.json").writeText(
                 JSONObject().put("complete",status.optInt("exit",-1)==0).put("bytes",destination.length()).put("protected",protected)
                     .put("source",status.optString("id")).put("detail",status.optString("detail")).toString())
+                TraceArchive.enqueue(context.applicationContext, destination)
+            }
         } else current.delete()
         file=null; lastBackend=null; protected=false; protectUntil=0
         maintain()
     }
     private fun maintain() {
         val prefs=PreferenceStore(context).read()
-        val files=root.listFiles()?.filter { it.name.endsWith(".perfetto-trace") && !it.name.contains("-protected") }?.sortedByDescending { it.lastModified() }.orEmpty()
+        val files=root.listFiles()?.filter { (it.name.endsWith(".perfetto-trace") || it.name.endsWith(".perfetto-trace.gz")) && !it.name.contains("-protected") && !TraceArchive.busy(it) }?.sortedByDescending { it.lastModified() }.orEmpty()
         var bytes=0L; val cutoff=System.currentTimeMillis()-prefs.retentionHours*3_600_000L
         for(file in files) {
             bytes+=file.length()
-            if(file.lastModified()<cutoff || bytes>prefs.budgetMb.toLong()*1024*1024) { file.delete(); file.resolveSibling(file.name+".meta.json").delete() }
+            if(file.lastModified()<cutoff || bytes>prefs.budgetMb.toLong()*1_000_000) { file.delete(); file.resolveSibling(file.name.removeSuffix(".gz")+".meta.json").delete() }
         }
     }
     private fun File.resolveSibling(name: String)=parentFile!!.resolve(name)

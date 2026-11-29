@@ -72,3 +72,5 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+The Android app bundles the official [Perfetto Trace Processor v59.1](https://github.com/google/perfetto/tree/v59.1) for local analysis. Its unchanged upstream license and third-party notices are included in the APK under `assets/licenses/perfetto/LICENSE`; archive and binary checksums are included alongside them.

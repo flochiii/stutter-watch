@@ -86,10 +86,10 @@ class RecordingService : Service() {
             while(currentCoroutineContext().isActive) {
                 val prefs=PreferenceStore(this).read()
                 if(!prefs.desired) break
-                helper.maintain(prefs.access)
                 val interactive=collector.interactive
                 if(interactive) screenOffAt=0L else if(screenOffAt==0L) screenOffAt=SystemClock.elapsedRealtime()
                 val ecoSleep=prefs.energy==Energy.Eco && screenOffAt>0 && SystemClock.elapsedRealtime()-screenOffAt>=30_000
+                if(!ecoSleep) helper.maintain(prefs.access)
                 if(ecoSleep!=sleeping) {
                     sleeping=ecoSleep
                     NativeCore.request("gap",if(sleeping) "screen_off" else "screen_on")

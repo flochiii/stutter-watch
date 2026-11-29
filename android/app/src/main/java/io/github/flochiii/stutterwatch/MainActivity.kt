@@ -23,7 +23,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -69,6 +72,13 @@ class MainActivity : ComponentActivity() {
         }
     }
     private fun startRecording()=MonitorRuntime.action(this,RecordingService.START,true)
+    override fun onStart() {
+        super.onStart()
+        // Some manufacturers defer the update/boot receiver until the app is opened.
+        if(PreferenceStore(this).read().desired && !MonitorRuntime.view.value.running) {
+            MonitorRuntime.action(this,RecordingService.START)
+        }
+    }
     private fun startWithPermission() {
         if(Build.VERSION.SDK_INT>=33 && ContextCompat.checkSelfPermission(this,Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED) notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
         else startRecording()
@@ -151,7 +161,22 @@ class MainActivity : ComponentActivity() {
                         Control(tr["close"]) { MonitorRuntime.update { it.copy(incident=null) } }
                         MonitorCharts(detail.optJSONArray("points") ?: JSONArray(),tr,prefs,state,Modifier.weight(1f))
                     } else LazyColumn(Modifier.weight(1f)) {
-                        if(state.incidents.length()==0) item { Text(tr["empty"],modifier=Modifier.padding(vertical=16.dp),color=Ink.copy(alpha=.65f)) }
+                        if(state.incidents.length()==0 && state.traces.length()==0) item { Text(tr["empty"],modifier=Modifier.padding(vertical=16.dp),color=Ink.copy(alpha=.65f)) }
+                        if(state.traces.length()>0) item { Section(tr["trace_files"]) }
+                        items((0 until state.traces.length()).map {state.traces.getJSONObject(it)},key={"trace:"+it.getString("id")}) { trace ->
+                            val analysis=trace.optJSONObject("analysis")
+                            Column(Modifier.fillMaxWidth().padding(vertical=12.dp)) {
+                                Text(time(trace.optLong("timestamp")),color=Blue)
+                                Text(tr[if(trace.optBoolean("complete")) "complete" else "trace_incomplete"],fontSize=12.sp,color=Ink.copy(alpha=.7f))
+                                if(analysis!=null && analysis.optLong("frames")>0) {
+                                    Text("${tr["frame_count"]}: ${analysis.optLong("frames")} · ${tr["android_frame_jank"]}: ${analysis.optLong("late")}",fontSize=12.sp)
+                                    val maximum=analysis.optDouble("max_frame_ms")
+                                    Text("${tr["frame_duration"]}: ${format(maximum)}",fontSize=12.sp,color=if(maximum>=100) Red else Ink)
+                                } else Text(tr[if(analysis!=null) "no_recent_frames" else trace.optString("analysis_state","trace_processing")],fontSize=12.sp,color=Ink.copy(alpha=.7f))
+                            }
+                            HorizontalDivider(color=Line)
+                        }
+                        if(state.incidents.length()>0) item { Section(tr["incidents"]) }
                         items((0 until state.incidents.length()).map { state.incidents.getJSONObject(it) },key={it.getString("id")}) { incident ->
                             Column(Modifier.fillMaxWidth().clickable { MonitorRuntime.selectIncident(incident.getString("id")) }.padding(vertical=12.dp)) {
                                 Text(time(incident.optLong("start_ms")),color=Blue)
@@ -275,22 +300,39 @@ private data class PlotSeries(val name:String,val color:Color,val get:(JSONObjec
                 drawContext.canvas.nativeCanvas.drawText(format(max*(4-i)/4,0),0f,y+4.dp.toPx(),font)
             }
             val duration=(end-start).coerceAtLeast(1000)
-            points.filter { it.optLong("ts") >= start && it.optInt("alerts") and alertMask != 0 }.forEach { p ->
-                val x=left+(p.optLong("ts")-start).toFloat()/duration*width
-                val severe = p.optInt("alerts") and alertMask and (8 or 4 or 4096) != 0
-                drawLine((if(severe) Red else Orange).copy(alpha=.25f),Offset(x,top),Offset(x,top+height),2.dp.toPx())
+            var bandStart:Float?=null;var bandEnd=0f;var bandTime=0L;var bandSevere=false
+            fun finishBand() {
+                bandStart?.let { first ->
+                    val x=(first-1.dp.toPx()).coerceAtLeast(left)
+                    val right=(bandEnd+1.dp.toPx()).coerceAtMost(size.width)
+                    drawRect((if(bandSevere) Red else Orange).copy(alpha=.2f),Offset(x,top),Size((right-x).coerceAtLeast(0f),height))
+                }
+                bandStart=null
             }
+            points.forEach { p ->
+                val ts=p.optLong("ts")
+                if(ts<start || ts>end || p.optInt("alerts") and alertMask==0) {finishBand();return@forEach}
+                val x=left+(ts-start).toFloat()/duration*width
+                val severe=p.optInt("alerts") and alertMask and (8 or 4 or 4096)!=0
+                if(bandStart!=null && (ts-bandTime !in 1..3000 || severe!=bandSevere)) finishBand()
+                if(bandStart==null) {bandStart=x;bandSevere=severe}
+                bandEnd=x;bandTime=ts
+            }
+            finishBand()
             series.forEach {s ->
+                val path=Path()
                 var last:Offset?=null;var lastTime=0L;var session="";var target=""
                 points.forEach {p ->
                     val now=p.optLong("ts");val meta=p.optJSONObject("metrics")
                     val sid=meta?.optString("session_id").orEmpty();val pkg=meta?.optString("target_package").orEmpty()
                     val value=s.get(p)
-                    if(value==null || now<start) {last=null;return@forEach}
+                    if(value==null || now<start || now>end) {last=null;return@forEach}
                     val point=Offset(left+(now-start).toFloat()/duration*width,top+height-(value/max).toFloat().coerceIn(0f,1f)*height)
-                    if(last!=null && now-lastTime in 1..3000 && sid==session && (s.name!=tr["fps"] || pkg==target)) drawLine(s.color,last!!,point,1.5f)
+                    if(last!=null && now-lastTime in 1..3000 && sid==session && (s.name!=tr["fps"] || pkg==target)) path.lineTo(point.x,point.y)
+                    else path.moveTo(point.x,point.y)
                     last=point;lastTime=now;session=sid;target=pkg
                 }
+                drawPath(path,s.color,style=Stroke(width=1.5f))
             }
             drawContext.canvas.nativeCanvas.drawText(time(start),left,top+height+18.dp.toPx(),font)
             val endLabel=time(end);drawContext.canvas.nativeCanvas.drawText(endLabel,size.width-font.measureText(endLabel),top+height+18.dp.toPx(),font)

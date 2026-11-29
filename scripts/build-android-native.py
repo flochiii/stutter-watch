@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGETS = {
@@ -37,6 +38,7 @@ def main():
         dest = ROOT / "android/app/build/generated/jniLibs" / abi
         dest.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / "target" / target / "release/libstutter_android.so", dest)
+    subprocess.run([sys.executable, str(ROOT / "scripts/fetch-android-trace-processor.py"), "--abis", args.abis], check=True)
 
 if __name__ == "__main__":
     main()

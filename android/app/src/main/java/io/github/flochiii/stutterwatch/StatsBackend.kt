@@ -16,6 +16,7 @@ class StatsBackend : AutoCloseable {
     private var targetPackage = ""
     private var layer = ""
     private var lastTaskAt = 0L
+    private var lastRequested = ""
     private var frameCallback: Any? = null
     private var windowManager: Any? = null
     @Volatile private var fps = Float.NaN
@@ -59,8 +60,9 @@ class StatsBackend : AutoCloseable {
     }
 
     private fun task(requested: String) {
-        if (SystemClock.elapsedRealtime() - lastTaskAt < 1500 && requested == targetPackage) return
+        if (SystemClock.elapsedRealtime() - lastTaskAt < 1500 && requested == lastRequested) return
         lastTaskAt = SystemClock.elapsedRealtime()
+        lastRequested = requested
         val manager = Class.forName("android.app.ActivityTaskManager").getMethod("getService").invoke(null)
         val info = if (requested.isBlank()) {
             manager.javaClass.methods.first { it.name in setOf("getFocusedRootTaskInfo", "getFocusedStackInfo") && it.parameterCount == 0 }.apply { isAccessible = true }.invoke(manager)

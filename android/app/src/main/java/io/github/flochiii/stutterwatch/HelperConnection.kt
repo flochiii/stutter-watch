@@ -39,7 +39,8 @@ class HelperConnection(private val context: Context) {
             Access.Shizuku -> runCatching {
                 Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
             }.getOrDefault(false)
-            Access.Root -> prompt || Shell.isAppGrantedRoot() == true
+            Access.Root -> prompt || Shell.isAppGrantedRoot() == true ||
+                (Shell.isAppGrantedRoot() == null && PreferenceStore(context).rootWasAuthorized())
             else -> false
         }
         if (!allowed) {
@@ -60,6 +61,7 @@ class HelperConnection(private val context: Context) {
                             client.attach(token)
                             service.linkToDeath({ lost(service) }, 0)
                             remote = client
+                            if(access == Access.Root) PreferenceStore(context).rememberRootAuthorization(true)
                             binding = false
                             timeout?.cancel(); timeout = null
                             MonitorRuntime.update { it.copy(helper = if (access == Access.Root) "root" else "shizuku", detail = "") }
@@ -102,7 +104,9 @@ class HelperConnection(private val context: Context) {
     fun accessLost(error: Throwable) { scope.launch { mutex.withLock { failure("access_lost", error) } } }
     private suspend fun failure(reason: String, error: Throwable?) {
         detach()
-        MonitorRuntime.update { it.copy(helper = reason, detail = error?.javaClass?.simpleName.orEmpty()) }
+        val denied = current == Access.Root && Shell.isAppGrantedRoot() == false
+        if(denied) PreferenceStore(context).rememberRootAuthorization(false)
+        MonitorRuntime.update { it.copy(helper = if(denied) "root_required" else reason, detail = error?.javaClass?.simpleName.orEmpty()) }
     }
     private suspend fun detach() {
         val timer = timeout; timeout = null

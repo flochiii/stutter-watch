@@ -42,6 +42,8 @@ data class Preferences(
 
 class PreferenceStore(private val context: Context) {
     private val prefs = context.getSharedPreferences("monitor", Context.MODE_PRIVATE)
+    fun rootWasAuthorized() = prefs.getBoolean("rootAuthorized", false)
+    fun rememberRootAuthorization(allowed: Boolean) { prefs.edit().putBoolean("rootAuthorized", allowed).apply() }
     fun read() = Preferences(
         access = runCatching { Access.valueOf(prefs.getString("access", "Standard")!!) }.getOrDefault(Access.Standard),
         energy = runCatching { Energy.valueOf(prefs.getString("energy", "Eco")!!) }.getOrDefault(Energy.Eco),
@@ -68,7 +70,7 @@ class PreferenceStore(private val context: Context) {
         val exit = context.getSystemService(ActivityManager::class.java)
             .getHistoricalProcessExitReasons(context.packageName, 0, 4).firstOrNull() ?: return
         if (exit.timestamp > prefs.getLong("lastExit", 0)) {
-            if (exit.reason == ApplicationExitInfo.REASON_USER_REQUESTED) save(read().copy(desired = false, paused = false))
+            if (exit.reason == ApplicationExitInfo.REASON_USER_REQUESTED && LifecycleRules.explicitUserStop(exit.description)) save(read().copy(desired = false, paused = false))
             prefs.edit().putLong("lastExit", exit.timestamp).apply()
         }
     }
@@ -100,6 +102,7 @@ data class ViewState(
     val incident: JSONObject? = null,
     val detail: String = "",
     val helper: String = "standard",
+    val traces: org.json.JSONArray = org.json.JSONArray(),
 )
 
 object MonitorRuntime {
@@ -120,6 +123,7 @@ object MonitorRuntime {
         update { it.copy(snapshot = snapshot, incidents = incidents) }
     }
     fun load(context: Context) = io.launch {
+        TraceArchive.recover(context.applicationContext)
         runCatching { NativeCore.open(context); refresh(true) }.onFailure { e -> update { it.copy(detail = e.message ?: "", status = "recorder_error") } }
     }
     fun selectIncident(id: String) = io.launch {
