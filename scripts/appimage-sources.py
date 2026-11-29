@@ -9,9 +9,10 @@ import urllib.request
 
 ROOT=Path(__file__).resolve().parents[1]
 
-def stage_notices(destination, output, version):
+def stage_notices(destination, output, version, arch="x64"):
     source=ROOT/"packaging/appimage"
     manifest=json.loads((source/"upstream.json").read_text("utf-8"))
+    runtime_sha=manifest["runtime_binaries"][arch]
     destination.mkdir(parents=True)
     for entry in manifest["notices"]:
         path=source/entry["name"]
@@ -36,10 +37,10 @@ def stage_notices(destination, output, version):
     digest=hashlib.sha256(archive_path.read_bytes()).hexdigest()
     (destination/"SOURCE.txt").write_text(
         "Unmodified AppImage type2-runtime 20251108.\n"
-        "Runtime binary SHA256: "+manifest["runtime_binary_sha256"]+"\n"
+        "Runtime binary SHA256: "+runtime_sha+"\n"
         "Corresponding runtime, patched libfuse and squashfuse source/build recipes are distributed beside the AppImage:\n"
         +name+"\nSHA256: "+digest+"\n"
         "The original runtime archive includes the libfuse mount.c patch and Docker/build instructions.\n"
         "Other bundled native-library notices are included here. Stutter Watch is a separately executed application.\n",
         encoding="utf-8")
-    return manifest["runtime_binary_sha256"]
+    return runtime_sha

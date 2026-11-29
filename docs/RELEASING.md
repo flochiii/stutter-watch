@@ -22,7 +22,7 @@ Packaging accepts committed source and a fresh output directory. It uses an expl
 
 ## Verify downloads
 
-Each package has a sibling `.sha256` file. Official artifacts also have GitHub provenance:
+Verify package checksums against the consolidated `SHA256SUMS.txt` file attached to each release (`sha256sum -c SHA256SUMS.txt` on Linux, or `Get-FileHash` in PowerShell on Windows). Official desktop artifacts also have GitHub provenance:
 
 ```sh
 gh attestation verify PACKAGE --repo flochiii/stutter-watch

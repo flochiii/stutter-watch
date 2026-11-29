@@ -15,8 +15,16 @@ concurrency:
 
 jobs:
   check:
-    runs-on: windows-2025
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            arch: x64
+          - runner: windows-11-arm
+            arch: arm64
     defaults:
       run:
         shell: pwsh
@@ -37,10 +45,10 @@ jobs:
       - name: Run tests
         run: cargo test --locked --all-targets
       - name: Check portable release packaging
-        run: python scripts/package-windows.py
+        run: python scripts/package-windows.py --arch ${{ matrix.arch }}
       - name: Smoke-test the packaged executable
-        run: ./scripts/smoke-windows.ps1 -Archive (Get-Item target/dist/*.zip).FullName
+        run: ./scripts/smoke-windows.ps1 -Archive (Get-Item target/dist/*-windows-${{ matrix.arch }}.zip).FullName
       - name: Build the Windows installer
-        run: python scripts/installer-windows.py --archive (Get-Item target/dist/*.zip).FullName
+        run: python scripts/installer-windows.py --archive (Get-Item target/dist/*-windows-${{ matrix.arch }}.zip).FullName
       - name: Test fresh install, running update, rollback and removal
-        run: ./scripts/smoke-installer-windows.ps1 -Installer (Get-Item target/dist/*-setup.exe).FullName
+        run: ./scripts/smoke-installer-windows.ps1 -Installer (Get-Item target/dist/*-windows-${{ matrix.arch }}-setup.exe).FullName

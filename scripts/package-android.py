@@ -8,6 +8,8 @@ import shutil
 import subprocess
 import sys
 
+import checksums
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -44,9 +46,7 @@ def main():
         files.append({"name": output.name, "bytes": output.stat().st_size, "sha256": hashlib.sha256(output.read_bytes()).hexdigest(), "abis": abis.split(",")})
     metadata = destination / "BUILD.json"
     metadata.write_text(json.dumps({"version": version, "source": f"https://github.com/flochiii/stutter-watch/commit/{commit}", "commit": commit, "signing_certificate_sha256": certificate, "rust": command("rustc", "--version"), "files": files}, indent=2) + "\n", encoding="utf-8")
-    sums = [f"{row['sha256']}  {row['name']}" for row in files]
-    sums.append(f"{hashlib.sha256(metadata.read_bytes()).hexdigest()}  BUILD.json")
-    (destination / "SHA256SUMS").write_text("\n".join(sums) + "\n", encoding="utf-8")
+    checksums.update(destination, [destination / row["name"] for row in files] + [metadata])
     print(json.dumps({"directory": str(destination), "certificate_sha256": certificate, "files": files}, indent=2))
 
 

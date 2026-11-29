@@ -1,12 +1,13 @@
 """Create a per-user installer from the verified portable package."""
 import argparse
 import hashlib
-import os
 from pathlib import Path
 import subprocess
 import tempfile
 import urllib.request
 import zipfile
+
+import checksums
 
 ROOT = Path(__file__).resolve().parents[1]
 INNO_SHA256 = "a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c"
@@ -43,12 +44,13 @@ def main():
             if source.is_file():
                 import shutil
                 shutil.copy2(source, package / "licenses/installer" / source.name)
-        subprocess.run([str(compiler), f"/DAppVersion={build['version']}",
+        arch = "arm64" if build["target"].startswith("aarch64-") else "x64"
+        subprocess.run([str(compiler), f"/DAppVersion={build['version']}", f"/DArch={arch}",
                         f"/DPackageDir={package}", f"/DOutputDir={output}",
                         str(ROOT / "packaging/windows/setup.iss")], check=True)
-    installer = output / f"stutter-watch-{build['version']}-windows-x64-setup.exe"
-    digest = hashlib.sha256(installer.read_bytes()).hexdigest()
-    installer.with_suffix(".exe.sha256").write_text(f"{digest}  {installer.name}\n", encoding="ascii")
+    installer = output / f"stutter-watch-{build['version']}-windows-{arch}-setup.exe"
+    digest = checksums.sha256_file(installer)
+    checksums.update(output, [installer])
     print(f"Created {installer.name} SHA256 {digest}")
 
 

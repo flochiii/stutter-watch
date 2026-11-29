@@ -1,3 +1,6 @@
+#ifndef Arch
+  #define Arch "x64"
+#endif
 #ifndef AppVersion
   #error AppVersion is required
 #endif
@@ -15,13 +18,18 @@ AppUpdatesURL=https://github.com/flochiii/stutter-watch/releases
 DefaultDirName={localappdata}\stutter-watch
 DefaultGroupName=Stutter Watch
 PrivilegesRequired=lowest
+#if Arch == "arm64"
+ArchitecturesAllowed=arm64
+ArchitecturesInstallIn64BitMode=arm64
+#else
 ArchitecturesAllowed=x64os
 ArchitecturesInstallIn64BitMode=x64os
+#endif
 LicenseFile={#PackageDir}\LICENSE
 SetupIconFile=..\..\assets\app.ico
 UninstallDisplayIcon={app}\stutter-watch.exe
 OutputDir={#OutputDir}
-OutputBaseFilename=stutter-watch-{#AppVersion}-windows-x64-setup
+OutputBaseFilename=stutter-watch-{#AppVersion}-windows-{#Arch}-setup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern

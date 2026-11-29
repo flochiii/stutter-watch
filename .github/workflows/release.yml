@@ -23,8 +23,16 @@ concurrency:
 
 jobs:
   windows:
-    runs-on: windows-2025
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            arch: x64
+          - runner: windows-11-arm
+            arch: arm64
     permissions:
       contents: read
       id-token: write
@@ -49,29 +57,40 @@ jobs:
           CANDIDATE: ${{ inputs.candidate || false }}
         run: python scripts/validate-release.py
       - name: Build portable archive and dependency notices
-        run: python scripts/package-windows.py
+        run: python scripts/package-windows.py --arch ${{ matrix.arch }}
       - name: Test the packaged executable
-        run: ./scripts/smoke-windows.ps1 -Archive (Get-Item target/dist/*.zip).FullName
+        run: ./scripts/smoke-windows.ps1 -Archive (Get-Item target/dist/*-windows-${{ matrix.arch }}.zip).FullName
       - name: Build the per-user installer
-        run: python scripts/installer-windows.py --archive (Get-Item target/dist/*.zip).FullName
+        run: python scripts/installer-windows.py --archive (Get-Item target/dist/*-windows-${{ matrix.arch }}.zip).FullName
       - name: Test installer lifecycle
-        run: ./scripts/smoke-installer-windows.ps1 -Installer (Get-Item target/dist/*-setup.exe).FullName
+        run: ./scripts/smoke-installer-windows.ps1 -Installer (Get-Item target/dist/*-windows-${{ matrix.arch }}-setup.exe).FullName
       - name: Attest Windows archive provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: |
-            target/dist/*.zip
-            target/dist/*-setup.exe
+            target/dist/*-windows-${{ matrix.arch }}.zip
+            target/dist/*-windows-${{ matrix.arch }}-setup.exe
       - name: Keep release artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: windows-x64
+          name: windows-${{ matrix.arch }}
           path: target/dist/*
           if-no-files-found: error
           retention-days: 30
+
   linux:
-    runs-on: ubuntu-22.04
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            arch: x64
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-22.04-arm
+            arch: arm64
+            target: aarch64-unknown-linux-gnu
     permissions:
       contents: read
       id-token: write
@@ -91,19 +110,23 @@ jobs:
           CANDIDATE: ${{ inputs.candidate || false }}
         run: python3 scripts/validate-release.py
       - name: Build installable Linux packages
-        run: python3 scripts/package-linux.py
+        run: python3 scripts/package-linux.py --arch ${{ matrix.arch }}
       - name: Exercise X11 desktop
+        env:
+          STUTTER_WATCH_TEST_EXECUTABLE: ${{ github.workspace }}/target/${{ matrix.target }}/release/stutter-watch
         run: dbus-run-session -- xvfb-run -a -s '-screen 0 1280x960x24' python3 scripts/smoke-linux.py
       - name: Exercise portable AppImage desktop lifetime
         run: |
           export APPIMAGE_EXTRACT_AND_RUN=1
-          appimages=("$PWD"/target/dist-linux/*-linux-x64.AppImage)
+          appimages=("$PWD"/target/dist-linux/*-linux-${{ matrix.arch }}.AppImage)
           test "${#appimages[@]}" -eq 1
           test -x "${appimages[0]}"
           export STUTTER_WATCH_TEST_EXECUTABLE="${appimages[0]}"
           export STUTTER_WATCH_TEST_OUTPUT="$PWD/target/linux-evidence/appimage"
           dbus-run-session -- xvfb-run -a -s '-screen 0 1280x960x24' python3 scripts/smoke-linux.py
       - name: Exercise native Wayland
+        env:
+          STUTTER_WATCH_TEST_EXECUTABLE: ${{ github.workspace }}/target/${{ matrix.target }}/release/stutter-watch
         run: dbus-run-session -- xvfb-run -a -s '-screen 0 1280x960x24' python3 scripts/smoke-wayland.py
       - name: Attest Linux package provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
@@ -116,7 +139,7 @@ jobs:
       - name: Keep Linux packages
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: linux-x64
+          name: linux-${{ matrix.arch }}
           path: target/dist-linux/*
           if-no-files-found: error
           retention-days: 30
@@ -124,39 +147,47 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: linux-validation
+          name: linux-validation-${{ matrix.arch }}
           path: |
             target/linux-evidence/**/*.png
             target/linux-evidence/**/result.json
           if-no-files-found: warn
           retention-days: 30
+
   linux-packages:
     needs: linux
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        include:
+        arch: [x64, arm64]
+        distro:
           - { image: 'ubuntu:22.04', family: deb }
           - { image: 'ubuntu:24.04', family: deb }
           - { image: 'ubuntu:26.04', family: deb }
           - { image: 'debian:12', family: deb }
           - { image: 'fedora:44', family: rpm }
           - { image: 'fedora:45', family: rpm }
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: linux-x64
+          name: linux-${{ matrix.arch }}
           path: target/installers
       - name: Test clean distro install, reinstall, removal and AppImage
         env:
-          DISTRO_IMAGE: ${{ matrix.image }}
-          PACKAGE_FAMILY: ${{ matrix.family }}
+          DISTRO_IMAGE: ${{ matrix.distro.image }}
+          PACKAGE_FAMILY: ${{ matrix.distro.family }}
         run: docker run --rm -v "$PWD/target/installers:/artifacts" -v "$PWD/scripts:/tests:ro" "$DISTRO_IMAGE" sh /tests/smoke-linux-package.sh "$PACKAGE_FAMILY"
+
   linux-soak:
     if: inputs.soak
     needs: linux
@@ -181,5 +212,54 @@ jobs:
         with:
           name: linux-resource-soak
           path: target/linux-evidence/soak/resources.json
+          if-no-files-found: error
+          retention-days: 30
+
+  checksums:
+    needs: [windows, linux]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: windows-*
+          path: target/release-stage
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: linux-x64
+          path: target/release-stage
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: linux-arm64
+          path: target/release-stage-arm64
+      - name: Merge Linux packages and build unified SHA256SUMS.txt
+        run: |
+          python3 - <<'PY'
+          import hashlib, shutil, sys
+          from pathlib import Path
+          sys.path.insert(0, "scripts")
+          import checksums
+          stage = Path("target/release-stage")
+          arm = Path("target/release-stage-arm64")
+          for p in arm.iterdir():
+              if not p.is_file() or p.name == "SHA256SUMS.txt":
+                  continue
+              dest = stage / p.name
+              if dest.exists():
+                  assert hashlib.sha256(dest.read_bytes()).hexdigest() == hashlib.sha256(p.read_bytes()).hexdigest(), f"Mismatch for {p.name}"
+              else:
+                  shutil.copy2(p, dest)
+          (stage / "SHA256SUMS.txt").unlink(missing_ok=True)
+          checksums.update(stage)
+          print((stage / "SHA256SUMS.txt").read_text("utf-8"))
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: release-checksums
+          path: target/release-stage/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 30

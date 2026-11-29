@@ -60,17 +60,29 @@ END
         std::fs::write(&rc, encoded).unwrap();
         let sdk = std::path::PathBuf::from(std::env::var("ProgramFiles(x86)").unwrap())
             .join("Windows Kits/10/bin");
+        let host_candidates = if cfg!(target_arch = "aarch64") {
+            ["arm64/rc.exe", "x64/rc.exe", "x86/rc.exe"]
+        } else {
+            ["x64/rc.exe", "arm64/rc.exe", "x86/rc.exe"]
+        };
         let mut versions: Vec<_> = std::fs::read_dir(sdk)
             .expect("Windows SDK")
             .filter_map(Result::ok)
             .map(|v| v.path())
-            .filter(|p| p.join("x64/rc.exe").is_file())
+            .filter_map(|p| {
+                host_candidates
+                    .iter()
+                    .map(|rel| p.join(rel))
+                    .find(|rc| rc.is_file())
+                    .map(|rc| (p, rc))
+            })
             .collect();
-        versions.sort();
+        versions.sort_by(|a, b| a.0.cmp(&b.0));
         let compiler = versions
             .last()
             .expect("Windows SDK resource compiler")
-            .join("x64/rc.exe");
+            .1
+            .clone();
         assert!(
             std::process::Command::new(compiler)
                 .arg("/nologo")

@@ -10,6 +10,7 @@ import time
 
 ROOT=Path(__file__).resolve().parents[1]
 OUT=ROOT/"target/linux-evidence/wayland"
+EXE=Path(os.environ.get("STUTTER_WATCH_TEST_EXECUTABLE", ROOT/"target/release/stutter-watch")).resolve()
 
 def main():
     OUT.mkdir(parents=True,exist_ok=True)
@@ -21,7 +22,7 @@ def main():
     log=open(OUT/"weston.log","w")
     compositor=subprocess.Popen(["weston","--backend=x11-backend.so","--socket=sw-wayland","--width=1280","--height=960","--use-pixman","--idle-time=0","--no-config"],env=env,stdout=log,stderr=subprocess.STDOUT)
     gui=None
-    base=[str(ROOT/"target/release/stutter-watch"),"--config",str(OUT/"config.toml")]
+    base=[str(EXE),"--config",str(OUT/"config.toml")]
     try:
         deadline=time.monotonic()+20
         while not (runtime/"sw-wayland").exists():
