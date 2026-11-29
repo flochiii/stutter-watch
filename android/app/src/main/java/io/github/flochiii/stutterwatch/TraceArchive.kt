@@ -35,13 +35,19 @@ object TraceArchive {
     private val pending = ConcurrentHashMap.newKeySet<String>()
     fun busy(file: File) = pending.contains(file.absolutePath.removeSuffix(".gz"))
     fun isProtected(file: File) = file.name.contains("-protected") || File(base(file)+".protected").exists()
+    fun bootCount(context: Context)=runCatching { android.provider.Settings.Global.getInt(context.contentResolver,android.provider.Settings.Global.BOOT_COUNT,-1) }.getOrDefault(-1)
     fun protectRecent(context: Context, fromMs: Long, untilMs: Long) {
         val root=context.filesDir.resolve("traces")
+        val boot=bootCount(context)
+        val offset=android.os.SystemClock.elapsedRealtime()-System.currentTimeMillis()
         root.listFiles().orEmpty().filter {it.name.endsWith(".meta.json")}.forEach { file ->
             val meta=runCatching {JSONObject(file.readText())}.getOrNull() ?: return@forEach
             val start=meta.optLong("start_ms",file.name.removePrefix("trace-").substringBefore('-').substringBefore('.').toLongOrNull() ?: 0)
             val end=meta.optLong("end_ms",start+60_000)
-            if(start<=untilMs && end>=fromMs) File(file.path.removeSuffix(".meta.json")+".protected").createNewFile()
+            val overlaps=if(boot>=0 && meta.optInt("boot_count",-1)==boot && meta.has("start_elapsed_ms")) {
+                meta.optLong("start_elapsed_ms")<=untilMs+offset && meta.optLong("end_elapsed_ms")>=fromMs+offset
+            } else start<=untilMs && end>=fromMs
+            if(overlaps) File(file.path.removeSuffix(".meta.json")+".protected").createNewFile()
         }
         refresh(context)
     }

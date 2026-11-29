@@ -16,12 +16,12 @@ class TraceController(private val context: Context) {
     private var retryAt=0L
     private var maintainedAt=0L
     private var startMs=0L
+    private var startElapsed=0L
     @Synchronized fun protect() {
-        if(file!=null) {
-            protectUntil=maxOf(protectUntil,SystemClock.elapsedRealtime()+10_000); protected=true
-            file?.let { TraceArchive.protectActive(it) }
-            TraceArchive.protectRecent(context,System.currentTimeMillis()-30_000,System.currentTimeMillis()+10_000)
-        }
+        protectUntil=maxOf(protectUntil,SystemClock.elapsedRealtime()+10_000)
+        protected=file!=null
+        file?.let { TraceArchive.protectActive(it) }
+        TraceArchive.protectRecent(context,System.currentTimeMillis()-30_000,System.currentTimeMillis()+10_000)
     }
     @Synchronized fun tick(backend: IStats?, full: Boolean) {
         if(SystemClock.elapsedRealtime()-maintainedAt>=5000) {
@@ -41,6 +41,7 @@ class TraceController(private val context: Context) {
             if(root.usableSpace<96L*1024*1024) { retryAt=SystemClock.elapsedRealtime()+60_000; return }
             val current=root.resolve("trace-${System.currentTimeMillis()}.partial")
             startMs=System.currentTimeMillis()
+            startElapsed=SystemClock.elapsedRealtime()
             protected=SystemClock.elapsedRealtime()<protectUntil
             TraceArchive.started(current)
             runCatching {
@@ -67,6 +68,7 @@ class TraceController(private val context: Context) {
                 destination.resolveSibling(destination.name+".meta.json").writeText(
                 JSONObject().put("complete",status.optInt("exit",-1)==0).put("bytes",destination.length()).put("protected",protected)
                     .put("start_ms",startMs).put("end_ms",System.currentTimeMillis())
+                    .put("boot_count",TraceArchive.bootCount(context)).put("start_elapsed_ms",startElapsed).put("end_elapsed_ms",SystemClock.elapsedRealtime())
                     .put("window_complete",!protected || SystemClock.elapsedRealtime()>=protectUntil)
                     .put("source",status.optString("id")).put("detail",status.optString("detail")).toString())
                 TraceArchive.enqueue(context.applicationContext, destination)

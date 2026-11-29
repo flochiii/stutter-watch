@@ -564,4 +564,34 @@ mod tests {
         assert!(incidents[0]["protected"].as_bool().unwrap());
         assert!(incidents[0]["complete"].as_bool().unwrap());
     }
+    #[test]
+    fn external_trace_pressure_rotates_ordinary_history_but_keeps_marked_incidents() {
+        let temp = tempfile::tempdir().unwrap();
+        let open = json!({"directory":temp.path(),"budget_mb":10}).to_string();
+        let start = now_ms() - 60_000;
+        let mut session = Session::open(&open).unwrap();
+        for n in 0..45 {
+            session.command("ingest", &json!({"ts_ms":start+n*1000,"elapsed_ms":n*1000,"uptime_ms":n*1000,"interactive":true,"android":{"session_id":"budget-test"}}).to_string()).unwrap();
+            if n == 32 {
+                session.command("mark", "").unwrap();
+            }
+        }
+        session.finish().unwrap();
+        drop(session);
+        let pressure =
+            json!({"directory":temp.path(),"budget_mb":10,"external_ordinary_bytes":20_000_000})
+                .to_string();
+        let mut restored = Session::open(&pressure).unwrap();
+        restored.recorder.barrier().unwrap();
+        assert_eq!(restored.config.history.ordinary_budget_bytes, 0);
+        let incidents: Value =
+            serde_json::from_str(&restored.command("incidents", "").unwrap()).unwrap();
+        assert!(
+            incidents
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|incident| incident["protected"] == true && incident["complete"] == true)
+        );
+    }
 }

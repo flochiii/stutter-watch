@@ -1,0 +1,30 @@
+[
+  {
+    "component": "Shizuku-API",
+    "license_source_commit": "5ab1d6f844ca6d24fff691bdaa3bc44c308ce1ca",
+    "file": "Shizuku-API-LICENSE.txt",
+    "url": "https://raw.githubusercontent.com/RikkaApps/Shizuku-API/5ab1d6f844ca6d24fff691bdaa3bc44c308ce1ca/LICENSE",
+    "sha256": "64870037f294b6f2b75c8ebe77cc0702acb3b64f86b4b0e58bf8558525303686"
+  },
+  {
+    "component": "libsu",
+    "license_source_commit": "8c3e80ffe466b89ff875471e542d77e6a1b480c5",
+    "file": "libsu-LICENSE.txt",
+    "url": "https://raw.githubusercontent.com/topjohnwu/libsu/8c3e80ffe466b89ff875471e542d77e6a1b480c5/LICENSE",
+    "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+  },
+  {
+    "component": "Kotlin",
+    "license_source_commit": "c448af19ded1b1a4e96e9af6412cd9acb100ce1a",
+    "file": "Kotlin-LICENSE.txt",
+    "url": "https://raw.githubusercontent.com/JetBrains/kotlin/c448af19ded1b1a4e96e9af6412cd9acb100ce1a/license/LICENSE.txt",
+    "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+  },
+  {
+    "component": "Coroutines",
+    "license_source_commit": "5f8900478a8e20c073145b1608fbc71fe3d7378b",
+    "file": "Coroutines-LICENSE.txt",
+    "url": "https://raw.githubusercontent.com/Kotlin/kotlinx.coroutines/5f8900478a8e20c073145b1608fbc71fe3d7378b/LICENSE.txt",
+    "sha256": "b1febe6399dffb10d19d35e7663ab16300c93cb0476a94115df1cc0097a8ffd8"
+  }
+]

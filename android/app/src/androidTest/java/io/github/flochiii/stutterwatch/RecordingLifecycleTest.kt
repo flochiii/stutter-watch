@@ -70,4 +70,45 @@ class RecordingLifecycleTest {
             assertTrue(process.inputStream.bufferedReader().readText().contains("59.1"))
         } finally {if(process.isAlive) process.destroyForcibly()}
     }
+    @Test fun interruptedProtectedTraceIsRecoveredWithoutTouchingAnActiveWriter() {
+        check(Build.FINGERPRINT.contains("generic") || Build.MODEL.contains("sdk"))
+        val directory=java.io.File(context.cacheDir,"trace-recovery-test-${System.nanoTime()}").apply {mkdirs()}
+        val isolated=object:android.content.ContextWrapper(context) {override fun getFilesDir()=directory}
+        val traces=directory.resolve("traces").apply {mkdirs()}
+        val now=System.currentTimeMillis()
+        val partial=traces.resolve("trace-${now-30_000}.partial")
+        val bytes=ByteArray(1024) {(it%127).toByte()}
+        partial.writeBytes(bytes);partial.setLastModified(now-20_000)
+        TraceArchive.started(partial);TraceArchive.protectActive(partial)
+        try {
+            // A wall-clock correction must not discard the real preceding window.
+            val previous=traces.resolve("trace-${now-60_000}.perfetto-trace")
+            val elapsed=SystemClock.elapsedRealtime()
+            previous.resolveSibling(previous.name+".meta.json").writeText(org.json.JSONObject()
+                .put("start_ms",now-3_600_000).put("end_ms",now-3_540_000)
+                .put("boot_count",TraceArchive.bootCount(context))
+                .put("start_elapsed_ms",elapsed-60_000).put("end_elapsed_ms",elapsed-5000).toString())
+            TraceArchive.protectRecent(isolated,now-30_000,now+10_000)
+            assertTrue(TraceArchive.isProtected(previous))
+            TraceArchive.recoverInterrupted(isolated)
+            assertTrue(partial.exists())
+            TraceArchive.stopped(partial)
+            TraceArchive.recoverInterrupted(isolated)
+            val raw=traces.resolve(partial.name.removeSuffix(".partial")+".perfetto-trace")
+            await(40_000) {raw.resolveSibling(raw.name+".gz").exists() && !TraceArchive.busy(raw)}
+            val archive=raw.resolveSibling(raw.name+".gz")
+            assertFalse(partial.exists());assertFalse(raw.exists())
+            assertTrue(TraceArchive.isProtected(archive))
+            assertArrayEquals(bytes,java.util.zip.GZIPInputStream(archive.inputStream()).use {it.readBytes()})
+            val metadata=org.json.JSONObject(raw.resolveSibling(raw.name+".meta.json").readText())
+            assertFalse(metadata.getBoolean("complete"))
+            assertFalse(metadata.getBoolean("window_complete"))
+            assertTrue(metadata.getBoolean("protected"))
+        } finally {
+            TraceArchive.stopped(partial)
+            directory.deleteRecursively()
+            TraceArchive.refresh(context)
+        }
+    }
+    private fun java.io.File.resolveSibling(name:String)=parentFile!!.resolve(name)
 }

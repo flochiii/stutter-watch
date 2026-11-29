@@ -1,3 +1,5 @@
+import java.util.zip.ZipFile
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
@@ -46,6 +48,8 @@ android {
         jniLibs.directories.add(layout.buildDirectory.dir("generated/jniLibs").get().asFile.absolutePath)
         assets.directories.add(layout.buildDirectory.dir("generated/assets").get().asFile.absolutePath)
         assets.directories.add(layout.buildDirectory.dir("generated/nativeAssets").get().asFile.absolutePath)
+        assets.directories.add(layout.buildDirectory.dir("generated/noticeAssets").get().asFile.absolutePath)
+        assets.directories.add(layout.buildDirectory.dir("generated/runtimeNotices").get().asFile.absolutePath)
     }
     packaging { resources.excludes += setOf("META-INF/AL2.0", "META-INF/LGPL2.1") }
     packaging { jniLibs.useLegacyPackaging = true }
@@ -60,8 +64,10 @@ val nativeBuild by tasks.registering(Exec::class) {
     environment("ANDROID_HOME", androidComponents.sdkComponents.sdkDirectory.get().asFile.absolutePath)
     inputs.files(fileTree("../../src"), file("../../Cargo.toml"), file("../../Cargo.lock"), fileTree("../native/src"))
     inputs.files(file("../native/Cargo.toml"), file("../../scripts/build-android-native.py"), file("../../scripts/fetch-android-trace-processor.py"))
+    inputs.files(file("../../scripts/package-android-notices.py"),file("../../scripts/package-notices.py"),fileTree("../../packaging/licenses"))
     outputs.dir(layout.buildDirectory.dir("generated/jniLibs"))
     outputs.dir(layout.buildDirectory.dir("generated/nativeAssets"))
+    outputs.dir(layout.buildDirectory.dir("generated/noticeAssets"))
 }
 val appAssets by tasks.registering(Copy::class) {
     from("../../locales") { into("locales") }
@@ -71,7 +77,41 @@ val appAssets by tasks.registering(Copy::class) {
     from("../../THIRD_PARTY_NOTICES.md")
     into(layout.buildDirectory.dir("generated/assets"))
 }
-tasks.named("preBuild") { dependsOn(nativeBuild, appAssets) }
+val runtimeNotices by tasks.registering {
+    val runtime = configurations.named("universalReleaseRuntimeClasspath")
+    val destination = layout.buildDirectory.dir("generated/runtimeNotices/licenses/android")
+    inputs.files(runtime)
+    inputs.files(fileTree("../../packaging/licenses/android"))
+    outputs.dir(destination)
+    doLast {
+        val output = destination.get().asFile.apply { mkdirs() }
+        val components = runtime.get().incoming.resolutionResult.allComponents.mapNotNull { it.id as? org.gradle.api.artifacts.component.ModuleComponentIdentifier }
+        val poms = dependencies.createArtifactResolutionQuery().forComponents(components)
+            .withArtifacts(org.gradle.maven.MavenModule::class.java,org.gradle.maven.MavenPomArtifact::class.java).execute()
+        val inventory = mutableListOf<String>()
+        poms.resolvedComponents.forEach { component ->
+            component.getArtifacts(org.gradle.maven.MavenPomArtifact::class.java).forEach { artifact ->
+                check(artifact is org.gradle.api.artifacts.result.ResolvedArtifactResult) { "Missing dependency license metadata: ${component.id}" }
+                val id = component.id as org.gradle.api.artifacts.component.ModuleComponentIdentifier
+                artifact.file.copyTo(output.resolve("${id.group}-${id.module}-${id.version}.pom"),overwrite=true)
+                inventory.add("${id.group}:${id.module}:${id.version}")
+            }
+        }
+        check(inventory.size == components.size) { "Incomplete Android dependency license metadata" }
+        runtime.get().resolvedConfiguration.resolvedArtifacts.forEach { artifact ->
+            if(artifact.file.extension in setOf("aar","jar")) ZipFile(artifact.file).use { archive ->
+                archive.entries().asSequence().filter { !it.isDirectory && it.name.substringAfterLast('/').lowercase().let { name -> name.startsWith("license") || name.startsWith("notice") || name.startsWith("copyright") } }.forEachIndexed { index,entry ->
+                    val name="${artifact.moduleVersion.id.group}-${artifact.name}-${artifact.moduleVersion.id.version}-$index.txt"
+                    archive.getInputStream(entry).use { input -> output.resolve(name).outputStream().use { input.copyTo(it) } }
+                }
+            }
+        }
+        file("../../packaging/licenses/jni-sys-macros-0.4.1/LICENSE-APACHE").copyTo(output.resolve("Apache-2.0.txt"),overwrite=true)
+        file("../../packaging/licenses/android").copyRecursively(output,overwrite=true)
+        output.resolve("dependencies.txt").writeText(inventory.sorted().joinToString("\n",postfix="\n"))
+    }
+}
+tasks.named("preBuild") { dependsOn(nativeBuild, appAssets, runtimeNotices) }
 
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2025.08.01"))

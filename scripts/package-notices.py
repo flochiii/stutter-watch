@@ -5,19 +5,22 @@ import shutil
 import subprocess
 import hashlib
 
-def inventory(root, stage, target):
+def inventory(root, stage, target, package=None):
     def command(*args):
         return subprocess.check_output(args, cwd=root, text=True).strip()
     metadata = json.loads(command("cargo", "metadata", "--locked", "--format-version", "1", "--filter-platform", target))
     # Cargo metadata also lists resolved optional crates which were not compiled.
     active = set()
-    for line in command("cargo", "tree", "--locked", "--target", target, "--edges", "normal,build", "--prefix", "none", "--format", "{p}").splitlines():
+    selection = ["-p", package] if package else []
+    for line in command("cargo", "tree", "--locked", *selection, "--target", target, "--edges", "normal,build", "--prefix", "none", "--format", "{p}").splitlines():
         parts=line.split()
         if len(parts)>=2: active.add((parts[0],parts[1].removeprefix("v")))
     upstream_path=root / "packaging/licenses/upstream.json"
     upstream=json.loads(upstream_path.read_text("utf-8")) if upstream_path.exists() else []
     nodes = {node["id"]: node for node in metadata["resolve"]["nodes"]}
     package_root = metadata["resolve"]["root"]
+    if package:
+        package_root = next(p["id"] for p in metadata["packages"] if p["name"] == package)
     included, pending = set(), [package_root]
     while pending:
         key = pending.pop()
@@ -29,7 +32,7 @@ def inventory(root, stage, target):
                 pending.append(dep["pkg"])
     result = []
     for package in sorted(metadata["packages"], key=lambda p: (p["name"], p["version"])):
-        if package["id"] not in included or package["id"] == package_root:
+        if package["id"] not in included or package["id"] == package_root or package.get("source") is None:
             continue
         if (package["name"],package["version"]) not in active: continue
         source = Path(package["manifest_path"]).parent

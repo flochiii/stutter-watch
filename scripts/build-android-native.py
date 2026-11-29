@@ -39,6 +39,7 @@ def main():
         dest.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / "target" / target / "release/libstutter_android.so", dest)
     subprocess.run([sys.executable, str(ROOT / "scripts/fetch-android-trace-processor.py"), "--abis", args.abis], check=True)
+    subprocess.run([sys.executable, str(ROOT / "scripts/package-android-notices.py"), "--abis", args.abis], check=True)
 
 if __name__ == "__main__":
     main()
