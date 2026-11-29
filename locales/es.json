@@ -168,5 +168,11 @@
   "linux_io_stall": "Espera de E/S",
   "hotkey": "Atajo",
   "tray": "Bandeja",
-  "session": "Sesión del escritorio"
+  "session": "Sesión del escritorio",
+  "copy_summary": "Copiar resumen",
+  "copied": "Resumen Markdown copiado",
+  "save_png": "Guardar PNG",
+  "saved_png": "¡Guardado!",
+  "analysis_suspects": "Sospechosos",
+  "analysis_no_suspects": "Sin picos destacados de procesos o controladores"
 }

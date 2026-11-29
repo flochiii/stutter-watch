@@ -168,5 +168,11 @@
   "linux_io_stall": "I/O stalled",
   "hotkey": "Shortcut",
   "tray": "Tray",
-  "session": "Desktop session"
+  "session": "Desktop session",
+  "copy_summary": "Copy summary",
+  "copied": "Markdown summary completed",
+  "save_png": "Save PNG card",
+  "saved_png": "Saved!",
+  "analysis_suspects": "Suspects",
+  "analysis_no_suspects": "No standout process or driver spikes"
 }

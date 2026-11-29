@@ -168,5 +168,11 @@
   "linux_io_stall": "Задержка I/O",
   "hotkey": "Горячая клавиша",
   "tray": "Трей",
-  "session": "Сеанс рабочего стола"
+  "session": "Сеанс рабочего стола",
+  "copy_summary": "Копировать отчёт",
+  "copied": "Markdown-отчёт скопирован",
+  "save_png": "Сохранить PNG",
+  "saved_png": "Сохранено!",
+  "analysis_suspects": "Подозреваемые",
+  "analysis_no_suspects": "Выраженных подозреваемых не выявлено"
 }

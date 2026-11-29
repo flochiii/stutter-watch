@@ -24,6 +24,7 @@ pub const FOREGROUND: COLORREF = palette(crate::design::FOREGROUND);
 pub const MUTED: COLORREF = palette(crate::design::MUTED);
 pub const BLUE: COLORREF = palette(crate::design::BLUE);
 pub const AMBER: COLORREF = palette(crate::design::AMBER);
+pub const GREEN: COLORREF = palette(crate::design::GREEN);
 pub const GRID: COLORREF = palette(crate::design::GRID);
 pub const DANGER: COLORREF = palette(crate::design::DANGER);
 pub const DANGER_BG: COLORREF = palette(crate::design::DANGER_BG);

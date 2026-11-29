@@ -191,7 +191,14 @@ pub fn run(path: &Path) -> Result<()> {
                 shown: [true; 9],
                 pending: None,
                 selected_header: None,
+                selected_insight: None,
                 importing: None,
+                saving_png: None,
+                pending_png_path: None,
+                copied_until: None,
+                saved_png_until: None,
+                incident_card_rect: None,
+                card_preview_open: false,
                 mango_view: false,
                 selected_modified: None,
             }))
@@ -204,6 +211,7 @@ struct Capture {
     points: Vec<Point>,
     mango: bool,
     header: Option<Incident>,
+    insight: Option<stutter_watch::incident_analysis::IncidentInsight>,
 }
 type LoadedIncident = std::sync::mpsc::Receiver<Result<Capture>>;
 struct App {
@@ -221,7 +229,14 @@ struct App {
     shown: [bool; 9],
     pending: Option<LoadedIncident>,
     selected_header: Option<Incident>,
+    selected_insight: Option<stutter_watch::incident_analysis::IncidentInsight>,
     importing: Option<std::sync::mpsc::Receiver<Result<Option<PathBuf>>>>,
+    saving_png: Option<std::sync::mpsc::Receiver<Result<Option<PathBuf>>>>,
+    pending_png_path: Option<PathBuf>,
+    copied_until: Option<Instant>,
+    saved_png_until: Option<Instant>,
+    incident_card_rect: Option<egui::Rect>,
+    card_preview_open: bool,
     mango_view: bool,
     selected_modified: Option<std::time::SystemTime>,
 }
@@ -294,23 +309,24 @@ impl App {
                 let mut points = Vec::new();
                 let mut mango = false;
                 let mut header = None;
+                let mut records = Vec::new();
                 stutter_watch::report::read_records(&path, |r| {
-                    match r {
-                        Record::Sample(s) => points.push(Point::from_sample(&s, &c)),
+                    match &r {
+                        Record::Sample(s) => points.push(Point::from_sample(s, &c)),
                         Record::ExternalLog { .. } => mango = true,
-                        Record::Incident(value) => header = Some(value),
+                        Record::Incident(value) => header = Some(value.clone()),
                         Record::ExternalFrame {
                             elapsed_ns,
                             fps,
                             frametime_ms,
                         } => {
                             let mut values = [None; 9];
-                            values[0] = Some(fps);
-                            values[2] = Some(frametime_ms);
+                            values[0] = Some(*fps);
+                            values[2] = Some(*frametime_ms);
                             points.push(Point {
                                 ts: elapsed_ns / 1_000_000,
                                 values,
-                                alerts: if frametime_ms > c.frame_ms {
+                                alerts: if *frametime_ms > c.frame_ms {
                                     stutter_watch::assessment::PRESENT
                                 } else {
                                     0
@@ -318,6 +334,10 @@ impl App {
                             });
                         }
                         _ => {}
+                    }
+                    if matches!(r, Record::Incident(_) | Record::Sample(_)) && records.len() < 6005
+                    {
+                        records.push(r);
                     }
                     if points.len() > 6002 {
                         let mut reduced = Vec::new();
@@ -351,10 +371,13 @@ impl App {
                         points = reduced;
                     }
                 })?;
+                let insight = (!mango)
+                    .then(|| stutter_watch::incident_analysis::analyze_records(&records, &c));
                 Ok(Capture {
                     points,
                     mango,
                     header,
+                    insight,
                 })
             })();
             let _ = tx.send(result);
@@ -406,6 +429,36 @@ impl App {
                     &config.logs_dir,
                     config.history.reserve_free_bytes,
                 )?))
+            })();
+            let _ = tx.send(result);
+        });
+    }
+    fn save_png(&mut self, title: String, default_name: String) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.saving_png = Some(rx);
+        std::thread::spawn(move || {
+            let result = (|| -> Result<Option<PathBuf>> {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()?;
+                let selected = runtime.block_on(async {
+                    ashpd::desktop::file_chooser::SaveFileRequest::default()
+                        .title(Some(title.as_str()))
+                        .current_name(Some(default_name.as_str()))
+                        .send()
+                        .await?
+                        .response()
+                });
+                let selected = match selected {
+                    Ok(value) => value,
+                    Err(e) if e.to_string().to_lowercase().contains("cancel") => return Ok(None),
+                    Err(e) => return Err(e.into()),
+                };
+                let uri = selected.uris().first().context("No file selected")?;
+                let path = url::Url::parse(uri.as_str())?
+                    .to_file_path()
+                    .map_err(|_| anyhow::anyhow!("Select a local PNG path"))?;
+                Ok(Some(path))
             })();
             let _ = tx.send(result);
         });
@@ -629,10 +682,71 @@ impl eframe::App for App {
                     self.incident = capture.points;
                     self.mango_view = capture.mango;
                     self.selected_header = capture.header;
+                    self.selected_insight = capture.insight;
                 }
                 Err(e) => *self.error.lock().unwrap_or_else(|p| p.into_inner()) = e.to_string(),
             };
             self.pending = None;
+        }
+        if let Some(receiver) = &self.saving_png
+            && let Ok(result) = receiver.try_recv()
+        {
+            match result {
+                Ok(Some(path)) => self.pending_png_path = Some(path),
+                Ok(None) => self.card_preview_open = false,
+                Err(e) => {
+                    self.card_preview_open = false;
+                    *self.error.lock().unwrap_or_else(|p| p.into_inner()) = e.to_string();
+                }
+            };
+            self.saving_png = None;
+        }
+        let now = Instant::now();
+        if self.copied_until.is_some_and(|until| now >= until) {
+            self.copied_until = None;
+        }
+        if self.saved_png_until.is_some_and(|until| now >= until) {
+            self.saved_png_until = None;
+        }
+        if let Some(path) = self.pending_png_path.take() {
+            let rect = self.incident_card_rect;
+            let ppp = root.ctx().pixels_per_point();
+            let errors = self.error.clone();
+            let ctx = root.ctx().clone();
+            root.ctx().request_screenshot(move |image| {
+                let save = (|| -> Result<()> {
+                    let [iw, ih] = image.size;
+                    let (x0, y0, x1, y1) = if let Some(r) = rect {
+                        (
+                            (r.min.x * ppp).floor().max(0.0) as usize,
+                            (r.min.y * ppp).floor().max(0.0) as usize,
+                            (r.max.x * ppp).ceil().min(iw as f32) as usize,
+                            (r.max.y * ppp).ceil().min(ih as f32) as usize,
+                        )
+                    } else {
+                        (0, 0, iw, ih)
+                    };
+                    let cw = x1.saturating_sub(x0).max(1);
+                    let ch = y1.saturating_sub(y0).max(1);
+                    let mut rgba = Vec::with_capacity(cw * ch * 4);
+                    for y in y0..y0 + ch {
+                        for x in x0..x0 + cw {
+                            let c = image.pixels[y * iw + x];
+                            rgba.extend_from_slice(&[c.r(), c.g(), c.b(), 255]);
+                        }
+                    }
+                    let png =
+                        stutter_watch::incident_card::encode_rgba_png(cw as u32, ch as u32, &rgba)?;
+                    std::fs::write(&path, png)?;
+                    Ok(())
+                })();
+                if let Err(e) = save {
+                    *errors.lock().unwrap_or_else(|p| p.into_inner()) = e.to_string();
+                }
+                ctx.request_repaint();
+            });
+            self.card_preview_open = false;
+            self.saved_png_until = Some(Instant::now() + Duration::from_secs(2));
         }
         if let Some(receiver) = &self.importing
             && let Ok(result) = receiver.try_recv()
@@ -724,16 +838,66 @@ impl eframe::App for App {
                 } else if self.page == 3 {
                     self.tray_page(ui, &text, snapshot.as_ref());
                 } else {
+                    let mut summary_rect: Option<egui::Rect> = None;
                     if self.page == 2 {
-                        if ui
-                            .add_enabled(
-                                self.importing.is_none(),
-                                egui::Button::new(text.get("import_mangohud")),
-                            )
-                            .clicked()
-                        {
-                            self.import_mangohud();
-                        }
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add_enabled(
+                                    self.importing.is_none(),
+                                    egui::Button::new(text.get("import_mangohud")),
+                                )
+                                .clicked()
+                            {
+                                self.import_mangohud();
+                            }
+                            if ui
+                                .add_enabled(
+                                    self.selected_insight.is_some() && !self.mango_view,
+                                    egui::Button::new(text.get("copy_summary")),
+                                )
+                                .clicked()
+                                && let Some(insight) = &self.selected_insight
+                            {
+                                let summary =
+                                    stutter_watch::incident_analysis::format_share_summary(
+                                        insight, &text,
+                                    );
+                                ui.ctx().copy_text(summary);
+                                self.copied_until = Some(Instant::now() + Duration::from_secs(2));
+                            }
+                            let save_label = text.get(if self.saved_png_until.is_some() {
+                                "saved_png"
+                            } else {
+                                "save_png"
+                            });
+                            if ui
+                                .add_enabled(
+                                    !self.incident.is_empty() && self.saving_png.is_none(),
+                                    egui::Button::new(save_label),
+                                )
+                                .clicked()
+                            {
+                                let default_name = self
+                                    .selected_insight
+                                    .as_ref()
+                                    .filter(|i| i.start_ms > 0)
+                                    .map(|i| {
+                                        let ts =
+                                            chrono::DateTime::<chrono::Utc>::from_timestamp_millis(
+                                                i.start_ms as i64,
+                                            )
+                                            .unwrap_or_default()
+                                            .format("%Y%m%d-%H%M%S");
+                                        format!("stutter-watch-incident-{ts}.png")
+                                    })
+                                    .unwrap_or_else(|| "stutter-watch-incident.png".into());
+                                self.card_preview_open = true;
+                                self.save_png(text.get("save_png").into(), default_name);
+                            }
+                            if self.copied_until.is_some() {
+                                ui.colored_label(color(design::GREEN), text.get("copied"));
+                            }
+                        });
                         self.scan();
                         egui::ScrollArea::vertical()
                             .id_salt("incidents")
@@ -756,7 +920,12 @@ impl eframe::App for App {
                             ui.label(text.get("linux_no_incidents"));
                         }
                         if self.mango_view {
-                            ui.label(text.get("relative_time"));
+                            summary_rect = Some(ui.label(text.get("relative_time")).rect);
+                        } else if let Some(insight) = &self.selected_insight {
+                            let summary = stutter_watch::incident_analysis::format_panel_summary(
+                                insight, &text, "\n",
+                            );
+                            summary_rect = Some(ui.label(summary).rect);
                         } else if !self.incident.is_empty() {
                             let flags = self.incident.iter().fold(0, |mask, p| mask | p.alerts)
                                 | self.selected_header.iter().flat_map(|h| &h.triggers).fold(
@@ -765,23 +934,12 @@ impl eframe::App for App {
                                         mask | stutter_watch::assessment::reason_flag(&t.reason)
                                     },
                                 );
-                            ui.label(text.get(stutter_watch::assessment::conclusion_key(flags)));
-                            if let Some(header) = &self.selected_header {
+                            summary_rect = Some(
                                 ui.label(
-                                    header
-                                        .triggers
-                                        .iter()
-                                        .map(|t| {
-                                            text.get(stutter_watch::assessment::reason_key(
-                                                &t.reason,
-                                            ))
-                                        })
-                                        .collect::<std::collections::BTreeSet<_>>()
-                                        .into_iter()
-                                        .collect::<Vec<_>>()
-                                        .join(" · "),
-                                );
-                            }
+                                    text.get(stutter_watch::assessment::conclusion_key(flags)),
+                                )
+                                .rect,
+                            );
                         }
                     }
                     let points = if self.page == 2 {
@@ -802,7 +960,7 @@ impl eframe::App for App {
                         },
                     );
                     let (width, height) = (width.max(240.0), height.max(100.0));
-                    egui::Grid::new("charts")
+                    let grid = egui::Grid::new("charts")
                         .spacing([design::CHART_GAP, design::CHART_GAP])
                         .show(ui, |ui| {
                             let charts = if self.page == 2 && self.mango_view {
@@ -869,6 +1027,137 @@ impl eframe::App for App {
                                 }
                             }
                         });
+                    if self.page == 2 && !self.card_preview_open {
+                        let rect = summary_rect
+                            .map(|r| r.union(grid.response.rect))
+                            .unwrap_or(grid.response.rect);
+                        self.incident_card_rect = Some(rect.expand(8.0));
+                    }
+                    if self.page == 2 && self.card_preview_open {
+                        let screen = root.ctx().content_rect();
+                        egui::Area::new(egui::Id::new("card_preview_backdrop"))
+                            .fixed_pos(screen.min)
+                            .show(root.ctx(), |ui| {
+                                let (rect, _) = ui.allocate_exact_size(
+                                    screen.size(),
+                                    egui::Sense::hover(),
+                                );
+                                ui.painter().rect_filled(
+                                    rect,
+                                    0.0,
+                                    Color32::from_rgba_unmultiplied(10, 12, 16, 175),
+                                );
+                            });
+                        let card_resp = egui::Area::new(egui::Id::new("card_preview_modal"))
+                            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                            .show(root.ctx(), |ui| {
+                                egui::Frame::default()
+                                    .fill(color(design::BACKGROUND))
+                                    .stroke(Stroke::new(1.5, color(design::BORDER)))
+                                    .inner_margin(18.0)
+                                    .show(ui, |ui| {
+                                        ui.set_width(820.0);
+                                        ui.horizontal(|ui| {
+                                            ui.colored_label(
+                                                color(design::BLUE),
+                                                stutter_watch::branding::NAME,
+                                            );
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    if let Some(insight) = &self.selected_insight
+                                                        && insight.start_ms > 0
+                                                    {
+                                                        let ts = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(
+                                                            insight.start_ms as i64,
+                                                        )
+                                                        .unwrap_or_default()
+                                                        .format("%Y-%m-%d %H:%M:%S UTC")
+                                                        .to_string();
+                                                        ui.colored_label(color(design::MUTED), ts);
+                                                    }
+                                                },
+                                            );
+                                        });
+                                        ui.add_space(8.0);
+                                        if let Some(insight) = &self.selected_insight {
+                                            let is_delay = insight.flags & stutter_watch::assessment::DELAYS != 0;
+                                            let bg = if is_delay {
+                                                design::DANGER_BG
+                                            } else if insight.flags
+                                                & (stutter_watch::assessment::RAM_LOW
+                                                    | stutter_watch::assessment::DISK
+                                                    | stutter_watch::assessment::DPC
+                                                    | stutter_watch::assessment::DRIVER
+                                                    | stutter_watch::assessment::MEMORY_STALL
+                                                    | stutter_watch::assessment::IO_STALL)
+                                                != 0
+                                            {
+                                                design::WARNING_BG
+                                            } else {
+                                                design::FIELD
+                                            };
+                                            egui::Frame::default()
+                                                .fill(color(bg))
+                                                .stroke(Stroke::new(1.0, color(design::BORDER)))
+                                                .inner_margin(10.0)
+                                                .show(ui, |ui| {
+                                                    ui.set_width(ui.available_width());
+                                                    ui.label(stutter_watch::incident_analysis::format_panel_summary(
+                                                        insight,
+                                                        &text,
+                                                        "\n",
+                                                    ));
+                                                });
+                                        }
+                                        ui.add_space(10.0);
+                                        ui.horizontal(|ui| {
+                                            let card_charts: [(&str, &[(usize, &str)]); 2] =
+                                                if self.mango_view {
+                                                    [
+                                                        ("frame_time", &[(2, "frame_time")]),
+                                                        ("fps", &[(0, "fps")]),
+                                                    ]
+                                                } else {
+                                                    [
+                                                        ("graph_cpu", &[(0, "cpu_total"), (1, "memory")]),
+                                                        (
+                                                            "linux_pressure",
+                                                            &[(4, "linux_cpu_wait"), (6, "linux_io_stall")],
+                                                        ),
+                                                    ]
+                                                };
+                                            for (idx, (title, series)) in
+                                                card_charts.into_iter().enumerate()
+                                            {
+                                                let series_vec: Vec<(usize, &str)> = series.to_vec();
+                                                egui::Frame::default()
+                                                    .fill(color(design::FIELD))
+                                                    .stroke(Stroke::new(1.0, color(design::BORDER)))
+                                                    .inner_margin(8.0)
+                                                    .show(ui, |ui| {
+                                                        ui.set_width(384.0);
+                                                        ui.label(text.get(title));
+                                                        chart(
+                                                            ui,
+                                                            self.incident.as_slice(),
+                                                            &series_vec,
+                                                            &[true; 9],
+                                                            if self.mango_view { idx + 4 } else { idx },
+                                                            Vec2::new(384.0, 145.0),
+                                                        );
+                                                    });
+                                            }
+                                        });
+                                        ui.add_space(8.0);
+                                        ui.colored_label(
+                                            color(design::MUTED),
+                                            "github.com/flochiii/stutter-watch",
+                                        );
+                                    });
+                            });
+                        self.incident_card_rect = Some(card_resp.response.rect);
+                    }
                 }
                 if let Some(s) = &snapshot {
                     ui.add_space((ui.available_height() - 34.0).max(0.0));

@@ -9,6 +9,8 @@ pub mod detector;
 pub mod history;
 pub mod hotkey;
 pub mod i18n;
+pub mod incident_analysis;
+pub mod incident_card;
 pub mod mangohud;
 pub mod mobile;
 pub mod model;

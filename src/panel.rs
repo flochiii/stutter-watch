@@ -120,8 +120,13 @@ struct State {
     help_texts: Vec<Vec<u16>>,
     incident: Vec<Point>,
     selected_header: Option<Incident>,
+    selected_insight: Option<crate::incident_analysis::IncidentInsight>,
     mango_view: bool,
     importing: Option<std::sync::mpsc::Receiver<Result<Option<PathBuf>>>>,
+    saving_png: Option<std::sync::mpsc::Receiver<Result<Option<PathBuf>>>>,
+    copied_until: Option<std::time::Instant>,
+    saved_png_until: Option<std::time::Instant>,
+    card_preview: Option<(HBITMAP, i32, i32)>,
     incident_message: Option<&'static str>,
     dpi: i32,
     last_incident_refresh: std::time::Instant,
@@ -134,6 +139,9 @@ struct State {
 impl Drop for State {
     fn drop(&mut self) {
         unsafe {
+            if let Some((bmp, _, _)) = self.card_preview.take() {
+                let _ = DeleteObject(HGDIOBJ(bmp.0));
+            }
             let _ = DeleteObject(HGDIOBJ(self.font.0));
             let _ = DeleteObject(HGDIOBJ(self.small_font.0));
         }
@@ -186,8 +194,13 @@ pub fn open(shared: Arc<Mutex<Dashboard>>, sender: SyncSender<Command>) -> Resul
             help_texts: Vec::new(),
             incident: Vec::new(),
             selected_header: None,
+            selected_insight: None,
             mango_view: false,
             importing: None,
+            saving_png: None,
+            copied_until: None,
+            saved_png_until: None,
+            card_preview: None,
             incident_message: None,
             dpi: 96,
             last_incident_refresh: std::time::Instant::now(),
@@ -637,6 +650,35 @@ unsafe fn setup(hwnd: HWND, s: &mut State) {
             WS_TABSTOP,
             2,
         );
+        let copy_btn = control(
+            hwnd,
+            s,
+            w!("BUTTON"),
+            labels.get("copy_summary"),
+            302,
+            WS_TABSTOP,
+            2,
+        );
+        let _ = EnableWindow(copy_btn, false);
+        let png_btn = control(
+            hwnd,
+            s,
+            w!("BUTTON"),
+            labels.get("save_png"),
+            303,
+            WS_TABSTOP,
+            2,
+        );
+        let _ = EnableWindow(png_btn, false);
+        control(
+            hwnd,
+            s,
+            w!("STATIC"),
+            labels.get("copied"),
+            304,
+            WINDOW_STYLE(0),
+            2,
+        );
         s.list = control(
             hwnd,
             s,
@@ -713,7 +755,7 @@ unsafe fn setup(hwnd: HWND, s: &mut State) {
 }
 fn plot_geometry(s: &State, width: i32, height: i32) -> (f32, f32, f32) {
     let top = if s.page == 2 {
-        312.0
+        330.0
     } else {
         crate::design::LIVE_TOP as f32
     };
@@ -789,6 +831,7 @@ unsafe fn layout(hwnd: HWND, s: &mut State) {
         let width = (r.right as f64 / k) as i32;
         let height = (r.bottom as f64 / k) as i32;
         let mut action_widths = crate::design::ACTION_MIN_WIDTHS.map(|w| w as i32);
+        let mut incident_action_widths = [180, 120, 120];
         let mut label_widths = [108, 64, 110, 74];
         if !s.controls.is_empty() {
             let dc = GetDC(Some(hwnd));
@@ -806,6 +849,18 @@ unsafe fn layout(hwnd: HWND, s: &mut State) {
                         size.cx as f32 / k as f32,
                         crate::design::ACTION_MIN_WIDTHS[i],
                     ) as i32;
+                }
+            }
+            for (i, w) in incident_action_widths.iter_mut().enumerate() {
+                if let Some((button, _)) = s
+                    .controls
+                    .iter()
+                    .find(|(c, _)| GetDlgCtrlID(*c) == 301 + i as i32)
+                {
+                    let text: Vec<_> = window_text(*button).encode_utf16().collect();
+                    let mut size = SIZE::default();
+                    let _ = GetTextExtentPoint32W(dc, &text, &mut size);
+                    *w = crate::design::action_width(size.cx as f32 / k as f32, 112.0) as i32;
                 }
             }
             for (i, id) in [46, 47, 42, 43].into_iter().enumerate() {
@@ -881,8 +936,33 @@ unsafe fn layout(hwnd: HWND, s: &mut State) {
                 204 => (18, 490, 90, 30),
                 205 => (18, 532, 170, 28),
                 44 => (18, 546, width - 36, (height - 632).max(35)),
-                45 => (18, 242, width - 36, 62),
-                301 => (18, 72, 180, 30),
+                45 => (18, 242, width - 36, 80),
+                301 => (18, 72, incident_action_widths[0], 30),
+                302 => (
+                    18 + incident_action_widths[0] + crate::design::GAP,
+                    72,
+                    incident_action_widths[1],
+                    30,
+                ),
+                303 => (
+                    18 + incident_action_widths[0]
+                        + crate::design::GAP
+                        + incident_action_widths[1]
+                        + crate::design::GAP,
+                    72,
+                    incident_action_widths[2],
+                    30,
+                ),
+                304 => {
+                    let left = 18
+                        + incident_action_widths[0]
+                        + crate::design::GAP
+                        + incident_action_widths[1]
+                        + crate::design::GAP
+                        + incident_action_widths[2]
+                        + 14;
+                    (left, 76, (width - 18 - left).max(80), 24)
+                }
                 300 => (18, 112, width - 36, 120),
                 610 => (18, 76, width - 36, 24),
                 600..=606 => {
@@ -917,6 +997,8 @@ unsafe fn layout(hwnd: HWND, s: &mut State) {
                 c,
                 if (page == usize::MAX || page == s.page || (page == 4 && matches!(s.page, 0 | 2)))
                     && !(s.page == 2 && s.mango_view && (400..=407).contains(&id))
+                    && !(s.page == 2 && id == 304 && s.copied_until.is_none())
+                    && !(s.page == 2 && s.card_preview.is_some() && page != usize::MAX)
                 {
                     SW_SHOW
                 } else {
@@ -1483,6 +1565,13 @@ unsafe fn config_changed(hwnd: HWND, s: &mut State) {
                 47 => Some("language"),
                 205 => Some("details"),
                 301 => Some("import_mangohud"),
+                302 => Some("copy_summary"),
+                303 => Some(if s.saved_png_until.is_some() {
+                    "saved_png"
+                } else {
+                    "save_png"
+                }),
+                304 => Some("copied"),
                 402 => Some("linux_read"),
                 401 => Some("memory"),
                 407 => Some("linux_write"),
@@ -1669,7 +1758,9 @@ unsafe fn load_incidents(s: &mut State) {
         } else {
             s.incident.clear();
             s.selected_header = None;
+            s.selected_insight = None;
             s.incident_message = None;
+            update_incident_actions(s);
             if let Some(&(caption, _)) = s.controls.iter().find(|(c, _)| GetDlgCtrlID(*c) == 45) {
                 set_text(caption, s.text.get("incident_hint"));
             }
@@ -1725,6 +1816,22 @@ fn incident_selection(previous: &[PathBuf], next: &[PathBuf], selected: isize) -
         .and_then(|p| next.iter().position(|n| n == p))
         .or_else(|| (!next.is_empty()).then_some(0))
 }
+unsafe fn update_incident_actions(s: &State) {
+    unsafe {
+        let can_copy =
+            s.selected_insight.is_some() && !s.mango_view && s.incident_message.is_none();
+        let can_save =
+            !s.incident.is_empty() && s.saving_png.is_none() && s.incident_message.is_none();
+        for &(control, _) in &s.controls {
+            let id = GetDlgCtrlID(control);
+            if id == 302 {
+                let _ = EnableWindow(control, can_copy);
+            } else if id == 303 {
+                let _ = EnableWindow(control, can_save);
+            }
+        }
+    }
+}
 unsafe fn update_incident_caption(s: &State) {
     unsafe {
         if let Some(&(caption, _)) = s.controls.iter().find(|(c, _)| GetDlgCtrlID(*c) == 45) {
@@ -1734,7 +1841,14 @@ unsafe fn update_incident_caption(s: &State) {
                 s.incident_message
                     .map(|key| s.text.get(key).to_owned())
                     .unwrap_or_else(|| {
-                        incident_summary(&s.incident, s.selected_header.as_ref(), &s.text)
+                        s.selected_insight
+                            .as_ref()
+                            .map(|insight| {
+                                crate::incident_analysis::format_panel_summary(
+                                    insight, &s.text, "\r\n",
+                                )
+                            })
+                            .unwrap_or_else(|| s.text.get("incident_hint").to_owned())
                     })
             };
             set_text(caption, &text);
@@ -1752,45 +1866,57 @@ unsafe fn select_incident(s: &mut State) {
         let selected = send(s.list, LB_GETCURSEL, WPARAM(0), LPARAM(0)).0 as usize;
         s.incident.clear();
         s.selected_header = None;
+        s.selected_insight = None;
         s.mango_view = false;
         s.incident_message = None;
         if let Some(path) = s.paths.get(selected) {
-            let result = crate::report::read_records(path, |r| match r {
-                Record::Sample(sample) if s.incident.len() < 6002 => {
-                    s.incident.push(Point::from_sample(&sample, &config))
+            let mut records = Vec::new();
+            let result = crate::report::read_records(path, |r| {
+                match &r {
+                    Record::Sample(sample) if s.incident.len() < 6002 => {
+                        s.incident.push(Point::from_sample(sample, &config));
+                    }
+                    Record::Incident(h) => s.selected_header = Some(h.clone()),
+                    Record::ExternalLog { .. } => s.mango_view = true,
+                    Record::ExternalFrame {
+                        elapsed_ns,
+                        fps,
+                        frametime_ms,
+                    } => {
+                        let mut values = [None; 8];
+                        values[3] = Some(*frametime_ms);
+                        values[4] = Some(*fps);
+                        s.incident.push(Point {
+                            ts: elapsed_ns / 1_000_000,
+                            values,
+                            alerts: if *frametime_ms > config.frame_ms {
+                                crate::assessment::PRESENT
+                            } else {
+                                0
+                            },
+                            span_ms: 100,
+                        });
+                        stutter_watch::mangohud::reduce(&mut s.incident);
+                    }
+                    _ => {}
                 }
-                Record::Incident(h) => s.selected_header = Some(h),
-                Record::ExternalLog { .. } => s.mango_view = true,
-                Record::ExternalFrame {
-                    elapsed_ns,
-                    fps,
-                    frametime_ms,
-                } => {
-                    let mut values = [None; 8];
-                    values[3] = Some(frametime_ms);
-                    values[4] = Some(fps);
-                    s.incident.push(Point {
-                        ts: elapsed_ns / 1_000_000,
-                        values,
-                        alerts: if frametime_ms > config.frame_ms {
-                            crate::assessment::PRESENT
-                        } else {
-                            0
-                        },
-                        span_ms: 100,
-                    });
-                    stutter_watch::mangohud::reduce(&mut s.incident);
+                if matches!(r, Record::Incident(_) | Record::Sample(_)) && records.len() < 6005 {
+                    records.push(r);
                 }
-                _ => {}
             });
             s.incident_message = if result.is_err() {
                 Some("incident_unreadable")
             } else if s.incident.is_empty() {
                 Some("incident_no_samples")
             } else {
+                if !s.mango_view {
+                    s.selected_insight =
+                        Some(crate::incident_analysis::analyze_records(&records, &config));
+                }
                 None
             };
         }
+        update_incident_actions(s);
         update_incident_caption(s);
         let parent = GetParent(s.list).unwrap_or_default();
         if !parent.is_invalid() {
@@ -1798,81 +1924,367 @@ unsafe fn select_incident(s: &mut State) {
         }
     }
 }
-fn incident_summary(points: &[Point], header: Option<&Incident>, text: &Text) -> String {
-    if points.is_empty() {
-        return text.get("incident_hint").into();
+fn copy_to_clipboard(owner: HWND, text: &str) -> Result<()> {
+    use windows::Win32::System::{DataExchange::*, Memory::*};
+    const CF_UNICODETEXT: u32 = 13;
+    let utf16 = wide(text);
+    let bytes = utf16.len() * std::mem::size_of::<u16>();
+    unsafe {
+        OpenClipboard(Some(owner))?;
+        let copy_result = (|| -> Result<()> {
+            EmptyClipboard()?;
+            let mem = GlobalAlloc(GMEM_MOVEABLE, bytes)?;
+            let ptr = GlobalLock(mem);
+            if ptr.is_null() {
+                let _ = GlobalFree(Some(mem));
+                anyhow::bail!("GlobalLock failed");
+            }
+            std::ptr::copy_nonoverlapping(utf16.as_ptr(), ptr.cast::<u16>(), utf16.len());
+            let _ = GlobalUnlock(mem);
+            if SetClipboardData(CF_UNICODETEXT, Some(HANDLE(mem.0))).is_err() {
+                let _ = GlobalFree(Some(mem));
+                anyhow::bail!("SetClipboardData failed");
+            }
+            Ok(())
+        })();
+        let _ = CloseClipboard();
+        copy_result
     }
-    let flags = points.iter().fold(0, |mask, p| mask | p.alerts)
-        | header
-            .into_iter()
-            .flat_map(|h| &h.triggers)
-            .fold(0, |mask, t| {
-                mask | crate::assessment::reason_flag(&t.reason)
-            });
-    let conclusion = text.get(if flags & crate::assessment::DELAYS != 0 {
-        "analysis_delay_detected"
-    } else if flags
-        & (crate::assessment::RAM_LOW
-            | crate::assessment::DISK
-            | crate::assessment::DPC
-            | crate::assessment::DRIVER)
-        != 0
-    {
-        "analysis_resource_alert"
-    } else if flags & (crate::assessment::CPU_BUSY | crate::assessment::RAM_BUSY) != 0 {
-        "analysis_pressure_only"
-    } else {
-        "analysis_no_delay"
-    });
-    let events = header
-        .into_iter()
-        .flat_map(|h| &h.triggers)
-        .map(|t| text.get(crate::assessment::reason_key(&t.reason)))
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .collect::<Vec<_>>();
-    let events = format!(
-        "{}{}",
-        events
-            .iter()
-            .take(3)
-            .copied()
-            .collect::<Vec<_>>()
-            .join(", "),
-        if events.len() > 3 {
-            format!(" +{}", events.len() - 3)
+}
+fn save_incident_png(
+    owner: usize,
+    default_name: String,
+    png_bytes: Vec<u8>,
+) -> Result<Option<PathBuf>> {
+    use windows::Win32::{System::Com::*, UI::Shell::*};
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+        struct Apartment;
+        impl Drop for Apartment {
+            fn drop(&mut self) {
+                unsafe {
+                    CoUninitialize();
+                }
+            }
+        }
+        let _apartment = Apartment;
+        let dialog: IFileSaveDialog =
+            CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)?;
+        dialog.SetOptions(FOS_OVERWRITEPROMPT | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR)?;
+        dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+            pszName: w!("PNG Image"),
+            pszSpec: w!("*.png"),
+        }])?;
+        dialog.SetDefaultExtension(w!("png"))?;
+        let file_name = wide(&default_name);
+        dialog.SetFileName(PCWSTR(file_name.as_ptr()))?;
+        if let Err(error) = dialog.Show(Some(HWND(owner as *mut _))) {
+            if error.code().0 as u32 == 0x800704c7 {
+                return Ok(None);
+            }
+            return Err(error.into());
+        }
+        let raw = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+        let path = raw.to_string();
+        CoTaskMemFree(Some(raw.0.cast()));
+        let path = PathBuf::from(path?);
+        std::fs::write(&path, png_bytes)?;
+        Ok(Some(path))
+    }
+}
+struct CardRender {
+    png: Vec<u8>,
+    bitmap: HBITMAP,
+    width: i32,
+    height: i32,
+}
+unsafe fn render_incident_png_card(s: &State) -> Result<CardRender> {
+    unsafe {
+        render_card_bytes(
+            &s.incident,
+            s.selected_header.as_ref(),
+            s.selected_insight.as_ref(),
+            s.mango_view,
+            &s.text,
+            s.font,
+            s.small_font,
+        )
+    }
+}
+unsafe fn render_card_bytes(
+    points: &[Point],
+    header: Option<&Incident>,
+    insight: Option<&crate::incident_analysis::IncidentInsight>,
+    mango_view: bool,
+    text: &Text,
+    font: HFONT,
+    small_font: HFONT,
+) -> Result<CardRender> {
+    const W: i32 = 948;
+    const H: i32 = 398;
+    unsafe {
+        let screen = GetDC(None);
+        let dc = CreateCompatibleDC(Some(screen));
+        if dc.is_invalid() {
+            ReleaseDC(None, screen);
+            anyhow::bail!("CreateCompatibleDC failed");
+        }
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: W,
+                biHeight: -H,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+        let bitmap = CreateDIBSection(Some(screen), &bmi, DIB_RGB_COLORS, &raw mut bits, None, 0)?;
+        let prev_bmp = SelectObject(dc, HGDIOBJ(bitmap.0));
+        let prev_font = SelectObject(dc, HGDIOBJ(font.0));
+
+        let bg_brush = CreateSolidBrush(theme::BACKGROUND);
+        let field_brush = CreateSolidBrush(theme::FIELD);
+        let border_brush = CreateSolidBrush(theme::BORDER);
+        let full = RECT {
+            left: 0,
+            top: 0,
+            right: W,
+            bottom: H,
+        };
+        FillRect(dc, &full, bg_brush);
+        FrameRect(dc, &full, border_brush);
+
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, theme::BLUE);
+        draw_text(dc, 20, 14, crate::branding::NAME);
+
+        let timestamp = insight
+            .filter(|i| i.start_ms > 0)
+            .map(|i| {
+                let ts = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(i.start_ms as i64)
+                    .unwrap_or_default()
+                    .format("%Y-%m-%d %H:%M:%S UTC")
+                    .to_string();
+                if i.header.as_ref().is_some_and(|h| h.protected) {
+                    format!("{ts} · {}", text.get("protected"))
+                } else {
+                    ts
+                }
+            })
+            .unwrap_or_default();
+        if !timestamp.is_empty() {
+            SetTextColor(dc, theme::MUTED);
+            let _ = SelectObject(dc, HGDIOBJ(small_font.0));
+            let mut ts_rect = RECT {
+                left: 160,
+                top: 16,
+                right: W - 20,
+                bottom: 38,
+            };
+            let mut ts_wide = wide(&timestamp);
+            DrawTextW(
+                dc,
+                &mut ts_wide,
+                &mut ts_rect,
+                DT_RIGHT | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            let _ = SelectObject(dc, HGDIOBJ(font.0));
+        }
+
+        let flags = insight.map(|i| i.flags).unwrap_or(0);
+        let is_delay = flags & crate::assessment::DELAYS != 0;
+        let is_warn = flags
+            & (crate::assessment::RAM_LOW
+                | crate::assessment::DISK
+                | crate::assessment::DPC
+                | crate::assessment::DRIVER)
+            != 0;
+        let summary_bg = if is_delay {
+            CreateSolidBrush(theme::DANGER_BG)
+        } else if is_warn {
+            CreateSolidBrush(theme::WARNING_BG)
         } else {
-            String::new()
+            CreateSolidBrush(theme::FIELD)
+        };
+        let box_rect = RECT {
+            left: 20,
+            top: 46,
+            right: W - 20,
+            bottom: 166,
+        };
+        FillRect(dc, &box_rect, summary_bg);
+        FrameRect(dc, &box_rect, border_brush);
+
+        if mango_view {
+            SetTextColor(dc, theme::FOREGROUND);
+            let mut text_rect = RECT {
+                left: 32,
+                top: 56,
+                right: W - 32,
+                bottom: 158,
+            };
+            let mut body_wide = wide(text.get("relative_time"));
+            DrawTextW(
+                dc,
+                &mut body_wide,
+                &mut text_rect,
+                DT_LEFT | DT_WORDBREAK | DT_NOPREFIX,
+            );
+        } else if let Some(i) = insight {
+            let verdict_color = if is_delay {
+                theme::DANGER
+            } else if is_warn {
+                theme::AMBER
+            } else {
+                theme::FOREGROUND
+            };
+            let conclusion = text.get(crate::assessment::conclusion_key(i.flags));
+            let events = crate::incident_analysis::format_events(i, text, 4);
+            let fg_suffix = if i.foreground_programs.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "   ·   Foreground: {}",
+                    i.foreground_programs
+                        .iter()
+                        .take(3)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            };
+            let suspects = crate::incident_analysis::format_suspects(i, text, 4);
+            let suspects_text = if suspects.is_empty() {
+                text.get("analysis_no_suspects").to_owned()
+            } else {
+                suspects.join(" · ")
+            };
+            let peaks = crate::incident_analysis::format_peaks(&i.peaks, text);
+            let rows = [
+                (conclusion.to_owned(), verdict_color),
+                (
+                    format!("{}: {events}{fg_suffix}", text.get("analysis_events")),
+                    theme::FOREGROUND,
+                ),
+                (
+                    format!("{}: {suspects_text}", text.get("analysis_suspects")),
+                    theme::FOREGROUND,
+                ),
+                (
+                    format!("{}: {peaks}", text.get("analysis_peaks")),
+                    theme::MUTED,
+                ),
+            ];
+            for (row_idx, (line, col)) in rows.into_iter().enumerate() {
+                SetTextColor(dc, col);
+                let mut r = RECT {
+                    left: 32,
+                    top: 55 + row_idx as i32 * 26,
+                    right: W - 32,
+                    bottom: 80 + row_idx as i32 * 26,
+                };
+                let mut wline = wide(&line);
+                DrawTextW(
+                    dc,
+                    &mut wline,
+                    &mut r,
+                    DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+                );
+            }
         }
-    );
-    let mut peaks = Vec::new();
-    let milliseconds = format!(" {}", text.get("unit_ms"));
-    for (i, name, unit) in [
-        (0, "CPU", "%"),
-        (1, "RAM", "%"),
-        (2, "I/O", milliseconds.as_str()),
-        (3, "Present", milliseconds.as_str()),
-        (4, "UI", milliseconds.as_str()),
-        (5, "DPC", "%"),
-        (6, "ISR", "%"),
-    ] {
-        if let Some(value) = points
-            .iter()
-            .filter_map(|p| p.values[i])
-            .filter(|v| v.is_finite())
-            .max_by(f64::total_cmp)
-        {
-            let number = format!("{value:.1}");
-            let number = number.trim_end_matches('0').trim_end_matches('.');
-            peaks.push(format!("{name}: {number}{unit}"));
+
+        let chart_defs: [(&str, &[(usize, &str)]); 2] = if mango_view {
+            [("frame_time", &[(3, "frame_time")]), ("fps", &[(4, "fps")])]
+        } else {
+            [
+                ("graph_cpu", &[(0, "CPU"), (1, "memory")]),
+                ("graph_response", &[(3, "Present API"), (4, "UI")]),
+            ]
+        };
+        for (idx, (title_key, pair)) in chart_defs.into_iter().enumerate() {
+            let left = 20 + idx as i32 * 464;
+            let card = RECT {
+                left,
+                top: 180,
+                right: left + 444,
+                bottom: 358,
+            };
+            FillRect(dc, &card, field_brush);
+            FrameRect(dc, &card, border_brush);
+            let series: Vec<usize> = pair.iter().map(|(s, _)| *s).collect();
+            let cr = RECT {
+                left: left + 10,
+                top: 186,
+                right: left + 434,
+                bottom: 352,
+            };
+            SetTextColor(dc, theme::FOREGROUND);
+            chart(
+                dc,
+                cr,
+                text.get(title_key),
+                points,
+                &series,
+                header,
+                false,
+                mango_view,
+                text,
+                1.0,
+                small_font,
+            );
+            let mut lx = cr.left;
+            let _ = SelectObject(dc, HGDIOBJ(small_font.0));
+            for &(metric, key) in pair {
+                let label = if matches!(key, "CPU" | "Present API" | "UI") {
+                    key
+                } else {
+                    text.get(key)
+                };
+                SetTextColor(dc, theme::series_color(metric));
+                draw_text(dc, lx, cr.top + 22, label);
+                lx += (label.chars().count() as i32 * 7) + 18;
+            }
+            let _ = SelectObject(dc, HGDIOBJ(font.0));
         }
+
+        SetTextColor(dc, theme::MUTED);
+        let _ = SelectObject(dc, HGDIOBJ(small_font.0));
+        draw_text(dc, 20, H - 28, "github.com/flochiii/stutter-watch");
+
+        let _ = GdiFlush();
+        let mut rgba = vec![0u8; (W * H * 4) as usize];
+        if !bits.is_null() {
+            std::ptr::copy_nonoverlapping(bits.cast::<u8>(), rgba.as_mut_ptr(), rgba.len());
+        }
+        crate::incident_card::bgra_to_rgba_in_place(&mut rgba, true);
+
+        let _ = DeleteObject(HGDIOBJ(summary_bg.0));
+        let _ = DeleteObject(HGDIOBJ(bg_brush.0));
+        let _ = DeleteObject(HGDIOBJ(field_brush.0));
+        let _ = DeleteObject(HGDIOBJ(border_brush.0));
+        SelectObject(dc, prev_font);
+        SelectObject(dc, prev_bmp);
+        let _ = DeleteDC(dc);
+        ReleaseDC(None, screen);
+
+        let png = match crate::incident_card::encode_rgba_png(W as u32, H as u32, &rgba) {
+            Ok(png) => png,
+            Err(e) => {
+                let _ = DeleteObject(HGDIOBJ(bitmap.0));
+                return Err(e);
+            }
+        };
+        Ok(CardRender {
+            png,
+            bitmap,
+            width: W,
+            height: H,
+        })
     }
-    format!(
-        "{conclusion}\r\n{}: {events}\r\n{}: {}",
-        text.get("analysis_events"),
-        text.get("analysis_peaks"),
-        peaks.join(" · ")
-    )
 }
 /// Screen-space bins preserve short events without bridging unmeasured gaps.
 fn alert_bands(
@@ -1932,6 +2344,36 @@ unsafe fn paint(hwnd: HWND, s: &mut State) {
         if matches!(s.page, 1 | 3) {
             FillRect(target, &client, s.theme.background);
             paint_dividers(target, client, s.dpi);
+            let _ = EndPaint(hwnd, &ps);
+            return;
+        }
+        if s.page == 2
+            && let Some((bmp, cw, ch)) = s.card_preview
+        {
+            let dim_brush = CreateSolidBrush(theme::ACTIVE);
+            FillRect(target, &client, dim_brush);
+            let _ = DeleteObject(HGDIOBJ(dim_brush.0));
+            paint_dividers(target, client, s.dpi);
+            let k = s.dpi as f64 / 96.0;
+            let top_pad = (72.0 * k) as i32;
+            let bot_pad = (58.0 * k) as i32;
+            let avail_w = (client.right - 36).max(1);
+            let avail_h = (client.bottom - top_pad - bot_pad).max(1);
+            let scale = (avail_w as f64 / cw as f64)
+                .min(avail_h as f64 / ch as f64)
+                .min(k);
+            let dw = ((cw as f64 * scale).round() as i32).max(1);
+            let dh = ((ch as f64 * scale).round() as i32).max(1);
+            let dx = (client.right - dw) / 2;
+            let dy = top_pad + (avail_h - dh) / 2;
+            let mem = CreateCompatibleDC(Some(target));
+            if !mem.is_invalid() {
+                let prev = SelectObject(mem, HGDIOBJ(bmp.0));
+                let _ = SetStretchBltMode(target, HALFTONE);
+                let _ = StretchBlt(target, dx, dy, dw, dh, Some(mem), 0, 0, cw, ch, SRCCOPY);
+                SelectObject(mem, prev);
+                let _ = DeleteDC(mem);
+            }
             let _ = EndPaint(hwnd, &ps);
             return;
         }
@@ -2297,6 +2739,56 @@ unsafe fn chart(
         SelectObject(dc, old_font);
     }
 }
+unsafe fn poll_save_png_and_timers(hwnd: HWND, s: &mut State) {
+    unsafe {
+        let mut relayout = false;
+        if let Some(receiver) = &s.saving_png
+            && let Ok(result) = receiver.try_recv()
+        {
+            s.saving_png = None;
+            if let Some((bmp, _, _)) = s.card_preview.take() {
+                let _ = DeleteObject(HGDIOBJ(bmp.0));
+                relayout = true;
+            }
+            update_incident_actions(s);
+            match result {
+                Ok(Some(_)) => {
+                    s.saved_png_until =
+                        Some(std::time::Instant::now() + std::time::Duration::from_secs(2));
+                    if let Ok(btn) = GetDlgItem(Some(hwnd), 303) {
+                        set_text(btn, s.text.get("saved_png"));
+                        relayout = true;
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    let message = wide(&format!("{}\n\n{e:#}", s.text.get("operation_failed")));
+                    let _ = MessageBoxW(
+                        Some(hwnd),
+                        PCWSTR(message.as_ptr()),
+                        PCWSTR(wide(crate::branding::NAME).as_ptr()),
+                        MB_OK | MB_ICONERROR,
+                    );
+                }
+            }
+        }
+        let now = std::time::Instant::now();
+        if s.copied_until.is_some_and(|until| now >= until) {
+            s.copied_until = None;
+            relayout = true;
+        }
+        if s.saved_png_until.is_some_and(|until| now >= until) {
+            s.saved_png_until = None;
+            if let Ok(btn) = GetDlgItem(Some(hwnd), 303) {
+                set_text(btn, s.text.get("save_png"));
+                relayout = true;
+            }
+        }
+        if relayout {
+            layout(hwnd, s);
+        }
+    }
+}
 unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         if message == WM_NCCREATE {
@@ -2379,6 +2871,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                             }
                         }
                     }
+                    poll_save_png_and_timers(hwnd, s);
                     refresh(s);
                     if s.page == 2
                         && s.last_incident_refresh.elapsed() >= std::time::Duration::from_secs(5)
@@ -2392,8 +2885,17 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                 WM_ERASEBKGND => return LRESULT(1),
                 WM_CTLCOLORSTATIC | WM_CTLCOLORBTN | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
                     let dc = HDC(wp.0 as *mut _);
+                    let ctl = HWND(lp.0 as *mut _);
+                    let id = GetDlgCtrlID(ctl);
                     SetBkMode(dc, TRANSPARENT);
-                    SetTextColor(dc, theme::FOREGROUND);
+                    SetTextColor(
+                        dc,
+                        if id == 304 {
+                            theme::GREEN
+                        } else {
+                            theme::FOREGROUND
+                        },
+                    );
                     let field = message == WM_CTLCOLOREDIT || message == WM_CTLCOLORLISTBOX;
                     SetBkColor(
                         dc,
@@ -2423,6 +2925,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                             if s.page == 2 {
                                 load_incidents(s);
                             }
+                            poll_save_png_and_timers(hwnd, s);
                             refresh(s);
                             layout(hwnd, s);
                         }
@@ -2451,7 +2954,142 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                                 let _ = tx.send(import_mangohud(config, owner));
                             });
                         }
+                        302 => {
+                            if let Some(insight) = &s.selected_insight {
+                                let summary = crate::incident_analysis::format_share_summary(
+                                    insight, &s.text,
+                                );
+                                match copy_to_clipboard(hwnd, &summary) {
+                                    Ok(()) => {
+                                        s.copied_until = Some(
+                                            std::time::Instant::now()
+                                                + std::time::Duration::from_secs(2),
+                                        );
+                                        layout(hwnd, s);
+                                    }
+                                    Err(e) => {
+                                        let message = wide(&format!(
+                                            "{}\n\n{e:#}",
+                                            s.text.get("operation_failed")
+                                        ));
+                                        let _ = MessageBoxW(
+                                            Some(hwnd),
+                                            PCWSTR(message.as_ptr()),
+                                            PCWSTR(wide(crate::branding::NAME).as_ptr()),
+                                            MB_OK | MB_ICONERROR,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        303 if s.saving_png.is_none() && !s.incident.is_empty() => {
+                            match render_incident_png_card(s) {
+                                Ok(card) => {
+                                    if let Some((old, _, _)) = s.card_preview.replace((
+                                        card.bitmap,
+                                        card.width,
+                                        card.height,
+                                    )) {
+                                        let _ = DeleteObject(HGDIOBJ(old.0));
+                                    }
+                                    layout(hwnd, s);
+                                    let _ = RedrawWindow(
+                                        Some(hwnd),
+                                        None,
+                                        None,
+                                        RDW_INVALIDATE | RDW_UPDATENOW,
+                                    );
+                                    let default_name = s
+                                        .selected_insight
+                                        .as_ref()
+                                        .filter(|i| i.start_ms > 0)
+                                        .map(|i| {
+                                            let ts = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(
+                                                i.start_ms as i64,
+                                            )
+                                            .unwrap_or_default()
+                                            .format("%Y%m%d-%H%M%S");
+                                            format!("stutter-watch-incident-{ts}.png")
+                                        })
+                                        .unwrap_or_else(|| "stutter-watch-incident.png".into());
+                                    let (tx, rx) = std::sync::mpsc::channel();
+                                    s.saving_png = Some(rx);
+                                    update_incident_actions(s);
+                                    let owner = hwnd.0 as usize;
+                                    let png_bytes = card.png;
+                                    std::thread::spawn(move || {
+                                        let _ = tx.send(save_incident_png(
+                                            owner,
+                                            default_name,
+                                            png_bytes,
+                                        ));
+                                    });
+                                }
+                                Err(e) => {
+                                    let message = wide(&format!(
+                                        "{}\n\n{e:#}",
+                                        s.text.get("operation_failed")
+                                    ));
+                                    let _ = MessageBoxW(
+                                        Some(hwnd),
+                                        PCWSTR(message.as_ptr()),
+                                        PCWSTR(wide(crate::branding::NAME).as_ptr()),
+                                        MB_OK | MB_ICONERROR,
+                                    );
+                                }
+                            }
+                        }
                         600..=606 => {
+                            if let Some(receiver) = &s.saving_png
+                                && let Ok(result) = receiver.try_recv()
+                            {
+                                s.saving_png = None;
+                                update_incident_actions(s);
+                                match result {
+                                    Ok(Some(_)) => {
+                                        s.saved_png_until = Some(
+                                            std::time::Instant::now()
+                                                + std::time::Duration::from_secs(2),
+                                        );
+                                        if let Ok(btn) = GetDlgItem(Some(hwnd), 303) {
+                                            set_text(btn, s.text.get("saved_png"));
+                                            layout(hwnd, s);
+                                        }
+                                    }
+                                    Ok(None) => {}
+                                    Err(e) => {
+                                        let message = wide(&format!(
+                                            "{}\n\n{e:#}",
+                                            s.text.get("operation_failed")
+                                        ));
+                                        let _ = MessageBoxW(
+                                            Some(hwnd),
+                                            PCWSTR(message.as_ptr()),
+                                            PCWSTR(wide(crate::branding::NAME).as_ptr()),
+                                            MB_OK | MB_ICONERROR,
+                                        );
+                                    }
+                                }
+                            }
+                            let now = std::time::Instant::now();
+                            let mut relayout = false;
+                            if s.copied_until.is_some_and(|until| now >= until) {
+                                s.copied_until = None;
+                                if let Ok(btn) = GetDlgItem(Some(hwnd), 302) {
+                                    set_text(btn, s.text.get("copy_summary"));
+                                    relayout = true;
+                                }
+                            }
+                            if s.saved_png_until.is_some_and(|until| now >= until) {
+                                s.saved_png_until = None;
+                                if let Ok(btn) = GetDlgItem(Some(hwnd), 303) {
+                                    set_text(btn, s.text.get("save_png"));
+                                    relayout = true;
+                                }
+                            }
+                            if relayout {
+                                layout(hwnd, s);
+                            }
                             refresh(s);
                         }
                         612 => {
@@ -2460,6 +3098,56 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                         }
                         205 => {
                             open_details(hwnd, s);
+                            if let Some(receiver) = &s.saving_png
+                                && let Ok(result) = receiver.try_recv()
+                            {
+                                s.saving_png = None;
+                                update_incident_actions(s);
+                                match result {
+                                    Ok(Some(_)) => {
+                                        s.saved_png_until = Some(
+                                            std::time::Instant::now()
+                                                + std::time::Duration::from_secs(2),
+                                        );
+                                        if let Ok(btn) = GetDlgItem(Some(hwnd), 303) {
+                                            set_text(btn, s.text.get("saved_png"));
+                                            layout(hwnd, s);
+                                        }
+                                    }
+                                    Ok(None) => {}
+                                    Err(e) => {
+                                        let message = wide(&format!(
+                                            "{}\n\n{e:#}",
+                                            s.text.get("operation_failed")
+                                        ));
+                                        let _ = MessageBoxW(
+                                            Some(hwnd),
+                                            PCWSTR(message.as_ptr()),
+                                            PCWSTR(wide(crate::branding::NAME).as_ptr()),
+                                            MB_OK | MB_ICONERROR,
+                                        );
+                                    }
+                                }
+                            }
+                            let now = std::time::Instant::now();
+                            let mut relayout = false;
+                            if s.copied_until.is_some_and(|until| now >= until) {
+                                s.copied_until = None;
+                                if let Ok(btn) = GetDlgItem(Some(hwnd), 302) {
+                                    set_text(btn, s.text.get("copy_summary"));
+                                    relayout = true;
+                                }
+                            }
+                            if s.saved_png_until.is_some_and(|until| now >= until) {
+                                s.saved_png_until = None;
+                                if let Ok(btn) = GetDlgItem(Some(hwnd), 303) {
+                                    set_text(btn, s.text.get("save_png"));
+                                    relayout = true;
+                                }
+                            }
+                            if relayout {
+                                layout(hwnd, s);
+                            }
                             refresh(s);
                         }
                         204 => {
@@ -2569,5 +3257,77 @@ mod tests {
         let e = envelope(&points, 0, 0, 999, 10);
         assert_eq!(e.len(), 10);
         assert_eq!(e.iter().map(|v| v.2).max_by(f64::total_cmp), Some(250.0));
+    }
+    #[test]
+    fn renders_dark_incident_card_png() {
+        let fonts = theme::Fonts::new();
+        let font = fonts.font(crate::design::BODY_SIZE, 96, "en");
+        let small = fonts.font(crate::design::SMALL_SIZE, 96, "en");
+        let points = vec![
+            Point {
+                ts: 1_000,
+                values: [
+                    Some(22.0),
+                    Some(61.0),
+                    None,
+                    Some(16.0),
+                    Some(12.0),
+                    None,
+                    None,
+                    None,
+                ],
+                alerts: 0,
+                span_ms: 500,
+            },
+            Point {
+                ts: 2_000,
+                values: [
+                    Some(84.0),
+                    Some(64.0),
+                    None,
+                    Some(142.0),
+                    Some(165.0),
+                    None,
+                    None,
+                    None,
+                ],
+                alerts: crate::assessment::PRESENT,
+                span_ms: 500,
+            },
+        ];
+        let mut insight = crate::incident_analysis::IncidentInsight {
+            flags: crate::assessment::PRESENT,
+            start_ms: 1_000,
+            end_ms: 2_000,
+            samples: 2,
+            ..Default::default()
+        };
+        insight
+            .drivers
+            .push(crate::incident_analysis::DriverCulprit {
+                name: "nvlddmkm.sys".into(),
+                unresolved: false,
+                max_ms: 14.2,
+                count: 1,
+            });
+        let card = unsafe {
+            render_card_bytes(
+                &points,
+                None,
+                Some(&insight),
+                false,
+                &Text::new("en"),
+                font,
+                small,
+            )
+            .unwrap()
+        };
+        unsafe {
+            let _ = DeleteObject(HGDIOBJ(card.bitmap.0));
+            let _ = DeleteObject(HGDIOBJ(font.0));
+            let _ = DeleteObject(HGDIOBJ(small.0));
+        }
+        assert_eq!(&card.png[..8], b"\x89PNG\r\n\x1a\n");
+        assert!(card.png.len() > 2000);
     }
 }

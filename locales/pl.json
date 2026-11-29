@@ -168,5 +168,11 @@
   "linux_io_stall": "Zastój I/O",
   "hotkey": "Skrót",
   "tray": "Zasobnik",
-  "session": "Sesja pulpitu"
+  "session": "Sesja pulpitu",
+  "copy_summary": "Kopiuj podsumowanie",
+  "copied": "Podsumowanie Markdown skopiowane",
+  "save_png": "Zapisz PNG",
+  "saved_png": "Zapisano!",
+  "analysis_suspects": "Podejrzani",
+  "analysis_no_suspects": "Brak wyraźnych skoków procesów lub sterowników"
 }

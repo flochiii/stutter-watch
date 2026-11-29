@@ -168,5 +168,11 @@
   "linux_io_stall": "E/A-Stillstand",
   "hotkey": "Tastenkürzel",
   "tray": "Infobereich",
-  "session": "Desktopsitzung"
+  "session": "Desktopsitzung",
+  "copy_summary": "Bericht kopieren",
+  "copied": "Markdown-Bericht kopiert",
+  "save_png": "PNG speichern",
+  "saved_png": "Gespeichert!",
+  "analysis_suspects": "Verdächtige",
+  "analysis_no_suspects": "Keine auffälligen Prozess- oder Treiberspitzen"
 }

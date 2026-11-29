@@ -168,5 +168,11 @@
   "linux_io_stall": "E/S bloquées",
   "hotkey": "Raccourci",
   "tray": "Zone de notification",
-  "session": "Session du bureau"
+  "session": "Session du bureau",
+  "copy_summary": "Copier le résumé",
+  "copied": "Résumé Markdown copié",
+  "save_png": "Enregistrer PNG",
+  "saved_png": "Enregistré !",
+  "analysis_suspects": "Suspects",
+  "analysis_no_suspects": "Aucun pic notable de processus ou de pilote"
 }

@@ -168,5 +168,11 @@
   "linux_io_stall": "I/O 停止",
   "hotkey": "ショートカット",
   "tray": "トレイ",
-  "session": "デスクトップセッション"
+  "session": "デスクトップセッション",
+  "copy_summary": "要約をコピー",
+  "copied": "Markdown 要約をコピーしました",
+  "save_png": "PNG を保存",
+  "saved_png": "保存しました",
+  "analysis_suspects": "関連候補",
+  "analysis_no_suspects": "顕著なプロセスやドライバーのスパイクなし"
 }

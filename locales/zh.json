@@ -168,5 +168,11 @@
   "linux_io_stall": "I/O 停滞",
   "hotkey": "快捷键",
   "tray": "托盘",
-  "session": "桌面会话"
+  "session": "桌面会话",
+  "copy_summary": "复制摘要",
+  "copied": "Markdown 摘要已复制",
+  "save_png": "保存 PNG",
+  "saved_png": "已保存！",
+  "analysis_suspects": "疑似原因",
+  "analysis_no_suspects": "未发现显著的进程或驱动峰值"
 }

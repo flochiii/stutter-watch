@@ -168,5 +168,11 @@
   "linux_io_stall": "E/S bloqueadas",
   "hotkey": "Atalho",
   "tray": "Área de notificação",
-  "session": "Sessão do ambiente"
+  "session": "Sessão do ambiente",
+  "copy_summary": "Copiar resumo",
+  "copied": "Resumo Markdown copiado",
+  "save_png": "Salvar PNG",
+  "saved_png": "Salvo!",
+  "analysis_suspects": "Suspeitos",
+  "analysis_no_suspects": "Sem picos destacados de processo ou driver"
 }

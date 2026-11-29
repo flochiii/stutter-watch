@@ -1,6 +1,6 @@
 [package]
 name = "stutter-watch"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.97"
 description = "Cross-platform stutter recorder with local charts, protected incident captures, and system telemetry"
@@ -23,6 +23,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 toml = "1.2"
 lz4_flex = { version = "0.14", default-features = false, features = ["std", "frame"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 csv = "1"
 sha2 = "0.10"
 
@@ -51,7 +52,7 @@ windows = { version = "0.62", features = [
   "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_Power",
   "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Input_KeyboardAndMouse",
   "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_UI_Controls", "Win32_Graphics_Dxgi", "Win32_Devices_DeviceAndDriverInstallation",
-  "Win32_Security", "Win32_System_Diagnostics_Debug", "Win32_System_IO",
+  "Win32_Security", "Win32_System_Diagnostics_Debug", "Win32_System_IO", "Win32_System_DataExchange",
   "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_UI_Shell_PropertiesSystem",
   "Win32_System_SystemServices", "Win32_System_Kernel", "Win32_System_Time", "Win32_System_Console", "Wdk_System_SystemInformation"
 ] }
@@ -59,7 +60,6 @@ windows = { version = "0.62", features = [
 [dev-dependencies]
 tempfile = "3"
 zstd = { version = "0.14", default-features = false }
-flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [profile.release]
 lto = "thin"
