@@ -33,6 +33,7 @@
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", sans-serif;
       line-height: 1.55;
       -webkit-font-smoothing: antialiased;
+      overflow-x: clip;
     }
     a { color: var(--blue); text-decoration: none; }
     a:hover { text-decoration: underline; }
@@ -76,21 +77,24 @@
       gap: 28px;
       align-items: start;
     }
+    .hero > *, .grid-3 > * { min-width: 0; }
     @media (max-width: 840px) {
       .hero { grid-template-columns: 1fr; }
     }
     .pill {
       display: inline-block;
-      padding: 3px 10px;
+      max-width: 100%;
+      padding: 4px 10px;
       border: 1px solid var(--border);
       background: var(--surface);
       color: var(--blue);
       font-size: 0.82rem;
+      line-height: 1.4;
       margin-bottom: 14px;
     }
     h1 {
       margin: 0 0 14px;
-      font-size: clamp(1.9rem, 3.4vw, 2.65rem);
+      font-size: clamp(1.7rem, 4.5vw, 2.65rem);
       line-height: 1.18;
       letter-spacing: -0.02em;
     }
@@ -108,6 +112,7 @@
     .btn {
       display: inline-flex;
       align-items: center;
+      justify-content: center;
       gap: 8px;
       padding: 10px 16px;
       border: 1px solid var(--border);
@@ -132,11 +137,14 @@
       background: var(--surface);
       border: 1px solid var(--border);
       padding: 18px;
+      max-width: 100%;
     }
     .incident-head {
       display: flex;
+      flex-wrap: wrap;
       justify-content: space-between;
       align-items: center;
+      gap: 8px;
       margin-bottom: 12px;
       font-size: 0.86rem;
       color: var(--muted);
@@ -155,6 +163,8 @@
       padding: 12px;
       margin: 12px 0;
       white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      word-break: break-word;
       font-size: 0.84rem;
       color: var(--text);
     }
@@ -195,19 +205,27 @@
       display: flex;
       justify-content: space-between;
       align-items: center;
-      padding: 8px 10px;
+      gap: 10px;
+      min-height: 44px;
+      padding: 9px 12px;
       background: var(--button);
       border: 1px solid var(--border);
       color: var(--text);
       font-size: 0.88rem;
     }
     .dl-list a:hover { background: var(--hover); text-decoration: none; }
-    .dl-tag { color: var(--muted); font-size: 0.8rem; }
+    .dl-tag { color: var(--muted); font-size: 0.8rem; flex-shrink: 0; }
+    .table-wrap {
+      width: 100%;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      border: 1px solid var(--border);
+      background: var(--surface);
+    }
     table {
       width: 100%;
+      min-width: 560px;
       border-collapse: collapse;
-      background: var(--surface);
-      border: 1px solid var(--border);
       font-size: 0.92rem;
     }
     th, td {
@@ -224,7 +242,10 @@
       border: 1px solid var(--border);
       padding: 12px 14px;
       overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      max-width: 100%;
     }
+    .verify-box code { white-space: nowrap; }
     footer {
       margin-top: 56px;
       padding-top: 20px;
@@ -235,6 +256,66 @@
       gap: 12px;
       color: var(--muted);
       font-size: 0.88rem;
+    }
+    @media (max-width: 640px) {
+      .wrap { padding: 18px 14px 44px; }
+      header {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 12px;
+        padding-bottom: 16px;
+      }
+      .nav {
+        width: 100%;
+        gap: 10px 16px;
+      }
+      .nav a { padding: 4px 0; }
+      .hero {
+        padding: 24px 0 20px;
+        gap: 20px;
+      }
+      .lead { font-size: 0.97rem; }
+      .cta-row { flex-direction: column; }
+      .cta-row .btn, #copy-demo { width: 100%; min-height: 44px; }
+      .card { padding: 14px; }
+      .section { margin-top: 34px; }
+      .summary-pre { font-size: 0.78rem; padding: 10px; }
+      th, td { padding: 9px 10px; font-size: 0.84rem; }
+      .verify-box code { white-space: pre-wrap; overflow-wrap: anywhere; word-break: normal; font-size: 0.82rem; }
+      footer { margin-top: 40px; flex-direction: column; gap: 10px; }
+      .table-wrap { border: none; background: transparent; overflow-x: visible; }
+      table, tbody, tr, td { display: block; width: 100%; min-width: 0; }
+      thead { display: none; }
+      tr {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        margin-bottom: 12px;
+        padding: 4px 12px;
+      }
+      tr:last-child { margin-bottom: 0; }
+      td {
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+        gap: 12px;
+        padding: 8px 0;
+        border-bottom: 1px solid var(--border);
+        text-align: right;
+      }
+      td:first-child {
+        display: block;
+        text-align: left;
+        font-weight: 600;
+        color: var(--text);
+        padding: 10px 0 8px;
+      }
+      td:not(:first-child)::before {
+        content: attr(data-label);
+        color: var(--muted);
+        font-weight: 500;
+        text-align: left;
+      }
+      td:last-child { border-bottom: none; }
     }
   </style>
 </head>
@@ -340,7 +421,8 @@ Recorded with Stutter Watch — https://github.com/flochiii/stutter-watch</div>
 
     <section class="section" id="comparison">
       <h2>How it differs</h2>
-      <table>
+      <div class="table-wrap">
+        <table>
         <thead>
           <tr>
             <th>Capability</th>
@@ -353,41 +435,42 @@ Recorded with Stutter Watch — https://github.com/flochiii/stutter-watch</div>
         <tbody>
           <tr>
             <td>24/7 background rolling capture</td>
-            <td class="no">No</td>
-            <td class="no">Manual session</td>
-            <td class="no">Benchmark run</td>
-            <td class="yes">Yes (LZ4 ring)</td>
+            <td class="no" data-label="Task Manager">No</td>
+            <td class="no" data-label="LatencyMon">Manual session</td>
+            <td class="no" data-label="CapFrameX">Benchmark run</td>
+            <td class="yes" data-label="Stutter Watch">Yes (LZ4 ring)</td>
           </tr>
           <tr>
             <td>Bookmark 30s before + 10s after hitch</td>
-            <td class="no">No</td>
-            <td class="no">No</td>
-            <td class="no">No</td>
-            <td class="yes">Ctrl+Shift+F12</td>
+            <td class="no" data-label="Task Manager">No</td>
+            <td class="no" data-label="LatencyMon">No</td>
+            <td class="no" data-label="CapFrameX">No</td>
+            <td class="yes" data-label="Stutter Watch">Ctrl+Shift+F12</td>
           </tr>
           <tr>
             <td>Cross-platform (Windows, Linux, Android)</td>
-            <td class="no">Windows only</td>
-            <td class="no">Windows only</td>
-            <td class="no">Windows only</td>
-            <td class="yes">Yes</td>
+            <td class="no" data-label="Task Manager">Windows only</td>
+            <td class="no" data-label="LatencyMon">Windows only</td>
+            <td class="no" data-label="CapFrameX">Windows only</td>
+            <td class="yes" data-label="Stutter Watch">Yes</td>
           </tr>
           <tr>
             <td>One-click Discord/Reddit summary &amp; PNG</td>
-            <td class="no">No</td>
-            <td class="no">Text report</td>
-            <td class="yes">Charts</td>
-            <td class="yes">Markdown + PNG</td>
+            <td class="no" data-label="Task Manager">No</td>
+            <td class="no" data-label="LatencyMon">Text report</td>
+            <td class="yes" data-label="CapFrameX">Charts</td>
+            <td class="yes" data-label="Stutter Watch">Markdown + PNG</td>
           </tr>
           <tr>
             <td>License</td>
-            <td class="no">Proprietary</td>
-            <td class="no">Freeware</td>
-            <td class="yes">MIT</td>
-            <td class="yes">GPL-3.0-only</td>
+            <td class="no" data-label="Task Manager">Proprietary</td>
+            <td class="no" data-label="LatencyMon">Freeware</td>
+            <td class="yes" data-label="CapFrameX">MIT</td>
+            <td class="yes" data-label="Stutter Watch">GPL-3.0-only</td>
           </tr>
         </tbody>
       </table>
+      </div>
     </section>
 
     <section class="section" id="verify">
