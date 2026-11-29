@@ -1,4 +1,5 @@
 """Stage notices and corresponding runtime/library source for AppImage distribution."""
+import gzip
 import hashlib
 import json
 from pathlib import Path
@@ -8,6 +9,14 @@ import tempfile
 import urllib.request
 
 ROOT=Path(__file__).resolve().parents[1]
+
+def _reset_tarinfo(info):
+    info.uid = 0
+    info.gid = 0
+    info.uname = ""
+    info.gname = ""
+    info.mtime = 0
+    return info
 
 def stage_notices(destination, output, version, arch="x64"):
     source=ROOT/"packaging/appimage"
@@ -32,8 +41,10 @@ def stage_notices(destination, output, version, arch="x64"):
         shutil.copy2(source/"README.md",stage/"README.md")
         shutil.copy2(source/"upstream.json",stage/"upstream.json")
         for entry in manifest["notices"]:shutil.copy2(source/entry["name"],stage/entry["name"])
-        with tarfile.open(archive_path,"w:gz") as archive:
-            for path in sorted(stage.iterdir()):archive.add(path,arcname=path.name)
+        with gzip.GzipFile(archive_path,"wb",mtime=0) as gz:
+            with tarfile.open(fileobj=gz,mode="w") as archive:
+                for path in sorted(stage.iterdir()):
+                    archive.add(path,arcname=path.name,filter=_reset_tarinfo)
     digest=hashlib.sha256(archive_path.read_bytes()).hexdigest()
     (destination/"SOURCE.txt").write_text(
         "Unmodified AppImage type2-runtime 20251108.\n"
