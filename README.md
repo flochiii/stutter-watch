@@ -1,6 +1,6 @@
 <p align="center"><img src="assets/app.svg" width="72" alt="Stutter Watch"></p>
 <h1 align="center">Stutter Watch</h1>
-<p align="center">A local performance recorder for Windows, Linux, and Android.</p>
+<p align="center">Local flight recorder for PC &amp; Android freezes and micro-stutters. Native Rust, zero telemetry.</p>
 
 <p align="center">
   <a href="https://github.com/flochiii/stutter-watch/actions/workflows/ci.yml"><img src="https://github.com/flochiii/stutter-watch/actions/workflows/ci.yml/badge.svg?branch=main" alt="Windows CI"></a>
@@ -12,21 +12,34 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/flochiii/stutter-watch/releases">Download</a> · <a href="docs/WINDOWS_PORTABLE.md">Windows</a> · <a href="docs/LINUX.md">Linux</a> · <a href="docs/ANDROID.md">Android</a> · <a href="docs/GETTING_STARTED.md">Documentation</a>
+  <a href="https://github.com/flochiii/stutter-watch/releases">Download</a> · <a href="https://flochiii.github.io/stutter-watch/">Website</a> · <a href="docs/WINDOWS_PORTABLE.md">Windows</a> · <a href="docs/LINUX.md">Linux</a> · <a href="docs/ANDROID.md">Android</a> · <a href="docs/GETTING_STARTED.md">Documentation</a>
 </p>
 
-Stutter Watch records system activity in the background and saves the context around freezes. Open an incident to inspect its charts and measurements. No accounts or log uploads.
+Stutter Watch runs quietly in the background, keeps a compressed rolling ring buffer, and protects **30 seconds before and 10 seconds after** a freeze when you press **Ctrl+Shift+F12**. Open **Incidents** to inspect coinciding drivers, top CPU/I/O/GPU processes, and charts, then copy a privacy-safe Markdown summary or save a PNG card in one click. No accounts, no Electron/WebView2, and zero uploads.
+
+![Demo](docs/images/demo.gif)
+
+## Why Stutter Watch
+
+| Capability | Task Manager | LatencyMon | CapFrameX | Stutter Watch |
+| --- | --- | --- | --- | --- |
+| 24/7 rolling background buffer | No | Manual session | Benchmark run | Yes (LZ4 ring) |
+| Save 30s before + 10s after hitch | No | No | No | `Ctrl+Shift+F12` |
+| Windows, Linux &amp; Android | Windows only | Windows only | Windows only | Yes |
+| Incident suspects, Markdown &amp; PNG | No | Text report | Charts | Built-in |
+| License | Proprietary | Freeware | MIT | GPL-3.0-only |
 
 ![Monitor](docs/images/windows-monitor.png)
 
 ## Features
 
-- CPU, memory, disk and GPU monitoring.
-- Automatic highlights for high load and measured delays.
-- Bookmarks that preserve 30 seconds before a stutter and 10 seconds after it.
-- Compressed history with configurable storage limits.
-- Background recording, tray controls and a global bookmark shortcut.
-- Ten interface languages.
+- **System &amp; latency telemetry:** CPU, memory, disk latency/queue, GPU activity, Present/DWM timing, window responsiveness, and DPC/ISR driver spikes.
+- **Incident suspect analysis:** surfaces coinciding `.sys` drivers, top CPU/I/O/GPU processes, page reads, and GPU wake transitions directly in **Incidents**.
+- **One-click sharing:** **Copy summary** produces a privacy-safe Discord/Reddit Markdown block (&le; 1950 chars, omitting window titles and local paths); **Save PNG card** previews and exports a clean incident card.
+- **Protected captures &amp; compression:** manual bookmarks stay protected from ordinary rotation (`500 MB / 24 hours` default).
+- **Desktop &amp; mobile parity:** native Win32/GDI on Windows, X11/Wayland (`egui`) + MangoHud CSV import on Linux, and ten interface languages.
+
+![Incidents](docs/images/windows-incidents.png)
 
 ![Settings](docs/images/windows-data.png)
 
@@ -46,11 +59,11 @@ While recording, you can mark a stutter directly in the app (**Mark stutter**), 
 
 1. Open Stutter Watch and leave it running (on Android, tap **Start recording**).
 2. When a freeze happens, press **Ctrl+Shift+F12** or **Mark stutter** (or use the notification / Quick Settings tile on Android).
-3. Open **Incidents** to view the recording.
+3. Open **Incidents** to inspect suspects and charts, **Copy summary**, or **Save PNG card**.
 
-Closing the window keeps recording. **Quit** stops the application. History defaults to **500 MB / 24 hours**; bookmarked incidents are protected from rotation.
+Closing the window keeps recording. **Quit** stops the application.
 
-## Build
+## Build &amp; Verify
 
 Requires Rust 1.97.1 and the [Windows](docs/WINDOWS_PORTABLE.md) or [Linux](docs/LINUX.md) build dependencies.
 
@@ -58,7 +71,13 @@ Requires Rust 1.97.1 and the [Windows](docs/WINDOWS_PORTABLE.md) or [Linux](docs
 cargo build --locked --release
 ```
 
-[Data & privacy](docs/DATA_AND_PRIVACY.md) · [Contributing](CONTRIBUTING.md) · [Roadmap](docs/ROADMAP.md)
+Official releases include `SHA256SUMS.txt` and GitHub build provenance:
+
+```sh
+gh attestation verify PACKAGE --repo flochiii/stutter-watch
+```
+
+[Data &amp; privacy](docs/DATA_AND_PRIVACY.md) · [Contributing](CONTRIBUTING.md) · [Roadmap](docs/ROADMAP.md)
 
 ## License
 
