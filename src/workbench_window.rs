@@ -378,6 +378,10 @@ unsafe fn layout(hwnd: HWND, s: &mut Window) {
         let right = (width - 324).max(400);
         let half = (right - 12) / 2;
         let extra = extra_details_offset(s.details_open);
+        let col5_w = ((right - 48) / 5).max(80);
+        let region_w = (right - col5_w * 2 - 190 - 48).max(130);
+        let prof_w = (right - 36) / 4;
+        let diag_btn = (right - 36) / 4;
         for id in (100..=171).filter(|id| GetDlgItem(Some(hwnd), *id).is_ok()) {
             let control = GetDlgItem(Some(hwnd), id).unwrap();
             let (x, y, w, h) = match id {
@@ -405,28 +409,43 @@ unsafe fn layout(hwnd: HWND, s: &mut Window) {
                 169 => (306, 270, 180, 28),
                 170 => (498, 248, right - 192, 20),
                 171 => (498, 270, right - 192, 28),
-                // Scene / Range / FPS / Saved region
-                116 => (306, 132 + extra, 170, 20),
-                117 => (306, 154 + extra, 170, 28),
-                118 => (488, 132 + extra, 100, 20),
-                119 => (488, 154 + extra, 100, 28),
-                120 => (600, 132 + extra, 100, 20),
-                121 => (600, 154 + extra, 100, 28),
-                122 => (712, 132 + extra, 95, 20),
-                123 => (712, 154 + extra, 95, 28),
-                127 => (819, 132 + extra, (width - 837).max(170), 20),
-                126 => (819, 154 + extra, (width - 837).max(170), 200),
-                // Profile & Details toggle
-                124 => (306, 190 + extra, 170, 20),
-                125 => (306, 212 + extra, 170, 28),
-                134 => (488, 210 + extra, 185, 30),
-                135 => (685, 210 + extra, 175, 30),
-                143 => (872, 210 + extra, (width - 890).max(150), 30),
-                // Save details + Windows diagnostics
-                131 => (306, 250 + extra, 165, 30),
-                140 => (488, 252 + extra, 210, 26),
-                142 => (708, 252 + extra, 195, 26),
-                139 => (912, 250 + extra, (width - 930).max(150), 30),
+                // Scene / Range / FPS / Saved region (fits inside `right`)
+                116 => (306, 132 + extra, 130, 20),
+                117 => (306, 154 + extra, 130, 28),
+                118 => (448, 132 + extra, col5_w, 20),
+                119 => (448, 154 + extra, col5_w, 28),
+                120 => (460 + col5_w, 132 + extra, col5_w, 20),
+                121 => (460 + col5_w, 154 + extra, col5_w, 28),
+                122 => (472 + col5_w * 2, 132 + extra, 75, 20),
+                123 => (472 + col5_w * 2, 154 + extra, 75, 28),
+                127 => (
+                    559 + col5_w * 2,
+                    132 + extra,
+                    region_w.max(right - 253 - col5_w * 2),
+                    20,
+                ),
+                126 => (
+                    559 + col5_w * 2,
+                    154 + extra,
+                    region_w.max(right - 253 - col5_w * 2),
+                    200,
+                ),
+                // Profile & Details toggle (fits inside `right`)
+                124 => (306, 190 + extra, prof_w, 20),
+                125 => (306, 212 + extra, prof_w, 28),
+                134 => (318 + prof_w, 210 + extra, prof_w, 30),
+                135 => (330 + prof_w * 2, 210 + extra, prof_w, 30),
+                143 => (342 + prof_w * 3, 210 + extra, right - (36 + prof_w * 3), 30),
+                // Save details + Windows diagnostics (fits inside `right`)
+                131 => (306, 250 + extra, diag_btn, 30),
+                140 => (318 + diag_btn, 252 + extra, diag_btn + 20, 26),
+                142 => (350 + diag_btn * 2, 252 + extra, diag_btn, 26),
+                139 => (
+                    362 + diag_btn * 3,
+                    250 + extra,
+                    right - (56 + diag_btn * 3),
+                    30,
+                ),
                 // Step 2: 1. Analyze | 2. Set baseline | 3. Compare
                 130 => (306, 294 + extra, 190, 32),
                 132 => (508, 294 + extra, 195, 32),
@@ -707,7 +726,22 @@ unsafe fn paint_window(hwnd: HWND, s: &Window) {
         let old_font = SelectObject(mem, HGDIOBJ(s.font.0));
         draw_text(mem, g.left, g.top, s.text.get("analysis_graph"));
 
-        let curves = stutter_watch::analysis_card::curves(&s.work.result);
+        let (curves, unit) = {
+            let frames = stutter_watch::analysis_card::curves(&s.work.result);
+            if frames.iter().any(|c| !c.is_empty()) {
+                (frames, "ms")
+            } else {
+                let frame_ms = stutter_watch::analysis_card::curves_for(&s.work.result, "frame_ms");
+                if frame_ms.iter().any(|c| !c.is_empty()) {
+                    (frame_ms, "ms")
+                } else {
+                    (
+                        stutter_watch::analysis_card::curves_for(&s.work.result, "cpu_pct"),
+                        "%",
+                    )
+                }
+            }
+        };
         let has_points = curves.iter().any(|c| !c.is_empty());
         if has_points {
             let max_x = curves.iter().flatten().map(|p| p.0).fold(1.0, f64::max);
@@ -745,7 +779,7 @@ unsafe fn paint_window(hwnd: HWND, s: &Window) {
                 mem,
                 g_box.left + (8.0 * k) as i32,
                 g_box.top + (4.0 * k) as i32,
-                &format!("{max_y:.1} ms"),
+                &format!("{max_y:.1} {unit}"),
             );
             draw_text(
                 mem,
@@ -891,6 +925,19 @@ unsafe extern "system" fn proc(hwnd: HWND, message: u32, wp: WPARAM, lp: LPARAM)
                             .logs_dir
                             .clone();
                         s.work.select(logs_dir, first_id.to_owned());
+                    } else if s.work.selected.is_some()
+                        && s.work.report.is_empty()
+                        && s.work.error.is_empty()
+                        && !s.work.busy()
+                    {
+                        let logs_dir = s
+                            .shared
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .config
+                            .logs_dir
+                            .clone();
+                        s.work.action(logs_dir, "analyze");
                     }
                     update(hwnd, s);
                 } else if s.work.busy() {
@@ -1069,5 +1116,116 @@ unsafe extern "system" fn proc(hwnd: HWND, message: u32, wp: WPARAM, lp: LPARAM)
             _ => {}
         }
         DefWindowProcW(hwnd, message, wp, lp)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use stutter_watch::model::{Record, Sample};
+    use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+
+    #[test]
+    fn opens_auto_selects_and_analyzes_recording() {
+        let dir = tempfile::tempdir().unwrap();
+        let raw = dir.path().join("continuous-test.jsonl");
+        let s1 = Sample {
+            ts_ms: 1_700_000_000_000,
+            elapsed_ms: 1_000,
+            cpu: stutter_watch::model::Cpu {
+                usage_pct: Some(20.0),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let s2 = Sample {
+            ts_ms: 1_700_000_001_000,
+            elapsed_ms: 2_000,
+            cpu: stutter_watch::model::Cpu {
+                usage_pct: Some(25.0),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        std::fs::write(
+            &raw,
+            format!(
+                "{}\n{}\n",
+                serde_json::to_string(&Record::Sample(Box::new(s1))).unwrap(),
+                serde_json::to_string(&Record::Sample(Box::new(s2))).unwrap()
+            ),
+        )
+        .unwrap();
+
+        let config = Config {
+            logs_dir: dir.path().to_path_buf(),
+            ..Default::default()
+        };
+        let shared = Arc::new(Mutex::new(Dashboard::new(&config)));
+        let (tx, _rx) = std::sync::mpsc::sync_channel(8);
+        let hwnd = create(HWND::default(), shared, tx, false).unwrap();
+        unsafe {
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut Window;
+            let s = &mut *ptr;
+            // Wait for list + auto-select load_metadata
+            for _ in 0..100 {
+                if s.work.poll() {
+                    if s.work.selected.is_none()
+                        && let Some(first_id) =
+                            s.work.captures.first().and_then(|c| c["id"].as_str())
+                    {
+                        let logs_dir = s
+                            .shared
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .config
+                            .logs_dir
+                            .clone();
+                        s.work.select(logs_dir, first_id.to_owned());
+                    }
+                    update(hwnd, s);
+                }
+                if s.work.selected.is_some() && !s.work.busy() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            assert!(
+                s.work.selected.is_some(),
+                "auto-select failed: {}",
+                s.work.error
+            );
+            let btn = GetDlgItem(Some(hwnd), 130).unwrap();
+            assert!(IsWindowEnabled(btn).as_bool(), "Analyze button disabled");
+            let _ = SendMessageW(
+                hwnd,
+                WM_COMMAND,
+                Some(WPARAM((BN_CLICKED as usize) << 16 | 130)),
+                Some(LPARAM(btn.0 as isize)),
+            );
+            for _ in 0..100 {
+                if s.work.poll() {
+                    update(hwnd, s);
+                }
+                if !s.work.busy() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            assert!(
+                !s.work.report.is_empty(),
+                "report empty, error={}",
+                s.work.error
+            );
+            println!("REPORT LEN: {}", s.work.report.len());
+            println!(
+                "CURVES: {:?}",
+                stutter_watch::analysis_card::curves(&s.work.result)
+                    .iter()
+                    .map(|c| c.len())
+                    .collect::<Vec<_>>()
+            );
+            let _ = DestroyWindow(hwnd);
+        }
     }
 }
