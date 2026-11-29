@@ -81,13 +81,7 @@ class TraceController(private val context: Context) {
         maintain()
     }
     private fun maintain() {
-        val prefs=PreferenceStore(context).read()
-        val files=root.listFiles()?.filter { (it.name.endsWith(".perfetto-trace") || it.name.endsWith(".perfetto-trace.gz")) && !TraceArchive.isProtected(it) && !TraceArchive.busy(it) }?.sortedByDescending { it.lastModified() }.orEmpty()
-        var bytes=0L; val cutoff=System.currentTimeMillis()-prefs.retentionHours*3_600_000L
-        for(file in files) {
-            bytes+=file.length()
-            if(file.lastModified()<cutoff || bytes>prefs.budgetMb.toLong()*1_000_000) { file.delete(); file.resolveSibling(file.name.removeSuffix(".gz")+".meta.json").delete() }
-        }
+        TraceArchive.maintain(context)
     }
     private fun File.resolveSibling(name: String)=parentFile!!.resolve(name)
 }

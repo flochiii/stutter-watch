@@ -6,6 +6,22 @@ import java.nio.file.Files
 import java.util.zip.GZIPInputStream
 
 class TraceArchiveTest {
+    @Test fun rotationKeepsNewerHistoryAndEveryProtectedCapture() {
+        val directory=Files.createTempDirectory("trace-retention-test").toFile()
+        try {
+            fun trace(name:String,bytes:Int,modified:Long)=directory.resolve(name).apply {writeBytes(ByteArray(bytes));setLastModified(modified)}
+            val older=trace("trace-1.perfetto-trace.gz",4000,1000)
+            val newer=trace("trace-2.perfetto-trace.gz",4000,2000)
+            val protected=trace("trace-3.perfetto-trace.gz",9000,500)
+            TraceArchive.protectActive(protected)
+            val unrelated=trace("unrelated.perfetto-trace.gz",9000,500)
+            TraceArchive.rotate(directory,6000,0)
+            assertFalse(older.exists());assertTrue(newer.exists())
+            assertTrue(protected.exists());assertTrue(unrelated.exists())
+            TraceArchive.rotate(directory,0,3000)
+            assertFalse(newer.exists());assertTrue(protected.exists())
+        } finally {directory.deleteRecursively()}
+    }
     @Test fun compressionKeepsExactBytesBeforeRemovingRawInput() {
         val directory = Files.createTempDirectory("trace-archive-test").toFile()
         try {

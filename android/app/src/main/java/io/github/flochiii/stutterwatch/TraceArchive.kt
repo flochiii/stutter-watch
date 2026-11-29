@@ -27,7 +27,7 @@ object TraceArchive {
         if(path.endsWith(".partial")) path=path.removeSuffix(".partial")+".perfetto-trace"
         return path
     }
-    fun protectActive(file: File) { File(base(file)+".protected").createNewFile() }
+    @Synchronized fun protectActive(file: File) { File(base(file)+".protected").createNewFile() }
     data class Usage(val ordinary: Long, val protected: Long)
     fun usage(context: Context): Usage {
         var ordinary=0L;var protected=0L
@@ -42,7 +42,7 @@ object TraceArchive {
     fun busy(file: File) = pending.contains(file.absolutePath.removeSuffix(".gz"))
     fun isProtected(file: File) = file.name.contains("-protected") || File(base(file)+".protected").exists()
     fun bootCount(context: Context)=runCatching { android.provider.Settings.Global.getInt(context.contentResolver,android.provider.Settings.Global.BOOT_COUNT,-1) }.getOrDefault(-1)
-    fun protectRecent(context: Context, fromMs: Long, untilMs: Long) {
+    @Synchronized fun protectRecent(context: Context, fromMs: Long, untilMs: Long) {
         val root=context.filesDir.resolve("traces")
         val boot=bootCount(context)
         val offset=android.os.SystemClock.elapsedRealtime()-System.currentTimeMillis()
@@ -57,7 +57,8 @@ object TraceArchive {
         }
         refresh(context)
     }
-    fun enqueue(context: Context, file: File) {
+    @Synchronized fun enqueue(context: Context, file: File) {
+        if(!file.isFile) return
         val key = file.absolutePath.removeSuffix(".gz")
         if (!pending.add(key)) return
         worker.execute {
@@ -173,12 +174,31 @@ object TraceArchive {
     }
     fun recover(context: Context) {
         recoverInterrupted(context)
+        maintain(context)
         refresh(context)
         context.filesDir.resolve("traces").listFiles().orEmpty()
             .filter { it.name.endsWith(".perfetto-trace") || it.name.endsWith(".perfetto-trace.gz") }
             .sortedByDescending { it.name }.take(32).forEach { file ->
                 val meta = runCatching { JSONObject(File(file.path.removeSuffix(".gz") + ".meta.json").readText()) }.getOrNull()
                 if (meta?.optJSONObject("analysis") == null) enqueue(context.applicationContext, file)
+            }
+    }
+    fun maintain(context: Context) {
+        val prefs=PreferenceStore(context).read()
+        val total=prefs.budgetMb.toLong()*1_000_000
+        // Keep room for the measured chart history even when detailed traces fill up.
+        val traceLimit=total-minOf(total/4,32_000_000L)
+        rotate(context.filesDir.resolve("traces"),traceLimit,System.currentTimeMillis()-prefs.retentionHours*3_600_000L)
+    }
+    @Synchronized internal fun rotate(root: File, limit: Long, cutoff: Long) {
+        var kept=0L
+        root.listFiles().orEmpty().filter { it.name.startsWith("trace-") && (it.name.endsWith(".perfetto-trace") || it.name.endsWith(".perfetto-trace.gz")) }
+            .sortedByDescending {it.lastModified()}.forEach { file ->
+                if(isProtected(file) || busy(file)) return@forEach
+                val bytes=file.length()
+                if(file.lastModified()<cutoff || bytes>limit-kept) {
+                    if(file.delete()) File(file.path.removeSuffix(".gz")+".meta.json").delete()
+                } else kept+=bytes
             }
     }
     fun retryDeferred(context: Context) {
