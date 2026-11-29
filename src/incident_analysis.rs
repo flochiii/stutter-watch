@@ -352,6 +352,14 @@ fn scan_samples<'a>(samples: impl Iterator<Item = &'a Sample>, config: &Config) 
         {
             out.correlations.insert("report_gpu_wake");
         }
+        if let Some(android) = &sample.android {
+            if android.low_memory == Some(true) {
+                out.correlations.insert("event_memory");
+            }
+            if android.thermal_status.is_some_and(|v| v >= 3) {
+                out.correlations.insert("android_thermal");
+            }
+        }
         if let Some(program) = sanitize_program(&sample.foreground.program) {
             out.foregrounds.insert(program);
         }
@@ -435,6 +443,7 @@ pub fn format_peaks(peaks: &IncidentPeaks, text: &Text) -> String {
         ("DPC", peaks.dpc_pct, "%"),
         ("ISR", peaks.isr_pct, "%"),
         ("GPU", peaks.gpu_pct, "%"),
+        ("FPS min", peaks.fps_min, ""),
     ] {
         if let Some(val) = value {
             parts.push(format!("{name}: {}{unit}", format_number(val)));

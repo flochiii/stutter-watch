@@ -174,5 +174,7 @@
   "save_png": "保存 PNG",
   "saved_png": "已保存！",
   "analysis_suspects": "疑似原因",
-  "analysis_no_suspects": "未发现显著的进程或驱动峰值"
+  "analysis_no_suspects": "未发现显著的进程或驱动峰值",
+  "android_frame_jank": "未满足帧截止时间",
+  "android_thermal": "温控降频"
 }

@@ -174,5 +174,7 @@
   "save_png": "Save PNG card",
   "saved_png": "Saved!",
   "analysis_suspects": "Suspects",
-  "analysis_no_suspects": "No standout process or driver spikes"
+  "analysis_no_suspects": "No standout process or driver spikes",
+  "android_frame_jank": "Frame deadline missed",
+  "android_thermal": "Thermal throttling"
 }

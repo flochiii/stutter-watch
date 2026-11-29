@@ -174,5 +174,7 @@
   "save_png": "Salvar PNG",
   "saved_png": "Salvo!",
   "analysis_suspects": "Suspeitos",
-  "analysis_no_suspects": "Sem picos destacados de processo ou driver"
+  "analysis_no_suspects": "Sem picos destacados de processo ou driver",
+  "android_frame_jank": "Prazo do quadro perdido",
+  "android_thermal": "Limitação térmica"
 }

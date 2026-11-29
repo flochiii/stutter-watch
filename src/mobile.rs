@@ -1,8 +1,10 @@
 //! Android's service adapter uses the same bounded recorder, LZ4 storage and incident windows.
 use crate::{
-    assessment, config::Config, detector::Detector, model::*, recorder::Recorder, storage,
+    assessment, config::Config, detector::Detector, i18n::Text, incident_analysis, model::*,
+    recorder::Recorder, storage,
 };
 use anyhow::{Result, ensure};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -276,30 +278,21 @@ impl Session {
             }
             "incidents" => json!(self.incidents()?),
             "incident" => {
-                let id: String = serde_json::from_str(payload)?;
-                ensure!(
-                    id.len() <= 100 && id.chars().all(|c| c.is_ascii_digit() || c == '-'),
-                    "Invalid incident ID"
-                );
-                let path = ["protected", "incidents"]
-                    .into_iter()
-                    .map(|dir| {
-                        self.config
-                            .logs_dir
-                            .join(dir)
-                            .join(format!("incident-{id}.jsonl.lz4"))
-                    })
-                    .find(|p| p.is_file())
-                    .ok_or_else(|| anyhow::anyhow!("Incident unavailable"))?;
-                let mut points = Vec::new();
-                crate::report::read_records(&path, |record| {
-                    if let Record::Sample(s) = record
-                        && points.len() < 6002
-                    {
-                        points.push(self.point(&s));
-                    }
-                })?;
-                json!({"header": storage::incident_header(&path)?, "points": points})
+                let (id, language) = match serde_json::from_str::<Value>(payload)? {
+                    Value::String(id) => (id, "en".to_owned()),
+                    Value::Object(map) => (
+                        map.get("id")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned(),
+                        map.get("language")
+                            .and_then(Value::as_str)
+                            .unwrap_or("en")
+                            .to_owned(),
+                    ),
+                    _ => anyhow::bail!("Invalid incident request"),
+                };
+                self.incident_detail(&id, &language)?
             }
             _ => anyhow::bail!("Unknown recorder command"),
         };
@@ -472,6 +465,92 @@ impl Session {
             .filter_map(|(p, _, _)| storage::incident_header(&p).ok())
             .collect())
     }
+    fn incident_detail(&self, id: &str, language: &str) -> Result<Value> {
+        ensure!(
+            !id.is_empty() && id.len() <= 100 && id.chars().all(|c| c.is_ascii_digit() || c == '-'),
+            "Invalid incident ID"
+        );
+        let path = ["protected", "incidents"]
+            .into_iter()
+            .map(|dir| {
+                self.config
+                    .logs_dir
+                    .join(dir)
+                    .join(format!("incident-{id}.jsonl.lz4"))
+            })
+            .find(|p| p.is_file())
+            .ok_or_else(|| anyhow::anyhow!("Incident unavailable"))?;
+        let mut points = Vec::new();
+        let mut records = Vec::new();
+        crate::report::read_records(&path, |record| {
+            if let Record::Sample(ref s) = record
+                && points.len() < 6002
+            {
+                points.push(self.point(s));
+            }
+            if records.len() < 6004 {
+                records.push(record);
+            }
+        })?;
+        let header = storage::incident_header(&path)?;
+        let insight = incident_analysis::analyze_records(&records, &self.config);
+        let text = Text::new(language);
+        let conclusion = if insight.samples == 0 && !insight.external_log {
+            text.get("incident_hint").to_owned()
+        } else {
+            text.get(assessment::conclusion_key(insight.flags))
+                .to_owned()
+        };
+        let events = incident_analysis::format_events(&insight, &text, 3);
+        let suspects = incident_analysis::format_suspects(&insight, &text, 4);
+        let has_suspects = !suspects.is_empty();
+        let suspects_line = if has_suspects {
+            suspects.join(" · ")
+        } else {
+            text.get("analysis_no_suspects").to_owned()
+        };
+        let peaks = incident_analysis::format_peaks(&insight.peaks, &text);
+        let foreground = insight
+            .foreground_programs
+            .iter()
+            .take(3)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        let timestamp_utc = if insight.start_ms > 0 {
+            DateTime::<Utc>::from_timestamp_millis(insight.start_ms as i64)
+                .unwrap_or_default()
+                .format("%Y-%m-%d %H:%M:%S UTC")
+                .to_string()
+        } else {
+            "UTC".into()
+        };
+        let severity = if insight.flags & assessment::DELAYS != 0 {
+            "critical"
+        } else if insight.flags != 0 {
+            "warning"
+        } else {
+            "info"
+        };
+        let share_markdown = incident_analysis::format_share_summary(&insight, &text);
+        Ok(json!({
+            "header": header,
+            "points": points,
+            "analysis": {
+                "conclusion": conclusion,
+                "events": events,
+                "suspects": suspects,
+                "suspects_line": suspects_line,
+                "has_suspects": has_suspects,
+                "foreground": foreground,
+                "peaks": peaks,
+                "timestamp_utc": timestamp_utc,
+                "protected": header.protected,
+                "severity": severity,
+                "share_markdown": share_markdown,
+            }
+        }))
+    }
     pub fn finish(&mut self) -> Result<()> {
         if self.finished {
             return Ok(());
@@ -593,5 +672,79 @@ mod tests {
                 .iter()
                 .any(|incident| incident["protected"] == true && incident["complete"] == true)
         );
+    }
+    #[test]
+    fn mobile_incident_returns_localized_analysis_and_markdown() {
+        let temp = tempfile::tempdir().unwrap();
+        let open = json!({"directory": temp.path()}).to_string();
+        let start = now_ms() - 60_000;
+        let mut session = Session::open(&open).unwrap();
+        for n in 0..45 {
+            let thermal = if n == 20 { Some(3) } else { Some(0) };
+            let low_mem = n == 20;
+            let misses = if n == 20 { 2 } else { 0 };
+            let frame_dur = if n == 20 { Some(145.0) } else { Some(16.0) };
+            session
+                .command(
+                    "ingest",
+                    &json!({
+                        "ts_ms": start + n * 1000,
+                        "elapsed_ms": n * 1000,
+                        "uptime_ms": n * 1000,
+                        "interactive": true,
+                        "cpu_pct": 88.0,
+                        "ram_total_bytes": 1000,
+                        "ram_available_bytes": 300,
+                        "android": {
+                            "session_id": "analysis-test",
+                            "target_package": "com.example.game",
+                            "fps": 24.5,
+                            "frame_source": "android_task_fps",
+                            "fps_sample_elapsed_ms": n * 1000,
+                            "frame_duration_ms": frame_dur,
+                            "deadline_misses": misses,
+                            "deadline_source": "frametimeline",
+                            "thermal_status": thermal,
+                            "low_memory": low_mem
+                        }
+                    })
+                    .to_string(),
+                )
+                .unwrap();
+        }
+        session.finish().unwrap();
+        drop(session);
+
+        let mut reopened = Session::open(&open).unwrap();
+        let incidents: Value =
+            serde_json::from_str(&reopened.command("incidents", "").unwrap()).unwrap();
+        let id = incidents[0]["id"].as_str().unwrap().to_owned();
+        let detail: Value = serde_json::from_str(
+            &reopened
+                .command("incident", &json!({"id": id, "language": "uk"}).to_string())
+                .unwrap(),
+        )
+        .unwrap();
+        let analysis = &detail["analysis"];
+        assert_eq!(analysis["has_suspects"], true);
+        assert_eq!(analysis["severity"], "critical");
+        assert!(
+            analysis["peaks"]
+                .as_str()
+                .unwrap()
+                .contains("FPS min: 24.5")
+        );
+        let md = analysis["share_markdown"].as_str().unwrap();
+        assert!(md.chars().count() <= incident_analysis::SHARE_SUMMARY_MAX_CHARS);
+        assert!(md.contains("com.example.game"));
+        assert!(md.contains("https://github.com/flochiii/stutter-watch"));
+        // String-only request remains backward compatible.
+        let detail_en: Value = serde_json::from_str(
+            &reopened
+                .command("incident", &json!(id).to_string())
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(detail_en["analysis"]["severity"], "critical");
     }
 }

@@ -174,5 +174,7 @@
   "save_png": "Enregistrer PNG",
   "saved_png": "Enregistré !",
   "analysis_suspects": "Suspects",
-  "analysis_no_suspects": "Aucun pic notable de processus ou de pilote"
+  "analysis_no_suspects": "Aucun pic notable de processus ou de pilote",
+  "android_frame_jank": "Échéance d’image manquée",
+  "android_thermal": "Limitation thermique"
 }

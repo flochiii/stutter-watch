@@ -174,5 +174,7 @@
   "save_png": "Zapisz PNG",
   "saved_png": "Zapisano!",
   "analysis_suspects": "Podejrzani",
-  "analysis_no_suspects": "Brak wyraźnych skoków procesów lub sterowników"
+  "analysis_no_suspects": "Brak wyraźnych skoków procesów lub sterowników",
+  "android_frame_jank": "Przekroczony termin klatki",
+  "android_thermal": "Ograniczenie termiczne"
 }

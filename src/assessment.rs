@@ -229,6 +229,8 @@ pub fn reason_flag(reason: &str) -> u16 {
         "memory_pressure" => RAM_LOW,
         "memory_stall" => MEMORY_STALL,
         "io_stall" => IO_STALL,
+        "android_frame_jank" => PRESENT,
+        "android_thermal" => THERMAL,
         _ => 0,
     }
 }

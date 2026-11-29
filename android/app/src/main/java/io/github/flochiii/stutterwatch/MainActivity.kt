@@ -1,6 +1,9 @@
 package io.github.flochiii.stutterwatch
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Typeface
@@ -8,8 +11,12 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -94,9 +101,35 @@ class MainActivity : ComponentActivity() {
 
 @Composable private fun MonitorApp(prefs: Preferences,state: ViewState,start:()->Unit,shizuku:()->Unit) {
     val context=LocalContext.current
+    val scope=rememberCoroutineScope()
     val tr=remember(prefs.language) { Translations(context,prefs.language) }
+    val cardTypeface=remember { Typeface.createFromAsset(context.assets,"fonts/NotoSans-Regular.ttf") }
     var tab by remember { mutableIntStateOf(0) }
     var information by remember { mutableStateOf<String?>(null) }
+    var incidentFeedback by remember { mutableStateOf<String?>(null) }
+    var showCardPreview by remember { mutableStateOf(false) }
+    val createPngLauncher=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/png")) { uri ->
+        val current=state.incident
+        if(uri!=null && current!=null) {
+            scope.launch {
+                val saved=withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openOutputStream(uri)?.use { stream ->
+                            renderIncidentCardPng(current,tr,cardTypeface,stream)
+                        } ?: false
+                    }.isSuccess
+                }
+                if(saved) {
+                    showCardPreview=false
+                    incidentFeedback=tr["saved_png"]
+                }
+            }
+        }
+    }
+    LaunchedEffect(state.incident) {
+        incidentFeedback=null
+        showCardPreview=false
+    }
     fun save(next: Preferences,manual: Boolean=false) {
         PreferenceStore(context).save(next)
         if(state.running) MonitorRuntime.action(context,RecordingService.CONFIGURE,manual)
@@ -158,8 +191,44 @@ class MainActivity : ComponentActivity() {
                 2 -> {
                     val detail=state.incident
                     if(detail!=null) {
-                        Control(tr["close"]) { MonitorRuntime.update { it.copy(incident=null) } }
-                        MonitorCharts(detail.optJSONArray("points") ?: JSONArray(),tr,prefs,state,Modifier.weight(1f))
+                        val card=remember(detail,tr) { parseIncidentCardData(detail,tr) }
+                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                            Control(tr["close"],Modifier.weight(1f)) {
+                                showCardPreview=false
+                                incidentFeedback=null
+                                MonitorRuntime.update { it.copy(incident=null) }
+                            }
+                            Control(tr["copy_summary"],Modifier.weight(1f)) {
+                                val clipboard=context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                clipboard?.setPrimaryClip(ClipData.newPlainText("Stutter Watch summary",card.shareMarkdown))
+                                incidentFeedback=tr["copied"]
+                            }
+                            Control(tr["save_png"],Modifier.weight(1f)) {
+                                showCardPreview=true
+                                createPngLauncher.launch(defaultPngFileName(detail))
+                            }
+                        }
+                        incidentFeedback?.let { msg ->
+                            Text(msg,color=CardGreen,fontSize=12.sp,modifier=Modifier.padding(top=4.dp))
+                        }
+                        MonitorCharts(
+                            data=detail.optJSONArray("points") ?: JSONArray(),
+                            tr=tr,
+                            prefs=prefs,
+                            state=state,
+                            modifier=Modifier.weight(1f).padding(top=6.dp),
+                            headerContent={
+                                item("analysis-banner") { IncidentAnalysisBanner(card,tr) }
+                            },
+                        )
+                        if(showCardPreview) {
+                            IncidentCardPreviewDialog(
+                                detail=detail,
+                                tr=tr,
+                                onSaveAgain={ createPngLauncher.launch(defaultPngFileName(detail)) },
+                                onDismiss={ showCardPreview=false },
+                            )
+                        }
                     } else LazyColumn(Modifier.weight(1f)) {
                         if(state.incidents.length()==0 && state.traces.length()==0) item { Text(tr["empty"],modifier=Modifier.padding(vertical=16.dp),color=Ink.copy(alpha=.65f)) }
                         if(state.incidents.length()>0) item { Section(tr["incidents"]) }
@@ -259,9 +328,17 @@ private fun JSONObject.metric(key:String):Double?=optJSONObject("metrics")?.optD
 private fun JSONObject.number(key:String):Double?=optDouble(key).takeIf {it.isFinite()}
 private data class PlotSeries(val name:String,val color:Color,val get:(JSONObject)->Double?)
 
-@Composable private fun MonitorCharts(data:JSONArray,tr:Translations,prefs:Preferences,state:ViewState,modifier:Modifier) {
+@Composable private fun MonitorCharts(
+    data:JSONArray,
+    tr:Translations,
+    prefs:Preferences,
+    state:ViewState,
+    modifier:Modifier,
+    headerContent:(androidx.compose.foundation.lazy.LazyListScope.()->Unit)?=null,
+) {
     val points=remember(data) {data.objects()}
     LazyColumn(modifier,verticalArrangement=Arrangement.spacedBy(12.dp)) {
+        headerContent?.invoke(this)
         item("cpu") { Plot(tr["graph_cpu"],points,listOf(PlotSeries("CPU",Blue) {it.number("cpu")},PlotSeries(tr["memory"],Orange) {it.number("ram")}),100.0,tr,alertMask=1 or 4) }
         if(prefs.frames) item("fps") {
             val unavailable = if(state.incident==null) {

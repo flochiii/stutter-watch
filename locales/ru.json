@@ -174,5 +174,7 @@
   "save_png": "Сохранить PNG",
   "saved_png": "Сохранено!",
   "analysis_suspects": "Подозреваемые",
-  "analysis_no_suspects": "Выраженных подозреваемых не выявлено"
+  "analysis_no_suspects": "Выраженных подозреваемых не выявлено",
+  "android_frame_jank": "Пропущен срок кадра",
+  "android_thermal": "Тепловое ограничение"
 }

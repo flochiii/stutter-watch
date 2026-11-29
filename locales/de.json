@@ -174,5 +174,7 @@
   "save_png": "PNG speichern",
   "saved_png": "Gespeichert!",
   "analysis_suspects": "Verdächtige",
-  "analysis_no_suspects": "Keine auffälligen Prozess- oder Treiberspitzen"
+  "analysis_no_suspects": "Keine auffälligen Prozess- oder Treiberspitzen",
+  "android_frame_jank": "Bildfrist verpasst",
+  "android_thermal": "Thermische Drosselung"
 }

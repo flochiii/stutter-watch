@@ -130,7 +130,11 @@ object MonitorRuntime {
         runCatching { NativeCore.open(context); refresh(true) }.onFailure { e -> update { it.copy(detail = e.message ?: "", status = "recorder_error") } }
     }
     fun selectIncident(id: String) = io.launch {
-        runCatching { NativeCore.request("incident", JSONObject.quote(id)) }
+        val payload = JSONObject()
+            .put("id", id)
+            .put("language", preferences.value.language)
+            .toString()
+        runCatching { NativeCore.request("incident", payload) }
             .onSuccess { data -> update { it.copy(incident = data) } }
             .onFailure { e -> update { it.copy(detail = e.message ?: "") } }
     }
