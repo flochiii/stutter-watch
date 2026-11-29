@@ -110,10 +110,16 @@ jobs:
             adb install -r android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
             adb install -r android/app/build/outputs/apk/androidTest/universal/debug/app-universal-debug-androidTest.apk
             adb shell am instrument -w -r io.github.flochiii.stutterwatch.debug.test/androidx.test.runner.AndroidJUnitRunner | tee android-instrumentation.log
+            adb logcat -d > android-logcat.log
+            adb logcat -d -b crash > android-crashes.log
+            cat android-crashes.log
             grep -q 'OK (3 tests)' android-instrumentation.log
       - name: Keep device test results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: android-device-${{ matrix.api }}-${{ matrix.page }}
-          path: android-instrumentation.log
+          path: |
+            android-instrumentation.log
+            android-logcat.log
+            android-crashes.log
