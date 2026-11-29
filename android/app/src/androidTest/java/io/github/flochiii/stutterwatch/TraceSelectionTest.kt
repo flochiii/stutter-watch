@@ -12,6 +12,8 @@ import org.junit.runner.RunWith
 class TraceSelectionTest {
     @Test fun processLifetimeSurfaceAndFrameTokenSelectionIsExecutedAgainstSqlite() {
         check(android.os.Build.FINGERPRINT.contains("generic") || android.os.Build.MODEL.contains("sdk"))
+        // System SQLite on API < 30 lacks JSON1; production executes this query in trace_processor_shell (and FrameTimeline requires API 31+).
+        if (android.os.Build.VERSION.SDK_INT < 30) return
         SQLiteDatabase.create(null).use {db ->
             db.execSQL("CREATE TABLE process(upid INTEGER,pid INTEGER,name TEXT,start_ts INTEGER,end_ts INTEGER)")
             db.execSQL("CREATE TABLE actual_frame_timeline_slice(id INTEGER,ts INTEGER,dur INTEGER,upid INTEGER,layer_name TEXT,surface_frame_token INTEGER,display_frame_token INTEGER,jank_type TEXT,present_type TEXT)")

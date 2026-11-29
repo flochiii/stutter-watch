@@ -26,15 +26,20 @@ internal object TraceFrames {
         return """
             WITH selected AS (
               SELECT f.id,f.ts,f.dur,f.upid,p.pid,f.layer_name,f.surface_frame_token,f.display_frame_token,
-                     f.jank_type,f.present_type,
-                     row_number() OVER(PARTITION BY f.upid,f.layer_name,f.surface_frame_token ORDER BY f.id) AS token_row
+                     f.jank_type,f.present_type
               FROM actual_frame_timeline_slice f JOIN process p USING(upid)
               WHERE f.dur>0 AND f.surface_frame_token>0 AND ($selection)$lifetime
-            ), bounded AS (SELECT * FROM selected WHERE token_row=1 ORDER BY ts LIMIT ${LIMIT+1})
+            ),
+            first_ids AS (
+              SELECT min(id) AS id FROM selected GROUP BY upid,layer_name,surface_frame_token
+            ),
+            bounded AS (
+              SELECT s.* FROM selected s JOIN first_ids k ON s.id=k.id ORDER BY s.ts LIMIT ${LIMIT+1}
+            )
             SELECT hex(json_object('frames',json((SELECT coalesce(json_group_array(json_object(
               'ts',ts,'dur',dur,'upid',upid,'pid',pid,'layer',layer_name,'token',surface_frame_token,
               'display_token',display_frame_token,'jank_type',jank_type,'present_type',present_type)), '[]') FROM bounded)),
-              'duplicates',(SELECT count(*) FROM selected WHERE token_row>1),
+              'duplicates',(SELECT count(*) FROM selected)-(SELECT count(*) FROM first_ids),
               'start_ns',(SELECT start_ts FROM trace_bounds),'end_ns',(SELECT end_ts FROM trace_bounds))) AS result
         """.trimIndent()
     }
