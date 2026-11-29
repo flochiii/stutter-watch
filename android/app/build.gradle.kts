@@ -12,7 +12,7 @@ android {
         applicationId = "io.github.flochiii.stutterwatch"
         minSdk = 29
         targetSdk = 37
-        versionCode = 7
+        versionCode = 8
         versionName = "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -38,7 +38,7 @@ android {
         debug { applicationIdSuffix = ".debug" }
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("distribution")
+            if (!System.getenv("ANDROID_SIGNING_STORE").isNullOrEmpty()) signingConfig = signingConfigs.getByName("distribution")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
@@ -49,10 +49,12 @@ android {
     }
     packaging { resources.excludes += setOf("META-INF/AL2.0", "META-INF/LGPL2.1") }
     packaging { jniLibs.useLegacyPackaging = true }
+    packaging { jniLibs.keepDebugSymbols += "**/libperfetto_processor.so" }
     testOptions { unitTests.isReturnDefaultValues = true }
 }
 
 val nativeBuild by tasks.registering(Exec::class) {
+    inputs.property("androidAbis",nativeAbis.joinToString(","))
     workingDir(rootDir.parentFile)
     commandLine(providers.environmentVariable("PYTHON").orElse("python").get(), "scripts/build-android-native.py", "--abis", nativeAbis.joinToString(","))
     environment("ANDROID_HOME", androidComponents.sdkComponents.sdkDirectory.get().asFile.absolutePath)

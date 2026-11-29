@@ -206,13 +206,28 @@ class StatsBackend : AutoCloseable {
 }
 
 open class StatsBinder : IStats.Stub() {
-    private val backend = StatsBackend()
-    override fun attach(client: IBinder) { client.linkToDeath({ destroy() },0) }
-    override fun sample(target: String, frames: Boolean, gpu: Boolean) = backend.sample(target,frames,gpu)
-    override fun startTrace(output: ParcelFileDescriptor, full: Boolean) = backend.startTrace(output,full)
-    override fun stopTrace() = backend.stopTrace()
-    override fun traceStatus() = backend.traceStatus()
-    override fun destroy() { backend.close() }
+    @Volatile private var backend: StatsBackend? = null
+    private var clientToken: IBinder? = null
+    private var death: IBinder.DeathRecipient? = null
+    @Synchronized override fun attach(client: IBinder) {
+        death?.let { old -> runCatching { clientToken?.unlinkToDeath(old,0) } }
+        if(backend==null) backend=StatsBackend()
+        clientToken=client
+        val recipient=IBinder.DeathRecipient { synchronized(this) { if(clientToken===client) destroy() } }
+        death=recipient;client.linkToDeath(recipient,0)
+    }
+    private fun current()=checkNotNull(backend) {"System helper is disconnected"}
+    override fun sample(target: String, frames: Boolean, gpu: Boolean) = current().sample(target,frames,gpu)
+    override fun startTrace(output: ParcelFileDescriptor, full: Boolean) = current().startTrace(output,full)
+    override fun stopTrace() = current().stopTrace()
+    override fun traceStatus() = current().traceStatus()
+    @Synchronized override fun destroy() {
+        death?.let { old -> runCatching { clientToken?.unlinkToDeath(old,0) } }
+        clientToken=null;death=null
+        val old=backend;backend=null;old?.close()
+    }
 }
 
-class ShizukuStatsService : StatsBinder()
+class ShizukuStatsService : StatsBinder() {
+    override fun destroy() { super.destroy();kotlin.system.exitProcess(0) }
+}

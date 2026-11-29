@@ -91,5 +91,7 @@
   "not_supported": "Не поддерживается",
   "storage": "Хранилище",
   "trace_files": "Подробные записи",
-  "frame_count": "Кадры"
+  "frame_count": "Кадры",
+  "max_frame_duration": "Самый долгий кадр, мс",
+  "no_recorded_frames": "Кадры не записаны"
 }

@@ -91,5 +91,7 @@
   "not_supported": "Não compatível",
   "storage": "Armazenamento",
   "trace_files": "Gravações detalhadas",
-  "frame_count": "Quadros"
+  "frame_count": "Quadros",
+  "max_frame_duration": "Quadro mais longo, ms",
+  "no_recorded_frames": "Nenhum quadro registrado"
 }

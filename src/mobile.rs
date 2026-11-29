@@ -125,6 +125,8 @@ struct Open {
     budget_mb: u64,
     #[serde(default = "default_retention")]
     retention_hours: u64,
+    #[serde(default)]
+    external_ordinary_bytes: u64,
 }
 fn default_budget() -> u64 {
     500
@@ -170,7 +172,8 @@ impl Session {
             manual_post_seconds: 10,
             ..Config::default()
         };
-        config.history.ordinary_budget_bytes = open.budget_mb * 1_000_000;
+        config.history.ordinary_budget_bytes =
+            (open.budget_mb * 1_000_000).saturating_sub(open.external_ordinary_bytes);
         config.history.retention_hours = open.retention_hours;
         config.history.reserve_free_bytes = 64 * 1024 * 1024;
         let mut session = Self {
@@ -250,7 +253,8 @@ impl Session {
                         && (1..=168).contains(&open.retention_hours),
                     "Invalid history limits"
                 );
-                self.config.history.ordinary_budget_bytes = open.budget_mb * 1_000_000;
+                self.config.history.ordinary_budget_bytes =
+                    (open.budget_mb * 1_000_000).saturating_sub(open.external_ordinary_bytes);
                 self.config.history.retention_hours = open.retention_hours;
                 self.recorder.configure(&self.config);
                 json!({})

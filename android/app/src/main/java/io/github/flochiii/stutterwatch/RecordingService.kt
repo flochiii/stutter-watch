@@ -27,6 +27,8 @@ class RecordingService : Service() {
     private var screenOffAt=0L
     private var sleeping=false
     private var closing=false
+    private var pendingManualAccess=false
+    private var failed=false
     private val wake=Channel<Unit>(Channel.CONFLATED)
     private var connectedAccess=Access.Standard
     private var notificationState=""
@@ -36,6 +38,7 @@ class RecordingService : Service() {
     override fun onCreate() {
         super.onCreate()
         collector=Collectors(this); helper=HelperConnection(this); overlay=Overlay(this); traces=TraceController(this)
+        MonitorRuntime.io.launch { runCatching {TraceArchive.recover(applicationContext)} }
         val filter=IntentFilter().apply {addAction(Intent.ACTION_SCREEN_ON);addAction(Intent.ACTION_SCREEN_OFF);addAction(Intent.ACTION_USER_PRESENT)}
         if(Build.VERSION.SDK_INT>=33) registerReceiver(screenReceiver,filter,Context.RECEIVER_NOT_EXPORTED)
         else @Suppress("DEPRECATION") registerReceiver(screenReceiver,filter)
@@ -46,15 +49,35 @@ class RecordingService : Service() {
         val store=PreferenceStore(this)
         val action=intent?.action
         if(action==STOP) {
-            store.save(store.read().copy(desired=false,paused=false)); closing=true
-            loop?.cancel()
-            scope.launch { runCatching { traces.stop(helper.remote); NativeCore.request("close") }; withContext(Dispatchers.Main) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() } }
+            store.save(store.read().copy(desired=false,paused=false))
+            if(closing) return START_NOT_STICKY
+            closing=true
+            val previous=loop
+            previous?.cancel()
+            scope.launch {
+                previous?.join()
+                runCatching { traces.stop(helper.remote); NativeCore.request("close") }
+                withContext(Dispatchers.Main) {
+                    loop=null
+                    if(store.read().desired) {
+                        closing=false
+                        val restart=Intent(this@RecordingService,RecordingService::class.java).setAction("restore").putExtra("manual_access",pendingManualAccess)
+                        pendingManualAccess=false;startService(restart)
+                    } else { stopForeground(STOP_FOREGROUND_REMOVE);if(!stopSelfResult(startId)) closing=false }
+                }
+            }
             MonitorRuntime.update { it.copy(running=false,status="stopped") }
             return START_NOT_STICKY
         }
         if(action==START) store.save(store.read().copy(desired=true,paused=if(intent?.getBooleanExtra("manual_access",false)==true) false else store.read().paused))
+        if(closing) {
+            pendingManualAccess=pendingManualAccess || intent?.getBooleanExtra("manual_access",false)==true
+            return START_STICKY
+        }
         val prefs=store.read()
         if(!prefs.desired) { stopSelf(); return START_NOT_STICKY }
+        if(loop?.isActive!=true) MonitorRuntime.update {it.copy(status=if(prefs.paused) "paused" else "warming")}
+        notificationState=""
         if(Build.VERSION.SDK_INT>=34) startForeground(1,notification(),ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         else startForeground(1,notification())
         MonitorRuntime.update {it.copy(running=true)}
@@ -115,7 +138,15 @@ class RecordingService : Service() {
                 withTimeoutOrNull(if(ecoSleep) 60_000L else 1000L) {wake.receive()}
             }
         } catch(e: CancellationException) { throw e }
-        catch(e: Exception) { MonitorRuntime.update { it.copy(detail=e.message.orEmpty(),status="recorder_error") } }
+        catch(e: Exception) {
+            PreferenceStore(this).save(PreferenceStore(this).read().copy(desired=false))
+            failed=true
+            closing=true
+            MonitorRuntime.update { it.copy(detail=e.message.orEmpty(),status="recorder_error") }
+            runCatching {traces.stop(helper.remote);NativeCore.request("close")}
+            MonitorRuntime.update {it.copy(running=false)}
+            withContext(Dispatchers.Main) { stopForeground(STOP_FOREGROUND_REMOVE);stopSelf() }
+        }
         finally {
             runCatching { NativeCore.request("flush") }
         }
@@ -132,13 +163,15 @@ class RecordingService : Service() {
             .addAction(0,tr["stop"],action(STOP)).build()
     }
     override fun onDestroy() {
-        loop?.cancel(); collector.close(); overlay.close(); runCatching {unregisterReceiver(screenReceiver)}
+        val previous=loop
+        previous?.cancel(); collector.close(); overlay.close(); runCatching {unregisterReceiver(screenReceiver)}
         scope.launch {
-            runCatching { traces.stop(helper.remote); NativeCore.request("gap","service_stopped"); NativeCore.request("flush") }
+            previous?.join()
+            if(!closing) runCatching { traces.stop(helper.remote); NativeCore.request("gap","service_stopped"); NativeCore.request("flush") }
             helper.close()
             scope.cancel()
         }
-        MonitorRuntime.update { it.copy(running=false,status=if(closing) "stopped" else "interrupted") }
+        MonitorRuntime.update { it.copy(running=false,status=if(failed) "recorder_error" else if(closing) "stopped" else "interrupted") }
         super.onDestroy()
     }
 }

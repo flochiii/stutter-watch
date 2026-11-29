@@ -91,5 +91,7 @@
   "not_supported": "不支持",
   "storage": "存储",
   "trace_files": "详细记录",
-  "frame_count": "帧数"
+  "frame_count": "帧数",
+  "max_frame_duration": "最长帧耗时，毫秒",
+  "no_recorded_frames": "未记录到帧"
 }

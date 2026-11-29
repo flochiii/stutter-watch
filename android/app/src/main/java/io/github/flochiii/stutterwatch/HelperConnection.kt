@@ -111,7 +111,7 @@ class HelperConnection(private val context: Context) {
     private suspend fun detach() {
         val timer = timeout; timeout = null
         if (timer !== currentCoroutineContext()[Job]) timer?.cancel()
-        val old = remote; remote = null
+        remote = null
         val oldConnection = connection; connection = null
         binding = false
         if (oldConnection != null) withContext(Dispatchers.Main) {
@@ -121,7 +121,8 @@ class HelperConnection(private val context: Context) {
                 else -> Unit
             }
         }
-        runCatching { old?.destroy() }
+        // The binding owner destroys the service. A late destroy RPC could close
+        // a backend already reused by a newer binding in the root process.
     }
     suspend fun close() {
         mutex.withLock { closed = true; detach() }

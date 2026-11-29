@@ -91,5 +91,7 @@
   "not_supported": "Non pris en charge",
   "storage": "Stockage",
   "trace_files": "Enregistrements détaillés",
-  "frame_count": "Images"
+  "frame_count": "Images",
+  "max_frame_duration": "Image la plus longue, ms",
+  "no_recorded_frames": "Aucune image enregistrée"
 }

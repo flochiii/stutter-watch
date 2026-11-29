@@ -13,9 +13,38 @@ import java.util.zip.GZIPOutputStream
 
 /** One bounded, app-UID analysis process at a time. Recording never waits for analysis. */
 object TraceArchive {
+    private val active=ConcurrentHashMap.newKeySet<String>()
+    fun started(file: File) { active.add(file.absolutePath) }
+    fun stopped(file: File) { active.remove(file.absolutePath) }
+    private fun base(file: File): String {
+        var path=file.absolutePath.removeSuffix(".meta.json.tmp").removeSuffix(".meta.json").removeSuffix(".gzip.tmp").removeSuffix(".protected").removeSuffix(".gz")
+        if(path.endsWith(".partial")) path=path.removeSuffix(".partial")+".perfetto-trace"
+        return path
+    }
+    fun protectActive(file: File) { File(base(file)+".protected").createNewFile() }
+    data class Usage(val ordinary: Long, val protected: Long)
+    fun usage(context: Context): Usage {
+        var ordinary=0L;var protected=0L
+        context.filesDir.resolve("traces").listFiles().orEmpty().filter { it.isFile }.forEach { file ->
+            if(isProtected(file)) protected+=file.length()
+            else ordinary+=file.length()
+        }
+        return Usage(ordinary,protected)
+    }
     private val worker = Executors.newSingleThreadExecutor()
     private val pending = ConcurrentHashMap.newKeySet<String>()
     fun busy(file: File) = pending.contains(file.absolutePath.removeSuffix(".gz"))
+    fun isProtected(file: File) = file.name.contains("-protected") || File(base(file)+".protected").exists()
+    fun protectRecent(context: Context, fromMs: Long, untilMs: Long) {
+        val root=context.filesDir.resolve("traces")
+        root.listFiles().orEmpty().filter {it.name.endsWith(".meta.json")}.forEach { file ->
+            val meta=runCatching {JSONObject(file.readText())}.getOrNull() ?: return@forEach
+            val start=meta.optLong("start_ms",file.name.removePrefix("trace-").substringBefore('-').substringBefore('.').toLongOrNull() ?: 0)
+            val end=meta.optLong("end_ms",start+60_000)
+            if(start<=untilMs && end>=fromMs) File(file.path.removeSuffix(".meta.json")+".protected").createNewFile()
+        }
+        refresh(context)
+    }
     fun enqueue(context: Context, file: File) {
         val key = file.absolutePath.removeSuffix(".gz")
         if (!pending.add(key)) return
@@ -37,6 +66,7 @@ object TraceArchive {
         }
     }
     private fun write(file: File, value: JSONObject) {
+        if(File(file.path.removeSuffix(".meta.json")+".protected").exists()) value.put("protected",true)
         val temporary = File(file.path + ".tmp")
         temporary.writeText(value.toString())
         check(temporary.renameTo(file)) { "Cannot save trace metadata" }
@@ -119,12 +149,15 @@ object TraceArchive {
             .sortedByDescending { it.name }.take(256).mapNotNull { file ->
                 runCatching {
                     JSONObject(file.readText()).put("id", file.name)
+                        .also { if(File(file.path.removeSuffix(".meta.json")+".protected").exists()) it.put("protected",true) }
                         .put("timestamp", file.name.removePrefix("trace-").substringBefore('-').substringBefore('.').toLongOrNull() ?: 0)
                 }.getOrNull()
             }
-        MonitorRuntime.update { it.copy(traces = JSONArray(rows)) }
+        val usage=usage(context)
+        MonitorRuntime.update { it.copy(traces = JSONArray(rows),traceOrdinaryBytes=usage.ordinary,traceProtectedBytes=usage.protected) }
     }
     fun recover(context: Context) {
+        recoverInterrupted(context)
         refresh(context)
         context.filesDir.resolve("traces").listFiles().orEmpty()
             .filter { it.name.endsWith(".perfetto-trace") || it.name.endsWith(".perfetto-trace.gz") }
@@ -132,5 +165,21 @@ object TraceArchive {
                 val meta = runCatching { JSONObject(File(file.path.removeSuffix(".gz") + ".meta.json").readText()) }.getOrNull()
                 if (meta?.optJSONObject("analysis") == null) enqueue(context.applicationContext, file)
             }
+    }
+    fun recoverInterrupted(context: Context) {
+        val root=context.filesDir.resolve("traces")
+        root.listFiles().orEmpty().filter {it.name.matches(Regex("trace-[0-9]+\\.partial")) && it.absolutePath !in active && System.currentTimeMillis()-it.lastModified()>=10_000}.forEach { partial ->
+            if(partial.length()==0L) { partial.delete();return@forEach }
+            if(partial.length()>17L*1024*1024) return@forEach
+            val destination=File(base(partial))
+            if(!destination.exists() && partial.renameTo(destination)) {
+                val meta=JSONObject().put("complete",false).put("protected",isProtected(destination))
+                    .put("window_complete",false).put("bytes",destination.length()).put("source","interrupted")
+                    .put("start_ms",partial.name.removePrefix("trace-").substringBefore('.').toLongOrNull() ?: 0)
+                    .put("end_ms",destination.lastModified())
+                write(File(destination.path+".meta.json"),meta)
+                enqueue(context.applicationContext,destination)
+            }
+        }
     }
 }

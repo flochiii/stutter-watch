@@ -91,5 +91,7 @@
   "not_supported": "Not supported",
   "storage": "Storage",
   "trace_files": "Detailed recordings",
-  "frame_count": "Frames"
+  "frame_count": "Frames",
+  "max_frame_duration": "Longest frame, ms",
+  "no_recorded_frames": "No frames recorded"
 }

@@ -90,7 +90,8 @@ object NativeCore {
     fun configure(context: Context, command: String="configure") {
         val preferences = PreferenceStore(context).read()
         request(command, JSONObject().put("directory", context.filesDir.resolve("recordings").absolutePath)
-            .put("budget_mb", preferences.budgetMb).put("retention_hours", preferences.retentionHours).toString())
+            .put("budget_mb", preferences.budgetMb).put("retention_hours", preferences.retentionHours)
+            .put("external_ordinary_bytes",TraceArchive.usage(context).ordinary).toString())
     }
 }
 
@@ -103,6 +104,8 @@ data class ViewState(
     val detail: String = "",
     val helper: String = "standard",
     val traces: org.json.JSONArray = org.json.JSONArray(),
+    val traceOrdinaryBytes: Long = 0,
+    val traceProtectedBytes: Long = 0,
 )
 
 object MonitorRuntime {

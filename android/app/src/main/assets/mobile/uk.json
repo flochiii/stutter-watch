@@ -63,7 +63,7 @@
   "select": "Вибрати",
   "no_data": "Вимірювань ще немає",
   "source": "Джерело",
-  "android_frame_jank": "Пропущено термін кадру",
+  "android_frame_jank": "Кадри із запізненням",
   "android_thermal": "Теплове обмеження",
   "protected_capture": "Захищений запис",
   "complete": "Завершено",
@@ -91,5 +91,7 @@
   "not_supported": "Не підтримується",
   "storage": "Сховище",
   "trace_files": "Докладні записи",
-  "frame_count": "Кадри"
+  "frame_count": "Кадри",
+  "max_frame_duration": "Найдовший кадр, мс",
+  "no_recorded_frames": "Кадри не записано"
 }

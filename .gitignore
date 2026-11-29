@@ -43,4 +43,7 @@ __pycache__/
 *.aab
 *.keystore
 *.jks
+*.p12
+*.pfx
 *.perfetto-trace
+*.perfetto-trace.gz

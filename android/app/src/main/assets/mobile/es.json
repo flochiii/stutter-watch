@@ -91,5 +91,7 @@
   "not_supported": "No compatible",
   "storage": "Almacenamiento",
   "trace_files": "Grabaciones detalladas",
-  "frame_count": "Fotogramas"
+  "frame_count": "Fotogramas",
+  "max_frame_duration": "Fotograma más largo, ms",
+  "no_recorded_frames": "No se registraron fotogramas"
 }

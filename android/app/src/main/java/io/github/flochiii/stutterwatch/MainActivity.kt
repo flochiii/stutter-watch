@@ -167,12 +167,12 @@ class MainActivity : ComponentActivity() {
                             val analysis=trace.optJSONObject("analysis")
                             Column(Modifier.fillMaxWidth().padding(vertical=12.dp)) {
                                 Text(time(trace.optLong("timestamp")),color=Blue)
-                                Text(tr[if(trace.optBoolean("complete")) "complete" else "trace_incomplete"],fontSize=12.sp,color=Ink.copy(alpha=.7f))
+                                Text(tr[if(trace.optBoolean("protected") && !trace.optBoolean("window_complete",true)) "provisional" else if(trace.optBoolean("complete")) "complete" else "trace_incomplete"],fontSize=12.sp,color=Ink.copy(alpha=.7f))
                                 if(analysis!=null && analysis.optLong("frames")>0) {
                                     Text("${tr["frame_count"]}: ${analysis.optLong("frames")} · ${tr["android_frame_jank"]}: ${analysis.optLong("late")}",fontSize=12.sp)
                                     val maximum=analysis.optDouble("max_frame_ms")
-                                    Text("${tr["frame_duration"]}: ${format(maximum)}",fontSize=12.sp,color=if(maximum>=100) Red else Ink)
-                                } else Text(tr[if(analysis!=null) "no_recent_frames" else trace.optString("analysis_state","trace_processing")],fontSize=12.sp,color=Ink.copy(alpha=.7f))
+                                    Text("${tr["max_frame_duration"]}: ${format(maximum)}",fontSize=12.sp,color=if(maximum>=100) Red else Ink)
+                                } else Text(tr[if(analysis!=null) "no_recorded_frames" else trace.optString("analysis_state","trace_processing")],fontSize=12.sp,color=Ink.copy(alpha=.7f))
                             }
                             HorizontalDivider(color=Line)
                         }
@@ -209,7 +209,7 @@ class MainActivity : ComponentActivity() {
             }
             if(state.detail.isNotBlank()) TextButton(onClick={information="technical"}) { Text(tr["details"],fontSize=12.sp) }
             val usage=state.snapshot.optJSONObject("writer")?.optJSONObject("usage")
-            Text("${tr["ordinary"]}: ${format(usage?.optDouble("ordinary_bytes")?.div(1_000_000))} / ${prefs.budgetMb} MB · ${tr["protected"]}: ${format(usage?.optDouble("protected_bytes")?.div(1_000_000))} MB",fontSize=11.sp,maxLines=1,modifier=Modifier.padding(vertical=8.dp),color=Ink.copy(alpha=.7f))
+            Text("${tr["ordinary"]}: ${format(((usage?.optDouble("ordinary_bytes") ?: 0.0)+state.traceOrdinaryBytes)/1_000_000)} / ${prefs.budgetMb} MB · ${tr["protected"]}: ${format(((usage?.optDouble("protected_bytes") ?: 0.0)+state.traceProtectedBytes)/1_000_000)} MB",fontSize=11.sp,maxLines=1,modifier=Modifier.padding(vertical=8.dp),color=Ink.copy(alpha=.7f))
         }
         information?.let { key -> AlertDialog(onDismissRequest={information=null},title={Text(tr["info"])},text={Text(if(key=="technical") state.detail else tr[key])},confirmButton={TextButton(onClick={information=null}) {Text(tr["close"])} }) }
     }

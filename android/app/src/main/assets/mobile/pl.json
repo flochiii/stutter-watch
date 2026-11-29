@@ -91,5 +91,7 @@
   "not_supported": "Nieobsługiwane",
   "storage": "Pamięć masowa",
   "trace_files": "Szczegółowe zapisy",
-  "frame_count": "Klatki"
+  "frame_count": "Klatki",
+  "max_frame_duration": "Najdłuższa klatka, ms",
+  "no_recorded_frames": "Nie zarejestrowano klatek"
 }
