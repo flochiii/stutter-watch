@@ -1,5 +1,7 @@
 //! Native analysis workspace; uses the same background state as the Linux desktop.
 use super::*;
+use chrono::{DateTime, Local};
+use serde_json::Value;
 use stutter_watch::workbench::Workbench;
 
 struct Window {
@@ -15,6 +17,9 @@ struct Window {
     status: HWND,
     dpi: i32,
     details_open: bool,
+    busy_tick: usize,
+    list_signature: Vec<String>,
+    region_signature: Vec<String>,
 }
 impl Drop for Window {
     fn drop(&mut self) {
@@ -77,6 +82,9 @@ fn create(
             status: HWND::default(),
             dpi: 96,
             details_open: false,
+            busy_tick: 0,
+            list_signature: Vec::new(),
+            region_signature: Vec::new(),
         });
         let title = wide(&format!(
             "{} — {}",
@@ -116,7 +124,7 @@ fn create(
         layout(hwnd, &mut *pointer);
         (*pointer).theme.titlebar(hwnd);
         theme::window_icon(hwnd);
-        let _ = SetTimer(Some(hwnd), 1, 150, None);
+        let _ = SetTimer(Some(hwnd), 1, 80, None);
         update(hwnd, &mut *pointer);
         if visible {
             let _ = ShowWindow(hwnd, SW_SHOW);
@@ -127,14 +135,14 @@ fn create(
 }
 unsafe fn add(
     hwnd: HWND,
-    s: &mut Window,
+    theme: &mut Theme,
+    font: HFONT,
     id: usize,
     class: PCWSTR,
-    key: &str,
+    caption: &str,
     style: WINDOW_STYLE,
 ) -> HWND {
     unsafe {
-        let caption = if key.is_empty() { "" } else { s.text.get(key) };
         let control = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             class,
@@ -150,16 +158,16 @@ unsafe fn add(
             None,
         )
         .unwrap_or_default();
-        send(control, WM_SETFONT, WPARAM(s.font.0 as usize), LPARAM(0));
+        send(control, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(0));
         if class == w!("BUTTON") {
-            s.theme.attach(
+            theme.attach(
                 control,
                 if style.0 & 15 == BS_AUTOCHECKBOX as u32 {
                     Kind::Checkbox
                 } else {
                     Kind::Button
                 },
-                s.font,
+                font,
             );
         }
         control
@@ -167,9 +175,13 @@ unsafe fn add(
 }
 unsafe fn setup(hwnd: HWND, s: &mut Window, c: &Config) {
     unsafe {
+        let font = s.font;
+        let text = &s.text;
+        let theme = &mut s.theme;
         add(
             hwnd,
-            s,
+            theme,
+            font,
             100,
             w!("EDIT"),
             "",
@@ -177,15 +189,17 @@ unsafe fn setup(hwnd: HWND, s: &mut Window, c: &Config) {
         );
         add(
             hwnd,
-            s,
+            theme,
+            font,
             101,
             w!("BUTTON"),
-            "analysis_search",
+            text.get("analysis_search"),
             WINDOW_STYLE(0),
         );
         s.list = add(
             hwnd,
-            s,
+            theme,
+            font,
             102,
             w!("LISTBOX"),
             "",
@@ -201,10 +215,19 @@ unsafe fn setup(hwnd: HWND, s: &mut Window, c: &Config) {
             (122, "analysis_fps"),
             (124, "analysis_profile"),
         ] {
-            add(hwnd, s, id, w!("STATIC"), key, WINDOW_STYLE(0));
+            add(
+                hwnd,
+                theme,
+                font,
+                id,
+                w!("STATIC"),
+                text.get(key),
+                WINDOW_STYLE(0),
+            );
             let edit = add(
                 hwnd,
-                s,
+                theme,
+                font,
                 id + 1,
                 w!("EDIT"),
                 "",
@@ -225,10 +248,19 @@ unsafe fn setup(hwnd: HWND, s: &mut Window, c: &Config) {
             (168, "analysis_process_id"),
             (170, "analysis_stream_id"),
         ] {
-            add(hwnd, s, id, w!("STATIC"), key, WINDOW_STYLE(0));
             add(
                 hwnd,
-                s,
+                theme,
+                font,
+                id,
+                w!("STATIC"),
+                text.get(key),
+                WINDOW_STYLE(0),
+            );
+            add(
+                hwnd,
+                theme,
+                font,
                 id + 1,
                 w!("EDIT"),
                 "",
@@ -237,15 +269,17 @@ unsafe fn setup(hwnd: HWND, s: &mut Window, c: &Config) {
         }
         add(
             hwnd,
-            s,
+            theme,
+            font,
             127,
             w!("STATIC"),
-            "analysis_region",
+            text.get("analysis_region"),
             WINDOW_STYLE(0),
         );
         add(
             hwnd,
-            s,
+            theme,
+            font,
             126,
             w!("COMBOBOX"),
             "",
@@ -253,58 +287,59 @@ unsafe fn setup(hwnd: HWND, s: &mut Window, c: &Config) {
         );
         add(
             hwnd,
-            s,
+            theme,
+            font,
             143,
             w!("BUTTON"),
-            "analysis_details",
+            text.get("analysis_details"),
             WINDOW_STYLE(0),
         );
-        for (id, key) in [
-            (130, "analysis_run"),
-            (131, "analysis_save"),
-            (132, "analysis_baseline"),
-            (133, "analysis_compare"),
-            (134, "analysis_load_profile"),
-            (135, "analysis_save_profile"),
-            (136, "analysis_export_json"),
-            (137, "analysis_export_md"),
-            (138, "analysis_export_png"),
-            (139, "analysis_apply_sources"),
+        // Step 2: numbered workflow actions so the sequence is obvious.
+        let run_label = format!("1. {}", text.get("analysis_run"));
+        let base_label = format!("2. {}", text.get("analysis_baseline"));
+        let cmp_label = format!("3. {}", text.get("analysis_compare"));
+        for (id, caption) in [
+            (130, run_label.as_str()),
+            (131, text.get("analysis_save")),
+            (132, base_label.as_str()),
+            (133, cmp_label.as_str()),
+            (134, text.get("analysis_load_profile")),
+            (135, text.get("analysis_save_profile")),
+            (136, text.get("analysis_export_json")),
+            (137, text.get("analysis_export_md")),
+            (138, text.get("analysis_export_png")),
+            (139, text.get("analysis_apply_sources")),
         ] {
-            add(hwnd, s, id, w!("BUTTON"), key, WINDOW_STYLE(0));
+            add(
+                hwnd,
+                theme,
+                font,
+                id,
+                w!("BUTTON"),
+                caption,
+                WINDOW_STYLE(0),
+            );
         }
-        for (i, key) in [
-            "analysis_hard_faults",
-            "analysis_task_delays",
-            "analysis_sensors",
-        ]
-        .iter()
-        .enumerate()
-        {
+        // Only Windows-relevant diagnostic sources (omit Linux task_delays).
+        for (id, key, checked) in [
+            (140, "analysis_hard_faults", c.diagnostics.hard_faults),
+            (142, "analysis_sensors", c.diagnostics.sensors),
+        ] {
             let check = add(
                 hwnd,
-                s,
-                140 + i,
+                theme,
+                font,
+                id,
                 w!("BUTTON"),
-                key,
+                text.get(key),
                 WINDOW_STYLE(BS_AUTOCHECKBOX as u32),
             );
-            send(
-                check,
-                BM_SETCHECK,
-                WPARAM(usize::from(
-                    [
-                        c.diagnostics.hard_faults,
-                        c.diagnostics.task_delays,
-                        c.diagnostics.sensors,
-                    ][i],
-                )),
-                LPARAM(0),
-            );
+            send(check, BM_SETCHECK, WPARAM(usize::from(checked)), LPARAM(0));
         }
         s.report = add(
             hwnd,
-            s,
+            theme,
+            font,
             150,
             w!("EDIT"),
             "",
@@ -312,8 +347,26 @@ unsafe fn setup(hwnd: HWND, s: &mut Window, c: &Config) {
                 | WS_VSCROLL
                 | WINDOW_STYLE((ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32),
         );
-        s.status = add(hwnd, s, 151, w!("STATIC"), "analysis_hint", WINDOW_STYLE(0));
+        s.status = add(
+            hwnd,
+            theme,
+            font,
+            151,
+            w!("STATIC"),
+            text.get("analysis_hint"),
+            WINDOW_STYLE(0),
+        );
     }
+}
+fn extra_details_offset(details_open: bool) -> i32 {
+    if details_open { 174 } else { 0 }
+}
+fn graph_rect_logical(width: i32, details_open: bool) -> (i32, i32, i32, i32) {
+    let extra = extra_details_offset(details_open);
+    (306, 344 + extra, (width - 324).max(400), 118)
+}
+fn progress_rect_logical(width: i32, height: i32) -> (i32, i32, i32, i32) {
+    (width - 258, height - 40, 240, 20)
 }
 unsafe fn layout(hwnd: HWND, s: &mut Window) {
     unsafe {
@@ -322,79 +375,84 @@ unsafe fn layout(hwnd: HWND, s: &mut Window) {
         let k = s.dpi as f64 / 96.0;
         let width = (rect.right as f64 / k) as i32;
         let height = (rect.bottom as f64 / k) as i32;
-        let right = (width - 306).max(400);
+        let right = (width - 324).max(400);
         let half = (right - 12) / 2;
+        let extra = extra_details_offset(s.details_open);
         for id in (100..=171).filter(|id| GetDlgItem(Some(hwnd), *id).is_ok()) {
             let control = GetDlgItem(Some(hwnd), id).unwrap();
-            let (x, mut y, w, h) = match id {
-                100 => (18, 18, 246, 28),
-                101 => (18, 54, 246, 30),
-                102 => (18, 96, 246, (height - 154).max(100)),
-                110 => (288, 18, half, 22),
-                111 => (288, 42, half, 28),
-                112 => (300 + half, 18, half, 22),
-                113 => (300 + half, 42, half, 28),
-                114 => (288, 80, right, 22),
-                115 => (288, 104, right, 28),
-                160 => (288, 140, half, 22),
-                161 => (288, 164, half, 28),
-                162 => (300 + half, 140, half, 22),
-                163 => (300 + half, 164, half, 28),
-                164 => (288, 198, half, 22),
-                165 => (288, 222, half, 28),
-                166 => (300 + half, 198, half, 22),
-                167 => (300 + half, 222, half, 28),
-                116 => (288, 256, 180, 22),
-                117 => (288, 280, 180, 28),
-                118 => (480, 256, 125, 22),
-                119 => (480, 280, 125, 28),
-                120 => (617, 256, 125, 22),
-                121 => (617, 280, 125, 28),
-                122 => (754, 256, 110, 22),
-                123 => (754, 280, 110, 28),
-                127 => (876, 256, (width - 894).max(100), 22),
-                126 => (876, 280, (width - 894).max(100), 200),
-                124 => (288, 314, 180, 22),
-                125 => (288, 338, 180, 28),
-                134 => (480, 338, 150, 30),
-                135 => (642, 338, 150, 30),
-                143 => (804, 338, (width - 822).max(100), 30),
-                168 => (288, 374, 180, 22),
-                169 => (288, 398, 180, 28),
-                170 => (480, 374, right - 192, 22),
-                171 => (480, 398, right - 192, 28),
-                140..=142 => (288 + (id - 140) * 200, 438, 195, 26),
-                139 => (900, 436, (width - 918).max(100), 30),
-                130..=133 => (288 + (id - 130) * 166, 478, 158, 32),
-                136..=138 => (288 + (id - 136) * 166, 520, 158, 32),
-                150 => (
-                    288,
-                    708,
-                    right,
-                    (height - if s.details_open { 766 } else { 592 }).max(80),
-                ),
-                151 => (18, height - 42, width - 36, 28),
+            let (x, y, w, h) = match id {
+                // Left column: Search + Captures list
+                100 => (18, 18, 270, 28),
+                101 => (18, 52, 270, 30),
+                102 => (18, 92, 270, (height - 148).max(100)),
+                // Step 1: Session & Scope
+                110 => (306, 18, half, 20),
+                111 => (306, 40, half, 28),
+                112 => (318 + half, 18, half, 20),
+                113 => (318 + half, 40, half, 28),
+                114 => (306, 74, right, 20),
+                115 => (306, 96, right, 28),
+                // Collapsible Details & filters
+                160 => (306, 132, half, 20),
+                161 => (306, 154, half, 28),
+                162 => (318 + half, 132, half, 20),
+                163 => (318 + half, 154, half, 28),
+                164 => (306, 190, half, 20),
+                165 => (306, 212, half, 28),
+                166 => (318 + half, 190, half, 20),
+                167 => (318 + half, 212, half, 28),
+                168 => (306, 248, 180, 20),
+                169 => (306, 270, 180, 28),
+                170 => (498, 248, right - 192, 20),
+                171 => (498, 270, right - 192, 28),
+                // Scene / Range / FPS / Saved region
+                116 => (306, 132 + extra, 170, 20),
+                117 => (306, 154 + extra, 170, 28),
+                118 => (488, 132 + extra, 100, 20),
+                119 => (488, 154 + extra, 100, 28),
+                120 => (600, 132 + extra, 100, 20),
+                121 => (600, 154 + extra, 100, 28),
+                122 => (712, 132 + extra, 95, 20),
+                123 => (712, 154 + extra, 95, 28),
+                127 => (819, 132 + extra, (width - 837).max(170), 20),
+                126 => (819, 154 + extra, (width - 837).max(170), 200),
+                // Profile & Details toggle
+                124 => (306, 190 + extra, 170, 20),
+                125 => (306, 212 + extra, 170, 28),
+                134 => (488, 210 + extra, 185, 30),
+                135 => (685, 210 + extra, 175, 30),
+                143 => (872, 210 + extra, (width - 890).max(150), 30),
+                // Save details + Windows diagnostics
+                131 => (306, 250 + extra, 165, 30),
+                140 => (488, 252 + extra, 210, 26),
+                142 => (708, 252 + extra, 195, 26),
+                139 => (912, 250 + extra, (width - 930).max(150), 30),
+                // Step 2: 1. Analyze | 2. Set baseline | 3. Compare
+                130 => (306, 294 + extra, 190, 32),
+                132 => (508, 294 + extra, 195, 32),
+                133 => (715, 294 + extra, 190, 32),
+                // Step 3: Report + Export below report
+                150 => (306, 472 + extra, right, (height - 564 - extra).max(120)),
+                136 => (306, height - 84, 170, 30),
+                137 => (488, height - 84, 180, 30),
+                138 => (680, height - 84, 170, 30),
+                // Bottom status + progress area
+                151 => (18, height - 42, (width - 290).max(200), 26),
                 _ => continue,
             };
-            if !s.details_open && !(160..=171).contains(&id) {
-                if y >= 374 && id != 151 {
-                    y -= 174;
-                } else if y >= 256 && id != 151 {
-                    y -= 116;
-                }
-            }
             let _ = MoveWindow(
                 control,
                 (x as f64 * k) as i32,
                 (y as f64 * k) as i32,
                 (w as f64 * k) as i32,
                 (h as f64 * k) as i32,
-                true,
+                false,
             );
             if (160..=171).contains(&id) {
                 let _ = ShowWindow(control, if s.details_open { SW_SHOW } else { SW_HIDE });
             }
         }
+        let _ = InvalidateRect(Some(hwnd), None, true);
     }
 }
 unsafe fn read_fields(hwnd: HWND, s: &mut Window) {
@@ -421,33 +479,80 @@ unsafe fn read_fields(hwnd: HWND, s: &mut Window) {
         s.work.stream_id = get(171);
     }
 }
+fn format_bytes(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else if bytes >= 1024 {
+        format!("{} KB", (bytes + 512) / 1024)
+    } else {
+        format!("{bytes} B")
+    }
+}
+fn format_capture_label(capture: &Value, is_baseline: bool) -> String {
+    let prefix = if is_baseline { "● " } else { "" };
+    let when = capture["modified_ms"]
+        .as_u64()
+        .and_then(|ms| DateTime::from_timestamp_millis(ms as i64))
+        .map(|dt| {
+            dt.with_timezone(&Local)
+                .format("%Y-%m-%d %H:%M")
+                .to_string()
+        })
+        .unwrap_or_default();
+    let name = capture["metadata"]["name"]
+        .as_str()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| format_bytes(capture["bytes"].as_u64().unwrap_or(0)));
+    if when.is_empty() {
+        format!("{prefix}{name}")
+    } else {
+        format!("{prefix}{when} · {name}")
+    }
+}
 unsafe fn update(hwnd: HWND, s: &mut Window) {
     unsafe {
-        send(s.list, LB_RESETCONTENT, WPARAM(0), LPARAM(0));
-        for (index, capture) in s.work.captures.iter().enumerate() {
-            let name = capture["metadata"]["name"]
-                .as_str()
-                .filter(|v| !v.is_empty())
-                .unwrap_or_else(|| capture["id"].as_str().unwrap_or("Capture"));
-            let label = format!(
-                "{}{}",
-                if s.work.baseline.as_deref() == capture["id"].as_str() {
-                    "● "
-                } else {
-                    ""
-                },
-                name
-            );
-            send(
-                s.list,
-                LB_ADDSTRING,
-                WPARAM(0),
-                LPARAM(wide(&label).as_ptr() as isize),
-            );
-            if s.work.selected.as_deref() == capture["id"].as_str() {
+        let next_list: Vec<String> = s
+            .work
+            .captures
+            .iter()
+            .map(|capture| {
+                format_capture_label(
+                    capture,
+                    s.work.baseline.as_deref() == capture["id"].as_str(),
+                )
+            })
+            .collect();
+        if next_list != s.list_signature {
+            s.list_signature = next_list;
+            send(s.list, LB_RESETCONTENT, WPARAM(0), LPARAM(0));
+            for (index, label) in s.list_signature.iter().enumerate() {
+                send(
+                    s.list,
+                    LB_ADDSTRING,
+                    WPARAM(0),
+                    LPARAM(wide(label).as_ptr() as isize),
+                );
+                if s.work.selected.as_deref()
+                    == s.work.captures.get(index).and_then(|c| c["id"].as_str())
+                {
+                    send(s.list, LB_SETCURSEL, WPARAM(index), LPARAM(0));
+                }
+            }
+        } else if let Some(selected_id) = s.work.selected.as_deref()
+            && let Some(index) = s
+                .work
+                .captures
+                .iter()
+                .position(|c| c["id"].as_str() == Some(selected_id))
+        {
+            let current = send(s.list, LB_GETCURSEL, WPARAM(0), LPARAM(0)).0;
+            if current != index as isize {
                 send(s.list, LB_SETCURSEL, WPARAM(index), LPARAM(0));
             }
         }
+
         for (id, value) in [
             (111, &s.work.name),
             (113, &s.work.target),
@@ -457,12 +562,6 @@ unsafe fn update(hwnd: HWND, s: &mut Window) {
             (121, &s.work.end),
             (123, &s.work.target_fps),
             (125, &s.work.profile),
-        ] {
-            if let Ok(control) = GetDlgItem(Some(hwnd), id) {
-                set_text(control, value);
-            }
-        }
-        for (id, value) in [
             (161, &s.work.hardware),
             (163, &s.work.os),
             (165, &s.work.driver),
@@ -474,14 +573,9 @@ unsafe fn update(hwnd: HWND, s: &mut Window) {
                 set_text(control, value);
             }
         }
+
         if let Ok(combo) = GetDlgItem(Some(hwnd), 126) {
-            send(combo, CB_RESETCONTENT, WPARAM(0), LPARAM(0));
-            send(
-                combo,
-                CB_ADDSTRING,
-                WPARAM(0),
-                LPARAM(wide(s.text.get("analysis_whole_capture")).as_ptr() as isize),
-            );
+            let mut next_regions = vec![s.text.get("analysis_whole_capture").to_owned()];
             let range = s
                 .work
                 .start
@@ -490,12 +584,7 @@ unsafe fn update(hwnd: HWND, s: &mut Window) {
                 .zip(s.work.end.parse::<f64>().ok());
             let mut selected = 0;
             for (index, region) in s.work.regions.iter().enumerate() {
-                send(
-                    combo,
-                    CB_ADDSTRING,
-                    WPARAM(0),
-                    LPARAM(wide(region["name"].as_str().unwrap_or_default()).as_ptr() as isize),
-                );
+                next_regions.push(region["name"].as_str().unwrap_or_default().to_owned());
                 if range.is_some_and(|(start, end)| {
                     region["start_ms"].as_f64() == Some(start)
                         && region["end_ms"].as_f64() == Some(end)
@@ -505,15 +594,26 @@ unsafe fn update(hwnd: HWND, s: &mut Window) {
             }
             if selected == 0 && (!s.work.start.trim().is_empty() || !s.work.end.trim().is_empty()) {
                 selected = s.work.regions.len() + 1;
-                send(
-                    combo,
-                    CB_ADDSTRING,
-                    WPARAM(0),
-                    LPARAM(wide(s.text.get("analysis_custom_range")).as_ptr() as isize),
-                );
+                next_regions.push(s.text.get("analysis_custom_range").to_owned());
             }
-            send(combo, CB_SETCURSEL, WPARAM(selected), LPARAM(0));
+            if next_regions != s.region_signature {
+                s.region_signature = next_regions;
+                send(combo, CB_RESETCONTENT, WPARAM(0), LPARAM(0));
+                for label in &s.region_signature {
+                    send(
+                        combo,
+                        CB_ADDSTRING,
+                        WPARAM(0),
+                        LPARAM(wide(label).as_ptr() as isize),
+                    );
+                }
+            }
+            let current = send(combo, CB_GETCURSEL, WPARAM(0), LPARAM(0)).0;
+            if current != selected as isize {
+                send(combo, CB_SETCURSEL, WPARAM(selected), LPARAM(0));
+            }
         }
+
         set_text(s.report, &s.work.report.replace('\n', "\r\n"));
         set_text(
             s.status,
@@ -527,80 +627,194 @@ unsafe fn update(hwnd: HWND, s: &mut Window) {
         );
         for id in [
             100, 101, 102, 111, 113, 115, 117, 119, 121, 123, 125, 126, 130, 131, 132, 133, 134,
-            135, 136, 137, 138, 139, 140, 141, 142, 143, 161, 163, 165, 167, 169, 171,
+            135, 136, 137, 138, 139, 140, 142, 143, 161, 163, 165, 167, 169, 171,
         ] {
             if let Ok(control) = GetDlgItem(Some(hwnd), id) {
                 let has_selection = s.work.selected.is_some();
                 let ready = !s.work.busy()
                     && match id {
-                        130..=133 => has_selection,
+                        130..=132 => has_selection,
+                        133 => has_selection && s.work.baseline.is_some(),
                         136..=138 => has_selection && !s.work.report.is_empty(),
                         _ => true,
                     };
                 let _ = EnableWindow(control, ready);
             }
         }
-        let _ = InvalidateRect(Some(hwnd), None, true);
+        invalidate_painted_regions(hwnd, s);
     }
 }
-unsafe fn paint_graph(hwnd: HWND, s: &Window) {
+fn scaled_rect(rect: (i32, i32, i32, i32), dpi: i32) -> RECT {
+    let k = dpi as f64 / 96.0;
+    RECT {
+        left: (rect.0 as f64 * k) as i32,
+        top: (rect.1 as f64 * k) as i32,
+        right: ((rect.0 + rect.2) as f64 * k) as i32,
+        bottom: ((rect.1 + rect.3) as f64 * k) as i32,
+    }
+}
+unsafe fn invalidate_painted_regions(hwnd: HWND, s: &Window) {
+    unsafe {
+        let mut client = RECT::default();
+        let _ = GetClientRect(hwnd, &mut client);
+        let k = s.dpi as f64 / 96.0;
+        let width = (client.right as f64 / k) as i32;
+        let height = (client.bottom as f64 / k) as i32;
+        let g = scaled_rect(graph_rect_logical(width, s.details_open), s.dpi);
+        let p = scaled_rect(progress_rect_logical(width, height), s.dpi);
+        let _ = InvalidateRect(Some(hwnd), Some(&g), false);
+        let _ = InvalidateRect(Some(hwnd), Some(&p), false);
+    }
+}
+unsafe fn paint_window(hwnd: HWND, s: &Window) {
     unsafe {
         let mut ps = PAINTSTRUCT::default();
         let dc = BeginPaint(hwnd, &mut ps);
-        let mut rect = RECT::default();
-        let _ = GetClientRect(hwnd, &mut rect);
-        FillRect(dc, &rect, s.theme.background);
-        let offset = if s.details_open { 0.0 } else { 174.0 };
+        let mut client = RECT::default();
+        let _ = GetClientRect(hwnd, &mut client);
+        let w = (client.right - client.left).max(1);
+        let h = (client.bottom - client.top).max(1);
+        let mem = CreateCompatibleDC(Some(dc));
+        let bmp = CreateCompatibleBitmap(dc, w, h);
+        let old_bmp = SelectObject(mem, HGDIOBJ(bmp.0));
+        FillRect(mem, &client, s.theme.background);
+
         let k = s.dpi as f64 / 96.0;
-        let left = (300.0 * k) as i32;
-        let right = rect.right - (30.0 * k) as i32;
-        let top = ((600.0 - offset) * k) as i32;
-        let bottom = ((686.0 - offset) * k) as i32;
-        SetTextColor(dc, theme::MUTED);
-        SetBkMode(dc, TRANSPARENT);
-        let old_font = SelectObject(dc, HGDIOBJ(s.font.0));
-        draw_text(
-            dc,
-            left,
-            ((576.0 - offset) * k) as i32,
-            s.text.get("analysis_graph"),
-        );
+        let width = (w as f64 / k) as i32;
+        let height = (h as f64 / k) as i32;
+
+        // Draw Graph area
+        let g = scaled_rect(graph_rect_logical(width, s.details_open), s.dpi);
+        let g_box = RECT {
+            left: g.left,
+            top: g.top + (22.0 * k) as i32,
+            right: g.right,
+            bottom: g.bottom,
+        };
+        FillRect(mem, &g_box, s.theme.field);
+        let border = CreatePen(PS_SOLID, 1, theme::BORDER);
+        let old_pen = SelectObject(mem, HGDIOBJ(border.0));
+        let _ = MoveToEx(mem, g_box.left, g_box.top, None);
+        let _ = LineTo(mem, g_box.right - 1, g_box.top);
+        let _ = LineTo(mem, g_box.right - 1, g_box.bottom - 1);
+        let _ = LineTo(mem, g_box.left, g_box.bottom - 1);
+        let _ = LineTo(mem, g_box.left, g_box.top);
+        SelectObject(mem, old_pen);
+        let _ = DeleteObject(HGDIOBJ(border.0));
+
+        SetTextColor(mem, theme::MUTED);
+        SetBkMode(mem, TRANSPARENT);
+        let old_font = SelectObject(mem, HGDIOBJ(s.font.0));
+        draw_text(mem, g.left, g.top, s.text.get("analysis_graph"));
+
         let curves = stutter_watch::analysis_card::curves(&s.work.result);
-        let max_x = curves.iter().flatten().map(|p| p.0).fold(1.0, f64::max);
-        let max_y = curves.iter().flatten().map(|p| p.1).fold(1.0, f64::max);
-        for (index, points) in curves.iter().enumerate() {
-            let pen = CreatePen(
-                PS_SOLID,
-                2,
-                if index == 0 {
-                    theme::BLUE
-                } else {
-                    theme::AMBER
-                },
-            );
-            let old = SelectObject(dc, HGDIOBJ(pen.0));
-            let mut has_previous = false;
-            for &(time, value, gap) in points {
-                let x = left + (time / max_x * (right - left) as f64) as i32;
-                let y = bottom - (value / max_y * (bottom - top) as f64) as i32;
-                if has_previous && !gap {
-                    let _ = LineTo(dc, x, y);
-                } else {
-                    let _ = MoveToEx(dc, x, y, None);
+        let has_points = curves.iter().any(|c| !c.is_empty());
+        if has_points {
+            let max_x = curves.iter().flatten().map(|p| p.0).fold(1.0, f64::max);
+            let max_y = curves.iter().flatten().map(|p| p.1).fold(1.0, f64::max);
+            let plot_left = g_box.left + (6.0 * k) as i32;
+            let plot_right = g_box.right - (6.0 * k) as i32;
+            let plot_top = g_box.top + (6.0 * k) as i32;
+            let plot_bottom = g_box.bottom - (6.0 * k) as i32;
+            for (index, points) in curves.iter().enumerate() {
+                let pen = CreatePen(
+                    PS_SOLID,
+                    2,
+                    if index == 0 {
+                        theme::BLUE
+                    } else {
+                        theme::AMBER
+                    },
+                );
+                let old = SelectObject(mem, HGDIOBJ(pen.0));
+                let mut has_previous = false;
+                for &(time, value, gap) in points {
+                    let x = plot_left + (time / max_x * (plot_right - plot_left) as f64) as i32;
+                    let y = plot_bottom - (value / max_y * (plot_bottom - plot_top) as f64) as i32;
+                    if has_previous && !gap {
+                        let _ = LineTo(mem, x, y);
+                    } else {
+                        let _ = MoveToEx(mem, x, y, None);
+                    }
+                    has_previous = true;
                 }
-                has_previous = true;
+                SelectObject(mem, old);
+                let _ = DeleteObject(HGDIOBJ(pen.0));
             }
-            SelectObject(dc, old);
-            let _ = DeleteObject(HGDIOBJ(pen.0));
+            draw_text(
+                mem,
+                g_box.left + (8.0 * k) as i32,
+                g_box.top + (4.0 * k) as i32,
+                &format!("{max_y:.1} ms"),
+            );
+            draw_text(
+                mem,
+                g_box.right - (76.0 * k) as i32,
+                g_box.bottom - (20.0 * k) as i32,
+                &format!("{max_x:.1} s"),
+            );
+        } else {
+            draw_text(
+                mem,
+                g_box.left + (14.0 * k) as i32,
+                (g_box.top + g_box.bottom) / 2 - (9.0 * k) as i32,
+                s.text.get("analysis_hint"),
+            );
         }
-        draw_text(dc, left, top, &format!("{max_y:.1} ms"));
-        draw_text(
-            dc,
-            right - (90.0 * k) as i32,
-            bottom,
-            &format!("{max_x:.1} s"),
-        );
-        SelectObject(dc, old_font);
+
+        // Draw Progress Bar at bottom-right
+        let p = scaled_rect(progress_rect_logical(width, height), s.dpi);
+        FillRect(mem, &p, s.theme.field);
+        let p_border = CreatePen(PS_SOLID, 1, theme::BORDER);
+        let old_p_pen = SelectObject(mem, HGDIOBJ(p_border.0));
+        let _ = MoveToEx(mem, p.left, p.top, None);
+        let _ = LineTo(mem, p.right - 1, p.top);
+        let _ = LineTo(mem, p.right - 1, p.bottom - 1);
+        let _ = LineTo(mem, p.left, p.bottom - 1);
+        let _ = LineTo(mem, p.left, p.top);
+        SelectObject(mem, old_p_pen);
+        let _ = DeleteObject(HGDIOBJ(p_border.0));
+
+        if s.work.busy() {
+            let track_w = (p.right - p.left - 4).max(20);
+            let chunk_w = (track_w / 3).max(24);
+            let span = track_w - chunk_w;
+            let pos = if span > 0 {
+                let phase = (s.busy_tick * 12) % (span as usize * 2);
+                if phase <= span as usize {
+                    phase as i32
+                } else {
+                    (span as usize * 2 - phase) as i32
+                }
+            } else {
+                0
+            };
+            let bar = RECT {
+                left: p.left + 2 + pos,
+                top: p.top + 2,
+                right: p.left + 2 + pos + chunk_w,
+                bottom: p.bottom - 2,
+            };
+            let brush = CreateSolidBrush(theme::BLUE);
+            FillRect(mem, &bar, brush);
+            let _ = DeleteObject(HGDIOBJ(brush.0));
+        } else if !s.work.report.is_empty() && s.work.error.is_empty() {
+            let bar = RECT {
+                left: p.left + 2,
+                top: p.top + 2,
+                right: p.right - 2,
+                bottom: p.bottom - 2,
+            };
+            let brush = CreateSolidBrush(theme::BLUE);
+            FillRect(mem, &bar, brush);
+            let _ = DeleteObject(HGDIOBJ(brush.0));
+        }
+
+        SelectObject(mem, old_font);
+        let _ = BitBlt(dc, 0, 0, w, h, Some(mem), 0, 0, SRCCOPY);
+        SelectObject(mem, old_bmp);
+        let _ = DeleteObject(HGDIOBJ(bmp.0));
+        let _ = DeleteDC(mem);
         let _ = EndPaint(hwnd, &ps);
     }
 }
@@ -628,8 +842,8 @@ unsafe extern "system" fn proc(hwnd: HWND, message: u32, wp: WPARAM, lp: LPARAM)
             }
             WM_GETMINMAXINFO => {
                 let info = &mut *(lp.0 as *mut MINMAXINFO);
-                info.ptMinTrackSize.x = 1120 * s.dpi / 96;
-                info.ptMinTrackSize.y = if s.details_open { 940 } else { 760 } * s.dpi / 96;
+                info.ptMinTrackSize.x = 1140 * s.dpi / 96;
+                info.ptMinTrackSize.y = if s.details_open { 920 } else { 740 } * s.dpi / 96;
                 return LRESULT(0);
             }
             WM_DPICHANGED => {
@@ -665,7 +879,29 @@ unsafe extern "system" fn proc(hwnd: HWND, message: u32, wp: WPARAM, lp: LPARAM)
             }
             WM_TIMER => {
                 if s.work.poll() {
+                    if s.work.selected.is_none()
+                        && let Some(first_id) =
+                            s.work.captures.first().and_then(|c| c["id"].as_str())
+                    {
+                        let logs_dir = s
+                            .shared
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .config
+                            .logs_dir
+                            .clone();
+                        s.work.select(logs_dir, first_id.to_owned());
+                    }
                     update(hwnd, s);
+                } else if s.work.busy() {
+                    s.busy_tick = s.busy_tick.wrapping_add(1);
+                    let mut client = RECT::default();
+                    let _ = GetClientRect(hwnd, &mut client);
+                    let k = s.dpi as f64 / 96.0;
+                    let width = (client.right as f64 / k) as i32;
+                    let height = (client.bottom as f64 / k) as i32;
+                    let p = scaled_rect(progress_rect_logical(width, height), s.dpi);
+                    let _ = InvalidateRect(Some(hwnd), Some(&p), false);
                 }
                 return LRESULT(0);
             }
@@ -689,7 +925,7 @@ unsafe extern "system" fn proc(hwnd: HWND, message: u32, wp: WPARAM, lp: LPARAM)
             }
             WM_ERASEBKGND => return LRESULT(1),
             WM_PAINT => {
-                paint_graph(hwnd, s);
+                paint_window(hwnd, s);
                 return LRESULT(0);
             }
             WM_COMMAND => {
@@ -711,6 +947,18 @@ unsafe extern "system" fn proc(hwnd: HWND, message: u32, wp: WPARAM, lp: LPARAM)
                     return LRESULT(0);
                 }
                 read_fields(hwnd, s);
+                if s.work.selected.is_none() {
+                    let idx = send(s.list, LB_GETCURSEL, WPARAM(0), LPARAM(0)).0;
+                    if idx >= 0
+                        && let Some(selected_id) = s
+                            .work
+                            .captures
+                            .get(idx as usize)
+                            .and_then(|c| c["id"].as_str())
+                    {
+                        s.work.selected = Some(selected_id.to_owned());
+                    }
+                }
                 match id {
                     143 => {
                         s.details_open = !s.details_open;
@@ -723,7 +971,7 @@ unsafe extern "system" fn proc(hwnd: HWND, message: u32, wp: WPARAM, lp: LPARAM)
                                 0,
                                 0,
                                 r.right - r.left,
-                                (1000 * s.dpi / 96).max(r.bottom - r.top),
+                                (980 * s.dpi / 96).max(r.bottom - r.top),
                                 SWP_NOMOVE | SWP_NOZORDER,
                             );
                         }
@@ -777,7 +1025,6 @@ unsafe extern "system" fn proc(hwnd: HWND, message: u32, wp: WPARAM, lp: LPARAM)
                                 .is_ok_and(|c| send(c, BM_GETCHECK, WPARAM(0), LPARAM(0)).0 == 1)
                         };
                         updated.diagnostics.hard_faults = checked(140);
-                        updated.diagnostics.task_delays = checked(141);
                         updated.diagnostics.sensors = checked(142);
                         updated.collection.set_flags(
                             stutter_watch::workbench::SOURCE_KEYS
