@@ -9,7 +9,7 @@ This is a direction, not a release schedule. [Issues](https://github.com/flochii
 - Lossless compressed history, optional lossy summaries, retention and disk-space handling.
 - Automatic pressure/delay annotations with explicit measurement limits.
 - English defaults and ten interface language catalogs.
-- Windows installer and portable builds; Linux desktop packages for X11 and Wayland.
+- Windows installers and portable builds (x64 and ARM64); Linux desktop packages for X11 and Wayland (x64 and ARM64); Android 10+ Universal and ARM64 builds.
 - Shared desktop styling and local MangoHud recording import on both platforms.
 
 ## Compatibility work

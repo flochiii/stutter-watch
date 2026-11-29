@@ -1,17 +1,18 @@
 <p align="center"><img src="assets/app.svg" width="72" alt="Stutter Watch"></p>
 <h1 align="center">Stutter Watch</h1>
-<p align="center">A local performance recorder for Windows and Linux.</p>
+<p align="center">A local performance recorder for Windows, Linux, and Android.</p>
 
 <p align="center">
   <a href="https://github.com/flochiii/stutter-watch/actions/workflows/ci.yml"><img src="https://github.com/flochiii/stutter-watch/actions/workflows/ci.yml/badge.svg?branch=main" alt="Windows CI"></a>
   <a href="https://github.com/flochiii/stutter-watch/actions/workflows/linux.yml"><img src="https://github.com/flochiii/stutter-watch/actions/workflows/linux.yml/badge.svg?branch=main" alt="Linux CI"></a>
+  <a href="https://github.com/flochiii/stutter-watch/actions/workflows/android.yml"><img src="https://github.com/flochiii/stutter-watch/actions/workflows/android.yml/badge.svg?branch=main" alt="Android CI"></a>
   <a href="https://github.com/flochiii/stutter-watch/releases"><img src="https://img.shields.io/github/v/release/flochiii/stutter-watch" alt="Release"></a>
   <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-1.97.1-orange?logo=rust" alt="Rust 1.97.1"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPLv3-6a9ed8" alt="License"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/flochiii/stutter-watch/releases">Download</a> · <a href="docs/WINDOWS_PORTABLE.md">Windows</a> · <a href="docs/LINUX.md">Linux</a> · <a href="docs/GETTING_STARTED.md">Documentation</a>
+  <a href="https://github.com/flochiii/stutter-watch/releases">Download</a> · <a href="docs/WINDOWS_PORTABLE.md">Windows</a> · <a href="docs/LINUX.md">Linux</a> · <a href="docs/ANDROID.md">Android</a> · <a href="docs/GETTING_STARTED.md">Documentation</a>
 </p>
 
 Stutter Watch records system activity in the background and saves the context around freezes. Open an incident to inspect its charts and measurements. No accounts or log uploads.
@@ -28,6 +29,16 @@ Stutter Watch records system activity in the background and saves the context ar
 - Ten interface languages.
 
 ![Settings](docs/images/windows-data.png)
+
+## Android
+
+Android 10+ builds support Standard, Shizuku, and optional Root providers, Eco/Full recording modes, optional floating metrics, and local Perfetto trace analysis. See the [Android guide](docs/ANDROID.md).
+
+<p>
+  <img src="docs/images/android-monitor.png" width="240" alt="Android monitor">
+  <img src="docs/images/android-data.png" width="240" alt="Android data">
+  <img src="docs/images/android-incidents.png" width="240" alt="Android incidents">
+</p>
 
 ## Use
 

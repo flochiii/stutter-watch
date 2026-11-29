@@ -1,6 +1,14 @@
 # Android
 
-The Android app is in development for Android 10 and newer. It records locally, restores chart history and keeps marked incidents protected from ordinary history rotation.
+[README](../README.md) · [Data and privacy](DATA_AND_PRIVACY.md) · [License](../LICENSE)
+
+Stutter Watch for Android 10 and newer records locally, restores chart history, and keeps marked incidents protected from ordinary history rotation.
+
+<p>
+  <img src="images/android-monitor.png" width="260" alt="Android monitor charts">
+  <img src="images/android-data.png" width="260" alt="Android data access and sources">
+  <img src="images/android-incidents.png" width="260" alt="Android incident detail charts">
+</p>
 
 | Access | Measurements |
 | --- | --- |
@@ -40,4 +48,6 @@ android/gradlew -p android :app:assembleUniversalRelease :app:assembleArm64Relea
 python scripts/package-android.py
 ```
 
-Without signing variables, Gradle produces unsigned APKs. The packaging command requires signed, non-debuggable installers from a clean, published `main` commit. It verifies both architectures, native page alignment, bundled notices, analyzer hashes and the shared signing certificate, then writes APKs, source metadata and checksums to `target/android-release`.
+Without signing variables, Gradle produces unsigned APKs. The packaging command requires signed, non-debuggable installers from a clean, published `main` commit. It verifies both architectures, native page alignment, bundled notices, analyzer hashes and the shared signing certificate, then writes APKs, source metadata and `SHA256SUMS.txt` to `target/android-release`.
+
+Stutter Watch is licensed under the **GNU General Public License v3.0** (`GPL-3.0-only`); see [LICENSE](../LICENSE) and [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).

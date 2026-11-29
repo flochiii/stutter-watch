@@ -53,6 +53,6 @@ An incident's peaks describe the whole capture and need not be simultaneous. For
 
 ## Compatibility and validation
 
-The build targets Windows x64/MSVC. Automated checks cover serialization fidelity, retention, manual capture windows, source gating, config migration, chart recovery, assessment boundaries, localization keys, and native popup placement/lifetime. Native UI has had short interactive checks; multi-monitor DPI, accessibility, localization quality, long-running behavior, and broader hardware coverage remain ongoing work.
+The build targets Windows (x64 and ARM64/MSVC), Linux (x64 and ARM64), and Android 10+ (ARM32 and ARM64). Automated checks cover serialization fidelity, retention, manual capture windows, source gating, config migration, chart recovery, assessment boundaries, localization keys, and native popup placement/lifetime. Native UI has had short interactive checks; multi-monitor DPI, accessibility, localization quality, long-running behavior, and broader hardware coverage remain ongoing work.
 
 No portable resource-budget claim is made from a short test on one machine. A reproducible benchmark should state enabled sources, privileges, UI state, hardware, duration, and measurement method.
