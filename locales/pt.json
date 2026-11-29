@@ -176,5 +176,6 @@
   "analysis_suspects": "Suspeitos",
   "analysis_no_suspects": "Sem picos destacados de processo ou driver",
   "android_frame_jank": "Prazo do quadro perdido",
-  "android_thermal": "Limitação térmica"
+  "android_thermal": "Limitação térmica",
+  "analysis_foreground": "Primeiro plano"
 }

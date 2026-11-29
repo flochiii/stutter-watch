@@ -176,5 +176,6 @@
   "analysis_suspects": "関連候補",
   "analysis_no_suspects": "顕著なプロセスやドライバーのスパイクなし",
   "android_frame_jank": "フレームの期限超過",
-  "android_thermal": "サーマルスロットリング"
+  "android_thermal": "サーマルスロットリング",
+  "analysis_foreground": "フォアグラウンド"
 }

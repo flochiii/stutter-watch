@@ -524,6 +524,21 @@ pub fn format_panel_summary(insight: &IncidentInsight, text: &Text, line_ending:
     }
     let conclusion = text.get(assessment::conclusion_key(insight.flags));
     let events = format_events(insight, text, 3);
+    let fg_suffix = if insight.foreground_programs.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " · {}: {}",
+            text.get("analysis_foreground"),
+            insight
+                .foreground_programs
+                .iter()
+                .take(3)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
     let suspects = format_suspects(insight, text, 4);
     let suspects_line = if suspects.is_empty() {
         text.get("analysis_no_suspects").to_owned()
@@ -532,7 +547,7 @@ pub fn format_panel_summary(insight: &IncidentInsight, text: &Text, line_ending:
     };
     let peaks = format_peaks(&insight.peaks, text);
     format!(
-        "{conclusion}{line_ending}{}: {events}{line_ending}{}: {suspects_line}{line_ending}{}: {peaks}",
+        "{conclusion}{line_ending}{}: {events}{fg_suffix}{line_ending}{}: {suspects_line}{line_ending}{}: {peaks}",
         text.get("analysis_events"),
         text.get("analysis_suspects"),
         text.get("analysis_peaks"),
@@ -587,7 +602,7 @@ pub fn format_share_summary(insight: &IncidentInsight, text: &Text) -> String {
         format!("- **{}:** {suspects_text}", text.get("analysis_suspects")),
     ];
     if let Some(fg) = foreground {
-        lines.push(format!("- **Foreground:** {fg}"));
+        lines.push(format!("- **{}:** {fg}", text.get("analysis_foreground")));
     }
     if !peaks.is_empty() {
         lines.push(format!("- **{}:** {peaks}", text.get("analysis_peaks")));

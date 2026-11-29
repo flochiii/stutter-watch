@@ -1103,52 +1103,75 @@ impl eframe::App for App {
                                                 .inner_margin(10.0)
                                                 .show(ui, |ui| {
                                                     ui.set_width(ui.available_width());
-                                                    ui.label(stutter_watch::incident_analysis::format_panel_summary(
-                                                        insight,
-                                                        &text,
-                                                        "\n",
-                                                    ));
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            egui::RichText::new(
+                                                                stutter_watch::incident_analysis::format_panel_summary(
+                                                                    insight,
+                                                                    &text,
+                                                                    "\n",
+                                                                ),
+                                                            )
+                                                            .size(13.0),
+                                                        )
+                                                        .wrap(),
+                                                    );
                                                 });
                                         }
                                         ui.add_space(10.0);
-                                        ui.horizontal(|ui| {
-                                            let card_charts: [(&str, &[(usize, &str)]); 2] =
-                                                if self.mango_view {
-                                                    [
-                                                        ("frame_time", &[(2, "frame_time")]),
-                                                        ("fps", &[(0, "fps")]),
-                                                    ]
-                                                } else {
-                                                    [
-                                                        ("graph_cpu", &[(0, "cpu_total"), (1, "memory")]),
-                                                        (
-                                                            "linux_pressure",
-                                                            &[(4, "linux_cpu_wait"), (6, "linux_io_stall")],
-                                                        ),
-                                                    ]
-                                                };
-                                            for (idx, (title, series)) in
-                                                card_charts.into_iter().enumerate()
-                                            {
-                                                let series_vec: Vec<(usize, &str)> = series.to_vec();
-                                                egui::Frame::default()
-                                                    .fill(color(design::FIELD))
-                                                    .stroke(Stroke::new(1.0, color(design::BORDER)))
-                                                    .inner_margin(8.0)
-                                                    .show(ui, |ui| {
-                                                        ui.set_width(384.0);
-                                                        ui.label(text.get(title));
-                                                        chart(
-                                                            ui,
-                                                            self.incident.as_slice(),
-                                                            &series_vec,
-                                                            &[true; 9],
-                                                            if self.mango_view { idx + 4 } else { idx },
-                                                            Vec2::new(384.0, 145.0),
-                                                        );
-                                                    });
-                                            }
-                                        });
+                                        let card_charts: Vec<(&str, Vec<(usize, &str)>)> =
+                                            if self.mango_view {
+                                                vec![
+                                                    ("frame_time", vec![(2, "frame_time")]),
+                                                    ("fps", vec![(0, "fps")]),
+                                                ]
+                                            } else {
+                                                vec![
+                                                    ("graph_cpu", vec![(0, "cpu_total"), (1, "memory")]),
+                                                    ("graph_disk", vec![(2, "linux_read"), (3, "linux_write")]),
+                                                    (
+                                                        "linux_pressure",
+                                                        vec![
+                                                            (4, "linux_cpu_wait"),
+                                                            (5, "linux_memory_stall"),
+                                                            (6, "linux_io_stall"),
+                                                        ],
+                                                    ),
+                                                    ("linux_gpu_graph", vec![(7, "gpu"), (8, "linux_vram")]),
+                                                ]
+                                            };
+                                        for (row_idx, row) in card_charts.chunks(2).enumerate() {
+                                            ui.horizontal(|ui| {
+                                                for (col_idx, (title, series)) in
+                                                    row.iter().enumerate()
+                                                {
+                                                    let idx = row_idx * 2 + col_idx;
+                                                    egui::Frame::default()
+                                                        .fill(color(design::FIELD))
+                                                        .stroke(Stroke::new(
+                                                            1.0,
+                                                            color(design::BORDER),
+                                                        ))
+                                                        .inner_margin(8.0)
+                                                        .show(ui, |ui| {
+                                                            ui.set_width(384.0);
+                                                            ui.label(text.get(title));
+                                                            chart(
+                                                                ui,
+                                                                self.incident.as_slice(),
+                                                                series,
+                                                                &[true; 9],
+                                                                if self.mango_view {
+                                                                    idx + 4
+                                                                } else {
+                                                                    idx
+                                                                },
+                                                                Vec2::new(384.0, 120.0),
+                                                            );
+                                                        });
+                                                }
+                                            });
+                                        }
                                         ui.add_space(8.0);
                                         ui.colored_label(
                                             color(design::MUTED),

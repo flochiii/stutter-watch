@@ -2011,6 +2011,89 @@ unsafe fn render_incident_png_card(s: &State) -> Result<CardRender> {
         )
     }
 }
+struct CardRowLayout {
+    text: String,
+    color: COLORREF,
+    font: HFONT,
+    height: i32,
+    wrap: bool,
+}
+
+unsafe fn layout_card_rows(
+    dc: HDC,
+    avail_w: i32,
+    base_font: HFONT,
+    rows: Vec<(String, COLORREF)>,
+    temp_fonts: &mut Vec<HFONT>,
+) -> Vec<CardRowLayout> {
+    unsafe {
+        let mut lf = LOGFONTW::default();
+        let has_lf = GetObjectW(
+            HGDIOBJ(base_font.0),
+            std::mem::size_of::<LOGFONTW>() as i32,
+            Some((&mut lf as *mut LOGFONTW).cast()),
+        ) != 0;
+        let base_h = lf.lfHeight.abs().max(12);
+        let mut candidates: Vec<HFONT> = vec![base_font];
+        if has_lf {
+            for target_h in [base_h - 1, base_h - 2, base_h - 3, 11] {
+                if target_h < base_h && target_h >= 10 {
+                    let mut scaled = lf;
+                    scaled.lfHeight = if lf.lfHeight < 0 { -target_h } else { target_h };
+                    let hfont = CreateFontIndirectW(&scaled);
+                    if !hfont.0.is_null() {
+                        temp_fonts.push(hfont);
+                        candidates.push(hfont);
+                    }
+                }
+            }
+        }
+        let mut out = Vec::with_capacity(rows.len());
+        for (text, color) in rows {
+            let wtext = wide(&text);
+            let mut chosen_font = *candidates.last().unwrap_or(&base_font);
+            let mut chosen_h = 18;
+            let mut needs_wrap = true;
+            for &candidate in &candidates {
+                let _ = SelectObject(dc, HGDIOBJ(candidate.0));
+                let mut sz = SIZE::default();
+                let _ = GetTextExtentPoint32W(dc, &wtext, &mut sz);
+                if sz.cx <= avail_w {
+                    chosen_font = candidate;
+                    chosen_h = sz.cy.max(16);
+                    needs_wrap = false;
+                    break;
+                }
+            }
+            if needs_wrap {
+                let _ = SelectObject(dc, HGDIOBJ(chosen_font.0));
+                let mut calc = RECT {
+                    left: 0,
+                    top: 0,
+                    right: avail_w,
+                    bottom: 0,
+                };
+                let mut buf = wtext;
+                DrawTextW(
+                    dc,
+                    &mut buf,
+                    &mut calc,
+                    DT_LEFT | DT_WORDBREAK | DT_CALCRECT | DT_NOPREFIX,
+                );
+                chosen_h = (calc.bottom - calc.top).max(16);
+            }
+            out.push(CardRowLayout {
+                text,
+                color,
+                font: chosen_font,
+                height: chosen_h,
+                wrap: needs_wrap,
+            });
+        }
+        out
+    }
+}
+
 unsafe fn render_card_bytes(
     points: &[Point],
     header: Option<&Incident>,
@@ -2021,7 +2104,6 @@ unsafe fn render_card_bytes(
     small_font: HFONT,
 ) -> Result<CardRender> {
     const W: i32 = 948;
-    const H: i32 = 398;
     unsafe {
         let screen = GetDC(None);
         let dc = CreateCompatibleDC(Some(screen));
@@ -2029,11 +2111,94 @@ unsafe fn render_card_bytes(
             ReleaseDC(None, screen);
             anyhow::bail!("CreateCompatibleDC failed");
         }
+        let prev_font = SelectObject(dc, HGDIOBJ(font.0));
+        let mut temp_fonts: Vec<HFONT> = Vec::new();
+        let avail_w = W - 64;
+
+        let raw_rows: Vec<(String, COLORREF)> = if mango_view {
+            vec![(text.get("relative_time").to_owned(), theme::FOREGROUND)]
+        } else if let Some(i) = insight {
+            let flags = i.flags;
+            let is_delay = flags & crate::assessment::DELAYS != 0;
+            let is_warn = flags
+                & (crate::assessment::RAM_LOW
+                    | crate::assessment::DISK
+                    | crate::assessment::DPC
+                    | crate::assessment::DRIVER)
+                != 0;
+            let verdict_color = if is_delay {
+                theme::DANGER
+            } else if is_warn {
+                theme::AMBER
+            } else {
+                theme::FOREGROUND
+            };
+            let conclusion = text.get(crate::assessment::conclusion_key(i.flags));
+            let events = crate::incident_analysis::format_events(i, text, 4);
+            let fg_suffix = if i.foreground_programs.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " · {}: {}",
+                    text.get("analysis_foreground"),
+                    i.foreground_programs
+                        .iter()
+                        .take(3)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            };
+            let suspects = crate::incident_analysis::format_suspects(i, text, 4);
+            let suspects_text = if suspects.is_empty() {
+                text.get("analysis_no_suspects").to_owned()
+            } else {
+                suspects.join(" · ")
+            };
+            let peaks = crate::incident_analysis::format_peaks(&i.peaks, text);
+            vec![
+                (conclusion.to_owned(), verdict_color),
+                (
+                    format!("{}: {events}{fg_suffix}", text.get("analysis_events")),
+                    theme::FOREGROUND,
+                ),
+                (
+                    format!("{}: {suspects_text}", text.get("analysis_suspects")),
+                    theme::FOREGROUND,
+                ),
+                (
+                    format!("{}: {peaks}", text.get("analysis_peaks")),
+                    theme::MUTED,
+                ),
+            ]
+        } else {
+            Vec::new()
+        };
+
+        let laid_rows = layout_card_rows(dc, avail_w, font, raw_rows, &mut temp_fonts);
+        let row_gap = 6;
+        let text_height: i32 = if laid_rows.is_empty() {
+            92
+        } else {
+            laid_rows.iter().map(|r| r.height).sum::<i32>()
+                + row_gap * (laid_rows.len().saturating_sub(1) as i32)
+        };
+        let box_top = 46;
+        let box_bottom = (box_top + 20 + text_height).max(146);
+        let charts_top = box_bottom + 14;
+        let chart_h = if mango_view { 178 } else { 158 };
+        let chart_gap_y = 14;
+        let card_h: i32 = if mango_view {
+            charts_top + chart_h + 38
+        } else {
+            charts_top + chart_h * 2 + chart_gap_y + 38
+        };
+
         let bmi = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
                 biWidth: W,
-                biHeight: -H,
+                biHeight: -card_h,
                 biPlanes: 1,
                 biBitCount: 32,
                 biCompression: BI_RGB.0,
@@ -2042,9 +2207,20 @@ unsafe fn render_card_bytes(
             ..Default::default()
         };
         let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
-        let bitmap = CreateDIBSection(Some(screen), &bmi, DIB_RGB_COLORS, &raw mut bits, None, 0)?;
+        let bitmap =
+            match CreateDIBSection(Some(screen), &bmi, DIB_RGB_COLORS, &raw mut bits, None, 0) {
+                Ok(bmp) => bmp,
+                Err(e) => {
+                    for f in temp_fonts {
+                        let _ = DeleteObject(HGDIOBJ(f.0));
+                    }
+                    SelectObject(dc, prev_font);
+                    let _ = DeleteDC(dc);
+                    ReleaseDC(None, screen);
+                    return Err(e.into());
+                }
+            };
         let prev_bmp = SelectObject(dc, HGDIOBJ(bitmap.0));
-        let prev_font = SelectObject(dc, HGDIOBJ(font.0));
 
         let bg_brush = CreateSolidBrush(theme::BACKGROUND);
         let field_brush = CreateSolidBrush(theme::FIELD);
@@ -2053,13 +2229,14 @@ unsafe fn render_card_bytes(
             left: 0,
             top: 0,
             right: W,
-            bottom: H,
+            bottom: card_h,
         };
         FillRect(dc, &full, bg_brush);
         FrameRect(dc, &full, border_brush);
 
         SetBkMode(dc, TRANSPARENT);
         SetTextColor(dc, theme::BLUE);
+        let _ = SelectObject(dc, HGDIOBJ(font.0));
         draw_text(dc, 20, 14, crate::branding::NAME);
 
         let timestamp = insight
@@ -2112,115 +2289,63 @@ unsafe fn render_card_bytes(
         };
         let box_rect = RECT {
             left: 20,
-            top: 46,
+            top: box_top,
             right: W - 20,
-            bottom: 166,
+            bottom: box_bottom,
         };
         FillRect(dc, &box_rect, summary_bg);
         FrameRect(dc, &box_rect, border_brush);
 
-        if mango_view {
-            SetTextColor(dc, theme::FOREGROUND);
-            let mut text_rect = RECT {
+        let mut y_cursor = box_top + 10;
+        for row in &laid_rows {
+            SetTextColor(dc, row.color);
+            let _ = SelectObject(dc, HGDIOBJ(row.font.0));
+            let mut r = RECT {
                 left: 32,
-                top: 56,
+                top: y_cursor,
                 right: W - 32,
-                bottom: 158,
+                bottom: y_cursor + row.height + 2,
             };
-            let mut body_wide = wide(text.get("relative_time"));
-            DrawTextW(
-                dc,
-                &mut body_wide,
-                &mut text_rect,
-                DT_LEFT | DT_WORDBREAK | DT_NOPREFIX,
-            );
-        } else if let Some(i) = insight {
-            let verdict_color = if is_delay {
-                theme::DANGER
-            } else if is_warn {
-                theme::AMBER
-            } else {
-                theme::FOREGROUND
-            };
-            let conclusion = text.get(crate::assessment::conclusion_key(i.flags));
-            let events = crate::incident_analysis::format_events(i, text, 4);
-            let fg_suffix = if i.foreground_programs.is_empty() {
-                String::new()
-            } else {
-                format!(
-                    "   ·   Foreground: {}",
-                    i.foreground_programs
-                        .iter()
-                        .take(3)
-                        .cloned()
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )
-            };
-            let suspects = crate::incident_analysis::format_suspects(i, text, 4);
-            let suspects_text = if suspects.is_empty() {
-                text.get("analysis_no_suspects").to_owned()
-            } else {
-                suspects.join(" · ")
-            };
-            let peaks = crate::incident_analysis::format_peaks(&i.peaks, text);
-            let rows = [
-                (conclusion.to_owned(), verdict_color),
-                (
-                    format!("{}: {events}{fg_suffix}", text.get("analysis_events")),
-                    theme::FOREGROUND,
-                ),
-                (
-                    format!("{}: {suspects_text}", text.get("analysis_suspects")),
-                    theme::FOREGROUND,
-                ),
-                (
-                    format!("{}: {peaks}", text.get("analysis_peaks")),
-                    theme::MUTED,
-                ),
-            ];
-            for (row_idx, (line, col)) in rows.into_iter().enumerate() {
-                SetTextColor(dc, col);
-                let mut r = RECT {
-                    left: 32,
-                    top: 55 + row_idx as i32 * 26,
-                    right: W - 32,
-                    bottom: 80 + row_idx as i32 * 26,
+            let mut wline = wide(&row.text);
+            let flags = DT_LEFT
+                | DT_NOPREFIX
+                | if row.wrap {
+                    DT_WORDBREAK
+                } else {
+                    DT_SINGLELINE
                 };
-                let mut wline = wide(&line);
-                DrawTextW(
-                    dc,
-                    &mut wline,
-                    &mut r,
-                    DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
-                );
-            }
+            DrawTextW(dc, &mut wline, &mut r, flags);
+            y_cursor += row.height + row_gap;
         }
+        let _ = SelectObject(dc, HGDIOBJ(font.0));
 
-        let chart_defs: [(&str, &[(usize, &str)]); 2] = if mango_view {
-            [("frame_time", &[(3, "frame_time")]), ("fps", &[(4, "fps")])]
+        let chart_defs: Vec<(&str, &[(usize, &str)])> = if mango_view {
+            vec![("frame_time", &[(3, "frame_time")]), ("fps", &[(4, "fps")])]
         } else {
-            [
+            vec![
                 ("graph_cpu", &[(0, "CPU"), (1, "memory")]),
+                ("graph_disk", &[(2, "linux_read"), (7, "linux_write")]),
                 ("graph_response", &[(3, "Present API"), (4, "UI")]),
+                ("graph_dpc", &[(5, "DPC"), (6, "ISR")]),
             ]
         };
         for (idx, (title_key, pair)) in chart_defs.into_iter().enumerate() {
-            let left = 20 + idx as i32 * 464;
+            let left = 20 + (idx % 2) as i32 * 464;
+            let top = charts_top + (idx / 2) as i32 * (chart_h + chart_gap_y);
             let card = RECT {
                 left,
-                top: 180,
+                top,
                 right: left + 444,
-                bottom: 358,
+                bottom: top + chart_h,
             };
             FillRect(dc, &card, field_brush);
             FrameRect(dc, &card, border_brush);
             let series: Vec<usize> = pair.iter().map(|(s, _)| *s).collect();
             let cr = RECT {
                 left: left + 10,
-                top: 186,
+                top: top + 6,
                 right: left + 434,
-                bottom: 352,
+                bottom: top + chart_h - 6,
             };
             SetTextColor(dc, theme::FOREGROUND);
             chart(
@@ -2239,29 +2364,35 @@ unsafe fn render_card_bytes(
             let mut lx = cr.left;
             let _ = SelectObject(dc, HGDIOBJ(small_font.0));
             for &(metric, key) in pair {
-                let label = if matches!(key, "CPU" | "Present API" | "UI") {
+                let label = if matches!(key, "CPU" | "Present API" | "UI" | "DPC" | "ISR") {
                     key
                 } else {
                     text.get(key)
                 };
                 SetTextColor(dc, theme::series_color(metric));
                 draw_text(dc, lx, cr.top + 22, label);
-                lx += (label.chars().count() as i32 * 7) + 18;
+                let wlabel = wide(label);
+                let mut sz = SIZE::default();
+                let _ = GetTextExtentPoint32W(dc, &wlabel, &mut sz);
+                lx += sz.cx.max(20) + 16;
             }
             let _ = SelectObject(dc, HGDIOBJ(font.0));
         }
 
         SetTextColor(dc, theme::MUTED);
         let _ = SelectObject(dc, HGDIOBJ(small_font.0));
-        draw_text(dc, 20, H - 28, "github.com/flochiii/stutter-watch");
+        draw_text(dc, 20, card_h - 26, "github.com/flochiii/stutter-watch");
 
         let _ = GdiFlush();
-        let mut rgba = vec![0u8; (W * H * 4) as usize];
+        let mut rgba = vec![0u8; (W * card_h * 4) as usize];
         if !bits.is_null() {
             std::ptr::copy_nonoverlapping(bits.cast::<u8>(), rgba.as_mut_ptr(), rgba.len());
         }
         crate::incident_card::bgra_to_rgba_in_place(&mut rgba, true);
 
+        for f in temp_fonts {
+            let _ = DeleteObject(HGDIOBJ(f.0));
+        }
         let _ = DeleteObject(HGDIOBJ(summary_bg.0));
         let _ = DeleteObject(HGDIOBJ(bg_brush.0));
         let _ = DeleteObject(HGDIOBJ(field_brush.0));
@@ -2271,7 +2402,7 @@ unsafe fn render_card_bytes(
         let _ = DeleteDC(dc);
         ReleaseDC(None, screen);
 
-        let png = match crate::incident_card::encode_rgba_png(W as u32, H as u32, &rgba) {
+        let png = match crate::incident_card::encode_rgba_png(W as u32, card_h as u32, &rgba) {
             Ok(png) => png,
             Err(e) => {
                 let _ = DeleteObject(HGDIOBJ(bitmap.0));
@@ -2282,7 +2413,7 @@ unsafe fn render_card_bytes(
             png,
             bitmap,
             width: W,
-            height: H,
+            height: card_h,
         })
     }
 }
@@ -3329,5 +3460,6 @@ mod tests {
         }
         assert_eq!(&card.png[..8], b"\x89PNG\r\n\x1a\n");
         assert!(card.png.len() > 2000);
+        assert!(card.height >= 490);
     }
 }

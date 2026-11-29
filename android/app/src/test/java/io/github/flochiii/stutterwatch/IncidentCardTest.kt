@@ -14,7 +14,7 @@ class IncidentCardTest {
         for (lang in setOf("de", "en", "es", "fr", "pl", "pt", "ru", "uk", "zh", "ja")) {
             val map = entries.findAll(File(desktopLocales, "$lang.json").readText())
                 .associate { it.groupValues[1] to it.groupValues[2] }
-            for (key in listOf("copy_summary", "copied", "save_png", "saved_png", "analysis_events", "analysis_suspects", "analysis_peaks", "android_frame_jank", "android_thermal")) {
+            for (key in listOf("copy_summary", "copied", "save_png", "saved_png", "analysis_events", "analysis_suspects", "analysis_peaks", "analysis_foreground", "android_frame_jank", "android_thermal")) {
                 assertTrue("$lang missing $key", !map[key].isNullOrBlank())
             }
         }

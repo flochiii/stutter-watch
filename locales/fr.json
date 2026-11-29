@@ -176,5 +176,6 @@
   "analysis_suspects": "Suspects",
   "analysis_no_suspects": "Aucun pic notable de processus ou de pilote",
   "android_frame_jank": "Échéance d’image manquée",
-  "android_thermal": "Limitation thermique"
+  "android_thermal": "Limitation thermique",
+  "analysis_foreground": "Premier plan"
 }

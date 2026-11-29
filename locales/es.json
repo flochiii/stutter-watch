@@ -176,5 +176,6 @@
   "analysis_suspects": "Sospechosos",
   "analysis_no_suspects": "Sin picos destacados de procesos o controladores",
   "android_frame_jank": "Plazo del fotograma incumplido",
-  "android_thermal": "Limitación térmica"
+  "android_thermal": "Limitación térmica",
+  "analysis_foreground": "Primer plano"
 }

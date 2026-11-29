@@ -131,8 +131,8 @@ internal data class ChartModel(
     val series: List<NormalizedSeries>,
 )
 
-private fun incidentPlotSpecs(points: List<JSONObject>, tr: Translations): Pair<CardPlotSpec, CardPlotSpec> {
-    val left = CardPlotSpec(
+private fun incidentPlotSpecs(points: List<JSONObject>, tr: Translations): List<CardPlotSpec> {
+    val cpuRam = CardPlotSpec(
         title = tr["graph_cpu"],
         series = listOf(
             CardPlotSeries("CPU", CardBlue) { it.optDouble("cpu").takeIf(Double::isFinite) },
@@ -143,7 +143,7 @@ private fun incidentPlotSpecs(points: List<JSONObject>, tr: Translations): Pair<
     )
     val hasDur = points.any { it.optJSONObject("metrics")?.optDouble("frame_duration_ms")?.isFinite() == true }
     val hasFrameMs = points.any { it.optJSONObject("metrics")?.optDouble("frame_ms")?.isFinite() == true }
-    val right = when {
+    val frameTime = when {
         hasDur -> CardPlotSpec(
             title = tr["frame_duration"],
             series = listOf(CardPlotSeries(tr["frame_duration"], CardOrange) {
@@ -161,15 +161,44 @@ private fun incidentPlotSpecs(points: List<JSONObject>, tr: Translations): Pair<
             alertMask = 8,
         )
         else -> CardPlotSpec(
-            title = tr["fps"],
-            series = listOf(CardPlotSeries(tr["fps"], CardBlue) {
-                it.optJSONObject("metrics")?.optDouble("fps")?.takeIf(Double::isFinite)
+            title = tr["frame_time"],
+            series = listOf(CardPlotSeries(tr["frame_time"], CardOrange) {
+                it.optJSONObject("metrics")?.optDouble("frame_duration_ms")?.takeIf(Double::isFinite)
+                    ?: it.optJSONObject("metrics")?.optDouble("frame_ms")?.takeIf(Double::isFinite)
             }),
             fixedMax = null,
             alertMask = 8,
         )
     }
-    return left to right
+    val fps = CardPlotSpec(
+        title = tr["fps"],
+        series = listOf(CardPlotSeries(tr["fps"], CardBlue) {
+            it.optJSONObject("metrics")?.optDouble("fps")?.takeIf(Double::isFinite)
+        }),
+        fixedMax = null,
+        alertMask = 8,
+    )
+    val hasTemp = points.any { it.optJSONObject("metrics")?.optDouble("battery_temperature_c")?.isFinite() == true }
+    val device = if (hasTemp) {
+        CardPlotSpec(
+            title = tr["temperature"],
+            series = listOf(CardPlotSeries(tr["battery_temperature"], CardOrange) {
+                it.optJSONObject("metrics")?.optDouble("battery_temperature_c")?.takeIf(Double::isFinite)
+            }),
+            fixedMax = null,
+            alertMask = 4096,
+        )
+    } else {
+        CardPlotSpec(
+            title = tr["battery"] + ", %",
+            series = listOf(CardPlotSeries(tr["battery"], CardBlue) {
+                it.optJSONObject("metrics")?.optDouble("battery_pct")?.takeIf(Double::isFinite)
+            }),
+            fixedMax = 100.0,
+            alertMask = 0,
+        )
+    }
+    return listOf(cpuRam, frameTime, fps, device)
 }
 
 private fun computeChartModel(points: List<JSONObject>, spec: CardPlotSpec): ChartModel {
@@ -277,7 +306,7 @@ internal fun IncidentAnalysisBanner(
             val eventLine = buildString {
                 append(tr["analysis_events"]).append(": ").append(card.events)
                 if (card.foreground.isNotBlank()) {
-                    append("  ·  Foreground: ").append(card.foreground)
+                    append("  ·  ").append(tr["analysis_foreground"]).append(": ").append(card.foreground)
                 }
             }
             Text(
@@ -326,7 +355,7 @@ internal fun IncidentCardPreviewDialog(
         val arr = detail.optJSONArray("points") ?: JSONArray()
         (0 until arr.length()).map { arr.getJSONObject(it) }
     }
-    val (leftPlot, rightPlot) = remember(points, tr) { incidentPlotSpecs(points, tr) }
+    val plots = remember(points, tr) { incidentPlotSpecs(points, tr) }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -365,12 +394,15 @@ internal fun IncidentCardPreviewDialog(
                     )
                 }
                 IncidentAnalysisBanner(card = card, tr = tr, compact = true)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    CardMiniChart(spec = leftPlot, points = points, tr = tr, modifier = Modifier.weight(1f))
-                    CardMiniChart(spec = rightPlot, points = points, tr = tr, modifier = Modifier.weight(1f))
+                plots.chunked(2).forEach { rowPlots ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        rowPlots.forEach { spec ->
+                            CardMiniChart(spec = spec, points = points, tr = tr, modifier = Modifier.weight(1f))
+                        }
+                    }
                 }
                 Text(
                     text = "github.com/flochiii/stutter-watch",
@@ -483,11 +515,11 @@ internal fun renderIncidentCardPng(
     out: OutputStream,
 ) {
     val width = 1200
-    val height = 675
+    val height = 820
     val card = parseIncidentCardData(detail, tr)
     val pointsArr = detail.optJSONArray("points") ?: JSONArray()
     val points = (0 until pointsArr.length()).map { pointsArr.getJSONObject(it) }
-    val (leftPlot, rightPlot) = incidentPlotSpecs(points, tr)
+    val plots = incidentPlotSpecs(points, tr)
 
     val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
     try {
@@ -525,19 +557,28 @@ internal fun renderIncidentCardPng(
 
         val bannerTop = pad + 44f
         val bannerTextW = (width - pad * 2f - 42f).toInt()
-        val fgPart = if (card.foreground.isNotBlank()) "  ·  Foreground: ${card.foreground}" else ""
+        val fgPart = if (card.foreground.isNotBlank()) "  ·  ${tr["analysis_foreground"]}: ${card.foreground}" else ""
         val bannerLines = listOfNotNull(
             card.conclusion,
             "${tr["analysis_events"]}: ${card.events}$fgPart",
             "${tr["analysis_suspects"]}: ${card.suspectsLine}",
             card.peaks.takeIf { it.isNotBlank() }?.let { "${tr["analysis_peaks"]}: $it" },
         ).joinToString("\n")
-        val layout = StaticLayout.Builder
+        var layout = StaticLayout.Builder
             .obtain(bannerLines, 0, bannerLines.length, bodyPaint, bannerTextW)
             .setAlignment(Layout.Alignment.ALIGN_NORMAL)
             .setLineSpacing(4f, 1.08f)
             .build()
-        val bannerH = (layout.height + 28f).coerceAtLeast(116f)
+        for (size in floatArrayOf(17f, 15.5f, 14f)) {
+            if (layout.height <= 148) break
+            bodyPaint.textSize = size
+            layout = StaticLayout.Builder
+                .obtain(bannerLines, 0, bannerLines.length, bodyPaint, bannerTextW)
+                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                .setLineSpacing(3f, 1.06f)
+                .build()
+        }
+        val bannerH = (layout.height + 26f).coerceAtLeast(112f)
         val bannerRect = RectF(pad, bannerTop, width - pad, bannerTop + bannerH)
         fillPaint.color = CardPanel.toArgb()
         canvas.drawRoundRect(bannerRect, 6f, 6f, fillPaint)
@@ -549,17 +590,23 @@ internal fun renderIncidentCardPng(
         canvas.drawRoundRect(bannerRect, 6f, 6f, strokePaint)
 
         canvas.save()
-        canvas.translate(pad + 20f, bannerTop + 14f)
+        canvas.translate(pad + 20f, bannerTop + 13f)
         layout.draw(canvas)
         canvas.restore()
 
-        val chartsTop = bannerTop + bannerH + 20f
-        val footerY = height - 24f
-        val chartH = (footerY - 26f - chartsTop).coerceAtLeast(220f)
-        val gap = 20f
-        val chartW = (width - pad * 2f - gap) / 2f
-        drawBitmapChart(canvas, RectF(pad, chartsTop, pad + chartW, chartsTop + chartH), leftPlot, points, tr, typeface)
-        drawBitmapChart(canvas, RectF(pad + chartW + gap, chartsTop, width - pad, chartsTop + chartH), rightPlot, points, tr, typeface)
+        val chartsTop = bannerTop + bannerH + 18f
+        val footerY = height - 22f
+        val gapX = 20f
+        val gapY = 16f
+        val chartW = (width - pad * 2f - gapX) / 2f
+        val chartH = ((footerY - 24f - chartsTop - gapY) / 2f).coerceAtLeast(190f)
+        plots.forEachIndexed { idx, spec ->
+            val col = idx % 2
+            val row = idx / 2
+            val left = pad + col * (chartW + gapX)
+            val top = chartsTop + row * (chartH + gapY)
+            drawBitmapChart(canvas, RectF(left, top, left + chartW, top + chartH), spec, points, tr, typeface)
+        }
 
         canvas.drawText("github.com/flochiii/stutter-watch", pad, footerY, mutedPaint)
 

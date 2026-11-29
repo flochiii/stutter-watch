@@ -176,5 +176,6 @@
   "analysis_suspects": "Подозреваемые",
   "analysis_no_suspects": "Выраженных подозреваемых не выявлено",
   "android_frame_jank": "Пропущен срок кадра",
-  "android_thermal": "Тепловое ограничение"
+  "android_thermal": "Тепловое ограничение",
+  "analysis_foreground": "На переднем плане"
 }

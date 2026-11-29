@@ -176,5 +176,6 @@
   "analysis_suspects": "Підозрювані",
   "analysis_no_suspects": "Виражених підозрюваних не виявлено",
   "android_frame_jank": "Кадри із запізненням",
-  "android_thermal": "Теплове обмеження"
+  "android_thermal": "Теплове обмеження",
+  "analysis_foreground": "Активна програма"
 }

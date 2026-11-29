@@ -176,5 +176,6 @@
   "analysis_suspects": "Suspects",
   "analysis_no_suspects": "No standout process or driver spikes",
   "android_frame_jank": "Frame deadline missed",
-  "android_thermal": "Thermal throttling"
+  "android_thermal": "Thermal throttling",
+  "analysis_foreground": "Foreground"
 }
