@@ -22,4 +22,13 @@ class GfxFramesTest {
         assertEquals(1L, reading.misses)
         assertEquals(150.0, reading.longestMs!!, 0.001)
     }
+    @Test fun simultaneousProcessTimestampsAreDistinctAndRepeatedPollsAreEmpty() {
+        val reader=GfxFrames()
+        reader.read(dump(),1_000_000_000)
+        val text="** Graphics info for pid 41 [com.example.game] **\n"+dump("0,1000000000,1016000000,1024000000,")+"\n** Graphics info for pid 42 [com.example.game:renderer] **\n"+dump("0,1000000000,1016000000,1030000000,")
+        val reading=reader.read(text,1_100_000_000)
+        assertEquals(setOf(41,42),reading.observations.map {it.pid}.toSet())
+        assertEquals(2L,reading.misses)
+        assertTrue(reader.read(text,1_200_000_000).observations.isEmpty())
+    }
 }

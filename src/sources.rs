@@ -1,5 +1,7 @@
 use crate::{
-    collectors::{boot_profiler, cpu_mem, disk, dpc, etw_frames, foreground, gpu_optimus, pdh},
+    collectors::{
+        boot_profiler, cpu_mem, disk, dpc, etw_frames, foreground, gpu_optimus, pdh, resources,
+    },
     config::Config,
     model::*,
 };
@@ -17,6 +19,7 @@ pub struct Sources {
     config: Config,
     pub warnings: Vec<String>,
     boot_was_active: bool,
+    resources: resources::Collector,
 }
 impl Sources {
     pub fn new(config: &Config, boot_trace: bool) -> Result<Self> {
@@ -63,6 +66,7 @@ impl Sources {
             boot,
             config: config.clone(),
             warnings,
+            resources: resources::Collector::default(),
         })
     }
     pub fn pause(&mut self) {
@@ -170,6 +174,87 @@ impl Sources {
                 .drain_starts();
             sample.boot = self.boot.collect(&sample, &self.cpu.processes, starts);
         }
+        let faults = self.frames.hard_faults();
+        let mut sensors = SensorReadings {
+            status: if self.config.diagnostics.sensors {
+                "windows_sensor_provider_unavailable_or_power_guard"
+            } else {
+                "disabled"
+            }
+            .into(),
+            ..Default::default()
+        };
+        if self.config.diagnostics.sensors {
+            for adapter in &sample.gpu.adapters {
+                if let Some(metrics) = adapter.nvml.as_ref().or(adapter.sensors.as_ref()) {
+                    for (name, value, unit) in [
+                        ("temperature", metrics.temperature_c.map(|v| v as f64), "C"),
+                        ("power", metrics.power_w, "W"),
+                        ("core_clock", metrics.core_mhz.map(|v| v as f64), "MHz"),
+                    ] {
+                        if let Some(value) = value {
+                            sensors.readings.push(SensorReading {
+                                source: format!("gpu:{}", adapter.luid),
+                                name: name.into(),
+                                value,
+                                unit: unit.into(),
+                            });
+                        }
+                    }
+                }
+            }
+            if !sensors.readings.is_empty() {
+                sensors.status = "active; guarded GPU providers only".into();
+            }
+        }
+        for (name, enabled, available, reason, partial) in [
+            (
+                "hard_faults",
+                self.config.diagnostics.hard_faults,
+                faults.status.starts_with("active"),
+                faults.status.clone(),
+                faults.status.contains("partial"),
+            ),
+            (
+                "task_delays",
+                self.config.diagnostics.task_delays,
+                false,
+                "windows_taskstats_unavailable".into(),
+                false,
+            ),
+            (
+                "sensors",
+                self.config.diagnostics.sensors,
+                !sensors.readings.is_empty(),
+                sensors.status.clone(),
+                true,
+            ),
+        ] {
+            sample.source_status.insert(
+                name.into(),
+                SourceStatus {
+                    available: enabled && available,
+                    reason: if enabled { reason } else { "disabled".into() },
+                    partial: enabled && partial,
+                },
+            );
+        }
+        sample.dpc.events_lost = self.frames.kernel_lost();
+        sample.dpc.threshold_ms = c.dpc_events.then_some(self.config.driver_spike_ms);
+        sample.diagnostics = Some(Diagnostics {
+            hard_faults: faults,
+            task_delays: TaskDelays {
+                status: if self.config.diagnostics.task_delays {
+                    "windows_taskstats_unavailable"
+                } else {
+                    "disabled"
+                }
+                .into(),
+                ..Default::default()
+            },
+            sensors,
+            recorder: self.resources.collect(),
+        });
         if self.boot_was_active && !self.boot.active() {
             let mut config = self.config.clone();
             config.collection.boot = false;

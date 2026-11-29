@@ -142,7 +142,7 @@ class MainActivity : ComponentActivity() {
                 Text(tr[state.status],color=if(state.status=="recorder_error") Red else Ink.copy(alpha=.7f),fontSize=12.sp)
             }
             Row(Modifier.fillMaxWidth().padding(vertical=8.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                listOf("live","data","incidents","settings").forEachIndexed { index,key ->
+                listOf("live","data","incidents","library","settings").forEachIndexed { index,key ->
                     TextButton(onClick={tab=index},shape=RoundedCornerShape(2.dp),modifier=Modifier.weight(1f).height(42.dp).background(if(tab==index) Color(0xff10151b) else Panel,RoundedCornerShape(2.dp))
                         .border(1.dp,if(tab==index) Blue else Line,RoundedCornerShape(2.dp)),contentPadding=PaddingValues(2.dp)) { ButtonLabel(tr[key]) }
                 }
@@ -219,6 +219,7 @@ class MainActivity : ComponentActivity() {
                             modifier=Modifier.weight(1f).padding(top=6.dp),
                             headerContent={
                                 item("analysis-banner") { IncidentAnalysisBanner(card,tr) }
+                                detail.optString("measured_markdown").takeIf {it.isNotBlank()}?.let {markdown ->item("measured-analysis") {Text(markdown,fontSize=12.sp)}}
                             },
                         )
                         if(showCardPreview) {
@@ -248,8 +249,10 @@ class MainActivity : ComponentActivity() {
                                 Text(time(trace.optLong("timestamp")),color=Blue)
                                 Text(tr[if(trace.optBoolean("protected") && !trace.optBoolean("window_complete",true)) "provisional" else if(trace.optBoolean("complete")) "complete" else "trace_incomplete"],fontSize=12.sp,color=Ink.copy(alpha=.7f))
                                 if(trace.optBoolean("protected")) Text(tr["protected_capture"],fontSize=12.sp,color=Blue)
-                                if(analysis!=null && analysis.optLong("frames")>0) {
+                                if(analysis?.optBoolean("available")==false) Text(tr[analysis.optString("reason","trace_schema_unavailable")],fontSize=12.sp)
+                                else if(analysis!=null && analysis.optLong("frames")>0) {
                                     Text("${tr["frame_count"]}: ${analysis.optLong("frames")} · ${tr["android_frame_jank"]}: ${analysis.optLong("late")}",fontSize=12.sp)
+                                    Text("${tr["app_jank"]}: ${analysis.optInt("app_jank")} · ${tr["sf_jank"]}: ${analysis.optInt("surfaceflinger_jank")} · ${tr["unknown"]}: ${analysis.optInt("unknown_jank")}",fontSize=12.sp)
                                     val maximum=analysis.optDouble("max_frame_ms")
                                     Text("${tr["max_frame_duration"]}: ${format(maximum)}",fontSize=12.sp,color=if(maximum>=100) Red else Ink)
                                 } else Text(tr[if(analysis!=null) "no_recorded_frames" else trace.optString("analysis_state","trace_processing")],fontSize=12.sp,color=Ink.copy(alpha=.7f))
@@ -258,7 +261,8 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
-                3 -> LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                3 -> CaptureWorkbench(tr,state,Modifier.weight(1f))
+                4 -> LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)) {
                     item { Section(tr["language"]) }
                     item { LanguagePicker(prefs,tr) { save(prefs.copy(language=it)) } }
                     item { Section(tr["energy"]) }
@@ -352,6 +356,9 @@ private data class PlotSeries(val name:String,val color:Color,val get:(JSONObjec
         if(points.any {it.metric("frame_ms")!=null}) item("frames") {Plot(tr["frame_time"],points,listOf(PlotSeries(tr["frame_time"],Orange) {it.metric("frame_ms")}),null,tr,alertMask=8)}
         if(prefs.battery) item("battery") { Plot(tr["battery"]+", %",points,listOf(PlotSeries(tr["battery"],Blue) {it.metric("battery_pct")}),100.0,tr) }
         if(prefs.battery) item("temperature") { Plot(tr["temperature"],points,listOf(PlotSeries(tr["battery_temperature"],Orange) {it.metric("battery_temperature_c")}),null,tr) }
+        if(points.any {it.metric("battery_power_w")!=null}) item("battery-power") {Plot(tr["battery_power"],points,listOf(PlotSeries(tr["battery_power"],Blue) {it.metric("battery_power_w")}),null,tr,allowNegative=true)}
+        if(points.any {it.metric("battery_current_ma")!=null}) item("battery-current") {Plot(tr["battery_current"],points,listOf(PlotSeries(tr["battery_current"],Blue) {it.metric("battery_current_ma")}),null,tr,allowNegative=true)}
+        if(points.any {it.metric("battery_voltage_v")!=null}) item("battery-voltage") {Plot(tr["battery_voltage"],points,listOf(PlotSeries(tr["battery_voltage"],Orange) {it.metric("battery_voltage_v")}),null,tr)}
         if(points.any {it.metric("cpu_frequency_mhz")!=null}) item("frequency") { Plot(tr["cpu_frequency"],points,listOf(PlotSeries("CPU",Blue) {it.metric("cpu_frequency_mhz")}),null,tr) }
         if(points.any {it.metric("cpu_headroom")!=null}) item("cpu-headroom") {Plot(tr["cpu_headroom"],points,listOf(PlotSeries("CPU",Blue) {it.metric("cpu_headroom")}),100.0,tr)}
         if(points.any {it.metric("gpu_headroom")!=null}) item("gpu-headroom") {Plot(tr["gpu_headroom"],points,listOf(PlotSeries("GPU",Orange) {it.metric("gpu_headroom")}),100.0,tr)}
@@ -359,10 +366,12 @@ private data class PlotSeries(val name:String,val color:Color,val get:(JSONObjec
     }
 }
 
-@Composable private fun Plot(title:String,points:List<JSONObject>,series:List<PlotSeries>,fixedMax:Double?,tr:Translations,alertMask:Int=0,emptyReason:String?=null) {
+@Composable private fun Plot(title:String,points:List<JSONObject>,series:List<PlotSeries>,fixedMax:Double?,tr:Translations,alertMask:Int=0,emptyReason:String?=null,allowNegative:Boolean=false) {
     val values=points.flatMap { p ->series.mapNotNull {it.get(p)} }
     val empty=values.isEmpty()
     val max=fixedMax ?: ((values.maxOrNull() ?: 1.0)*1.12).coerceAtLeast(1.0)
+    val min=if(allowNegative) minOf(0.0,(values.minOrNull() ?: 0.0)*1.12) else 0.0
+    val span=(max-min).coerceAtLeast(.000001)
     val end=points.lastOrNull()?.optLong("ts") ?: System.currentTimeMillis()
     val start=(end-600_000).coerceAtLeast(points.firstOrNull()?.optLong("ts") ?: end)
     val font=remember {android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {color=0xffaab7c7.toInt();textSize=24f}}
@@ -378,7 +387,7 @@ private data class PlotSeries(val name:String,val color:Color,val get:(JSONObjec
             for(i in 0..4) {
                 val y=top+height*i/4f
                 drawLine(Line,Offset(left,y),Offset(size.width,y),1f)
-                drawContext.canvas.nativeCanvas.drawText(format(max*(4-i)/4,0),0f,y+4.dp.toPx(),font)
+                drawContext.canvas.nativeCanvas.drawText(format(min+span*(4-i)/4,if(span<10) 1 else 0),0f,y+4.dp.toPx(),font)
             }
             val duration=(end-start).coerceAtLeast(1000)
             var bandStart:Float?=null;var bandEnd=0f;var bandTime=0L;var bandSevere=false
@@ -408,7 +417,7 @@ private data class PlotSeries(val name:String,val color:Color,val get:(JSONObjec
                     val sid=meta?.optString("session_id").orEmpty();val pkg=meta?.optString("target_package").orEmpty()
                     val value=s.get(p)
                     if(value==null || now<start || now>end) {last=null;return@forEach}
-                    val point=Offset(left+(now-start).toFloat()/duration*width,top+height-(value/max).toFloat().coerceIn(0f,1f)*height)
+                    val point=Offset(left+(now-start).toFloat()/duration*width,top+height-((value-min)/span).toFloat().coerceIn(0f,1f)*height)
                     if(last!=null && now-lastTime in 1..3000 && sid==session && (s.name!=tr["fps"] || pkg==target)) path.lineTo(point.x,point.y)
                     else path.moveTo(point.x,point.y)
                     last=point;lastTime=now;session=sid;target=pkg

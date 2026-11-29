@@ -23,6 +23,9 @@ pub struct Metrics {
     pub low_memory_threshold_bytes: Option<u64>,
     pub battery_pct: Option<f64>,
     pub battery_temperature_c: Option<f64>,
+    pub battery_current_ma: Option<f64>,
+    pub battery_voltage_v: Option<f64>,
+    pub battery_power_w: Option<f64>,
     pub charging: Option<bool>,
     pub thermal_status: Option<u32>,
     pub thermal_headroom: Option<f64>,
@@ -53,12 +56,14 @@ struct Input {
     elapsed_ms: u64,
     uptime_ms: u64,
     interactive: bool,
+    collection_ms: f64,
     cpu_pct: Option<f64>,
     ram_total_bytes: u64,
     ram_available_bytes: u64,
     android: Metrics,
     status: BTreeMap<String, SourceStatus>,
     frame_stats: Option<String>,
+    frame_observations: Vec<FrameObservation>,
 }
 
 /// SurfaceFlinger presentation timestamps are distinct from its refresh-period header.
@@ -66,10 +71,12 @@ struct Input {
 pub struct FrameTracker {
     layer: String,
     last_ns: u64,
+    observations: Vec<(u64, f64)>,
 }
 
 impl FrameTracker {
     pub fn read(&mut self, layer: &str, text: &str, uptime_ns: u64) -> Option<(f64, f64)> {
+        self.observations.clear();
         if layer != self.layer {
             self.layer = layer.to_owned();
             self.last_ns = 0;
@@ -105,6 +112,7 @@ impl FrameTracker {
                 let delta = actual.saturating_sub(before);
                 if delta > 0 && delta <= 1_000_000_000 {
                     intervals.push(delta);
+                    self.observations.push((actual, delta as f64 / 1_000_000.0));
                 }
             }
             previous = Some(actual);
@@ -144,6 +152,8 @@ pub struct Session {
     history: VecDeque<Arc<Sample>>,
     batch: Vec<Arc<Sample>>,
     frames: FrameTracker,
+    frame_keys: BTreeSet<String>,
+    frame_key_order: VecDeque<String>,
     previous_elapsed: Option<u64>,
     finished: bool,
     started: bool,
@@ -185,6 +195,8 @@ impl Session {
             history: VecDeque::new(),
             batch: Vec::new(),
             frames: FrameTracker::default(),
+            frame_keys: BTreeSet::new(),
+            frame_key_order: VecDeque::new(),
             previous_elapsed: None,
             finished: false,
             started: false,
@@ -268,6 +280,8 @@ impl Session {
                 self.detector.clear_history();
                 self.previous_elapsed = None;
                 self.frames = FrameTracker::default();
+                self.frame_keys.clear();
+                self.frame_key_order.clear();
                 self.flush();
                 self.recorder.append(Record::Event {
                     ts_ms: now_ms(),
@@ -311,8 +325,12 @@ impl Session {
             input.android.frame_duration_ms,
             input.android.battery_pct,
             input.android.battery_temperature_c,
+            input.android.battery_current_ma,
+            input.android.battery_voltage_v,
+            input.android.battery_power_w,
             input.android.cpu_headroom,
             input.android.gpu_headroom,
+            Some(input.collection_ms),
         ] {
             ensure!(value.is_none_or(f64::is_finite), "Non-finite metric");
         }
@@ -362,11 +380,63 @@ impl Session {
         ) {
             input.android.deadline_misses = 0;
         }
+        let mut observations = Vec::new();
+        if input.interactive {
+            let anchor = input.ts_ms.saturating_sub(input.uptime_ms);
+            for &(ts, duration_ms) in &self.frames.observations {
+                input.frame_observations.push(FrameObservation {
+                    timestamp_ms: anchor as f64 + ts as f64 / 1_000_000.0,
+                    time_basis: FrameTimeBasis::UnixEpoch,
+                    source: "surfaceflinger_present".into(),
+                    stream_id: Some(format!(
+                        "{}:{}",
+                        input.android.target_package, input.android.layer
+                    )),
+                    kind: FrameKind::PresentInterval,
+                    duration_ms,
+                    completeness: FrameCompleteness::Partial,
+                    sampling: FrameSampling::PerFrame,
+                    ..Default::default()
+                });
+            }
+            for frame in input.frame_observations.into_iter().take(2048) {
+                if !frame.timestamp_ms.is_finite()
+                    || !frame.duration_ms.is_finite()
+                    || frame.duration_ms <= 0.0
+                    || frame.duration_ms > 10000.0
+                    || frame.source.len() > 128
+                    || frame.stream_id.as_ref().is_some_and(|s| s.len() > 1024)
+                {
+                    continue;
+                }
+                let key = format!(
+                    "{}:{:?}:{}:{:?}:{:?}:{}",
+                    frame.source,
+                    frame.process_id,
+                    frame.stream_id.as_deref().unwrap_or(""),
+                    frame.kind,
+                    frame.time_basis,
+                    frame.timestamp_ms
+                );
+                if self.frame_keys.insert(key.clone()) {
+                    self.frame_key_order.push_back(key);
+                    observations.push(frame);
+                }
+                while self.frame_key_order.len() > 8192 {
+                    if let Some(old) = self.frame_key_order.pop_front() {
+                        self.frame_keys.remove(&old);
+                    }
+                }
+            }
+        }
+        // No fresh frames means no observations; static apps and screen-off are never synthesized.
+        self.frames.observations.clear();
         let sample = Arc::new(Sample {
             ts_ms: input.ts_ms,
             elapsed_ms: input.elapsed_ms,
             uptime_ms: input.uptime_ms,
             interval_ms: interval,
+            collection_ms: input.collection_ms.max(0.0),
             interactive: Some(input.interactive),
             cpu: Cpu {
                 usage_pct: input.cpu_pct.filter(|v| (0.0..=100.0).contains(v)),
@@ -383,6 +453,10 @@ impl Session {
                 ..Default::default()
             },
             android: Some(input.android),
+            frames: Frames {
+                observations,
+                ..Default::default()
+            },
             source_status: input.status,
             ..Default::default()
         });
@@ -423,6 +497,11 @@ impl Session {
                 ("frame_duration_ms", a.frame_duration_ms),
                 ("battery_pct", a.battery_pct),
                 ("battery_temperature_c", a.battery_temperature_c),
+                ("battery_current_ma", a.battery_current_ma),
+                ("battery_voltage_v", a.battery_voltage_v),
+                ("battery_power_w", a.battery_power_w),
+                ("own_cpu_pct", a.own_cpu_pct),
+                ("own_memory_bytes", a.own_memory_bytes.map(|v| v as f64)),
                 ("cpu_frequency_mhz", a.cpu_frequency_mhz),
                 ("gpu_frequency_mhz", a.gpu_frequency_mhz),
                 ("cpu_temperature_c", a.cpu_temperature_c),
@@ -533,9 +612,16 @@ impl Session {
             "info"
         };
         let share_markdown = incident_analysis::format_share_summary(&insight, &text);
+        let measured = crate::analysis::analyze_records(
+            &records,
+            &crate::analysis::AnalysisOptions::default(),
+        )?;
+        let measured_markdown = measured.markdown();
         Ok(json!({
             "header": header,
             "points": points,
+            "measured_analysis": measured,
+            "measured_markdown": measured_markdown,
             "analysis": {
                 "conclusion": conclusion,
                 "events": events,
@@ -569,6 +655,194 @@ impl Drop for Session {
     }
 }
 
+/// Offline work never opens a recorder or takes the service's recorder mutex.
+pub fn offline_command(input: &str) -> Result<String> {
+    #[derive(Deserialize)]
+    struct Request {
+        directory: PathBuf,
+        command: String,
+        #[serde(default)]
+        payload: Value,
+    }
+    ensure!(input.len() <= 1024 * 1024, "Request exceeds limit");
+    let request: Request = serde_json::from_str(input)?;
+    ensure!(
+        request.directory.is_absolute()
+            && !request
+                .directory
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir)),
+        "Invalid private recording root"
+    );
+    #[cfg(target_os = "android")]
+    ensure!(
+        is_private_android_root(&request.directory),
+        "Recording root is not app-private"
+    );
+    std::fs::create_dir_all(&request.directory)?;
+    let root = request.directory.canonicalize()?;
+    #[cfg(target_os = "android")]
+    {
+        ensure!(
+            is_private_android_root(&root),
+            "Recording root is not app-private"
+        );
+    }
+    let value = if request.command == "import_frames" {
+        let name = request.payload["path"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("Derived file is required"))?;
+        ensure!(
+            name.len() <= 240
+                && name.ends_with(".frames.json")
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_')),
+            "Invalid derived capture ID"
+        );
+        let source = root.join(name).canonicalize()?;
+        ensure!(
+            source.starts_with(&root)
+                && source.is_file()
+                && std::fs::metadata(&source)?.len() <= 16 * 1024 * 1024,
+            "Derived capture exceeds limit"
+        );
+        #[derive(Deserialize)]
+        struct Derived {
+            observations: Vec<FrameObservation>,
+            source_file: String,
+            complete: bool,
+        }
+        let derived: Derived = serde_json::from_reader(std::fs::File::open(source)?)?;
+        ensure!(
+            derived.source_file.len() <= 240 && !derived.source_file.contains(['/', '\\']),
+            "Invalid source provenance"
+        );
+        ensure!(
+            derived.observations.len() <= 20000,
+            "Too many frame observations"
+        );
+        let derived_root = if request.payload["protected"].as_bool().unwrap_or(false) {
+            root.join("protected")
+        } else {
+            root.clone()
+        };
+        ensure!(
+            !std::fs::symlink_metadata(&derived_root)
+                .is_ok_and(|meta| meta.file_type().is_symlink()),
+            "Derived directory cannot be a link"
+        );
+        std::fs::create_dir_all(&derived_root)?;
+        let destination = derived_root.join(format!(
+            "stutter-{}.jsonl.lz4",
+            name.trim_end_matches(".frames.json")
+        ));
+        ensure!(
+            !std::fs::symlink_metadata(&destination)
+                .is_ok_and(|meta| meta.file_type().is_symlink()),
+            "Derived capture cannot be a link"
+        );
+        let temporary = destination.with_extension(format!("jsonl.{}.tmp", now_ms()));
+        let file = std::io::BufWriter::new(
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temporary)?,
+        );
+        let mut writer = lz4_flex::frame::FrameEncoder::with_frame_info(
+            lz4_flex::frame::FrameInfo::new()
+                .block_size(lz4_flex::frame::BlockSize::Max64KB)
+                .content_checksum(true),
+            file,
+        );
+        use std::io::Write;
+        let start = request.payload["start_ms"].as_u64().unwrap_or(0);
+        let provenance = Record::Event {
+            ts_ms: start,
+            name: "android_trace_derivation".into(),
+            detail: format!(
+                "source={};complete={};kind=work_duration;timebase=boot_monotonic;loss=unknown",
+                derived.source_file, derived.complete
+            ),
+        };
+        serde_json::to_writer(&mut writer, &provenance)?;
+        writer.write_all(b"\n")?;
+        for frames in derived.observations.chunks(1024) {
+            let sample = Sample {
+                ts_ms: start,
+                frames: Frames {
+                    observations: frames.to_vec(),
+                    ..Default::default()
+                },
+                foreground: Foreground {
+                    program: request.payload["target"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            serde_json::to_writer(&mut writer, &Record::Sample(Box::new(sample)))?;
+            writer.write_all(b"\n")?;
+        }
+        let mut writer = writer.finish()?;
+        writer.flush()?;
+        writer.get_ref().sync_all()?;
+        drop(writer);
+        std::fs::rename(&temporary, &destination)?;
+        let library = crate::session_library::SessionLibrary::new(&root)?;
+        let id = crate::session_library::capture_id(&destination)?;
+        let mut metadata = library.load_metadata(&id)?;
+        if metadata.name.is_empty() && metadata.target.is_empty() {
+            metadata.name = name.trim_end_matches(".frames.json").into();
+            metadata.target = request.payload["target"]
+                .as_str()
+                .unwrap_or_default()
+                .into();
+            metadata.hardware = request.payload["hardware"]
+                .as_str()
+                .unwrap_or_default()
+                .into();
+            metadata.os = request.payload["os"].as_str().unwrap_or_default().into();
+            metadata.power_mode = request.payload["power_mode"]
+                .as_str()
+                .unwrap_or_default()
+                .into();
+            library.save_metadata(&id, &metadata)?;
+        }
+        json!({"saved":true,"file":destination.file_name().unwrap_or_default().to_string_lossy()})
+    } else {
+        // Import accepts only the picker-created file below this app's recording root.
+        let mut payload = request.payload;
+        if request.command == "import" {
+            let name = payload["path"]
+                .as_str()
+                .ok_or_else(|| anyhow::anyhow!("Import file is required"))?;
+            ensure!(
+                name.len() <= 240
+                    && name
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_')),
+                "Invalid import filename"
+            );
+            let source = root.join(name).canonicalize()?;
+            ensure!(source.starts_with(&root), "Import escaped private root");
+            payload["path"] = json!(source);
+        }
+        crate::workflow::command(&root, &request.command, &payload.to_string())?
+    };
+    Ok(serde_json::to_string(&value)?)
+}
+
+#[cfg(target_os = "android")]
+fn is_private_android_root(root: &std::path::Path) -> bool {
+    let path = root.to_string_lossy();
+    (path.starts_with("/data/user/") || path.starts_with("/data/data/"))
+        && (path.ends_with("/io.github.flochiii.stutterwatch/files/recordings")
+            || path.ends_with("/io.github.flochiii.stutterwatch.debug/files/recordings"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -587,6 +861,53 @@ mod tests {
                 2_000_000_000
             )
             .is_none()
+        );
+    }
+    #[test]
+    fn offline_library_works_without_recorder_and_import_cannot_traverse() {
+        let temp = tempfile::tempdir().unwrap();
+        let request = json!({"directory":temp.path(),"command":"list","payload":{}}).to_string();
+        let output: Value = serde_json::from_str(&offline_command(&request).unwrap()).unwrap();
+        assert!(output["captures"].is_array());
+        for name in [
+            "../secret.frames.json",
+            "C:\\secret.frames.json",
+            "/secret.frames.json",
+        ] {
+            let request =
+                json!({"directory":temp.path(),"command":"import_frames","payload":{"path":name}})
+                    .to_string();
+            assert!(offline_command(&request).is_err());
+        }
+    }
+    #[test]
+    fn repeated_per_frame_poll_observations_are_persisted_once() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut session = Session::open(&json!({"directory":temp.path()}).to_string()).unwrap();
+        let now = now_ms();
+        for n in 0..3 {
+            let input = json!({"ts_ms":now+n*1000,"elapsed_ms":n*1000,"uptime_ms":n*1000,"interactive":true,"frame_observations":[{"timestamp_ms":now as f64,"time_basis":"unix_epoch","source":"gfxinfo","kind":"work_duration","duration_ms":22.0,"process_id":123,"stream_id":"com.example.game"}]});
+            session.command("ingest", &input.to_string()).unwrap();
+        }
+        assert_eq!(
+            session
+                .history
+                .iter()
+                .map(|s| s.frames.observations.len())
+                .sum::<usize>(),
+            1
+        );
+        session.command("gap", "process_restart").unwrap();
+        let input = json!({"ts_ms":now+4000,"elapsed_ms":4000,"uptime_ms":4000,"interactive":false,"frame_observations":[{"timestamp_ms":now+4000,"source":"gfxinfo","duration_ms":44.0}]});
+        session.command("ingest", &input.to_string()).unwrap();
+        assert!(
+            session
+                .history
+                .back()
+                .unwrap()
+                .frames
+                .observations
+                .is_empty()
         );
     }
     #[test]

@@ -10,6 +10,9 @@ use stutter_watch::mobile::Session;
 static SESSION: OnceLock<Mutex<Option<Session>>> = OnceLock::new();
 
 fn dispatch(command: &str, input: &str) -> Result<String, String> {
+    if command == "workbench" {
+        return stutter_watch::mobile::offline_command(input).map_err(|e| e.to_string());
+    }
     let mut slot = SESSION
         .get_or_init(|| Mutex::new(None))
         .lock()

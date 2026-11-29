@@ -95,15 +95,15 @@ pub fn register(query: &mut Query) {
     }
 }
 pub fn collect(values: &Values, status: &str, kernel: &Arc<Mutex<KernelData>>) -> Dpc {
+    let mut state = kernel.lock().unwrap_or_else(|p| p.into_inner());
     Dpc {
         time_pct: values.value("dpc", "_Total"),
         interrupt_pct: values.value("interrupt", "_Total"),
         queued_sec: values.value("dpc_queued", "_Total"),
         kernel_status: status.into(),
-        spikes: kernel
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .drain_spikes(),
+        spikes: state.drain_spikes(),
+        discarded_events: std::mem::take(&mut state.discarded),
+        ..Default::default()
     }
 }
 
@@ -152,6 +152,21 @@ pub fn handle_event(
                 duration_ms: duration,
                 routine: format!("0x{routine:x}"),
                 module,
+                processor: Some(unsafe {
+                    if h.Flags & EVENT_HEADER_FLAG_PROCESSOR_INDEX as u16 != 0 {
+                        event.BufferContext.Anonymous.ProcessorIndex
+                    } else {
+                        event.BufferContext.Anonymous.Anonymous.ProcessorNumber as u16
+                    }
+                }),
+                process_id: (h.ProcessId != u32::MAX).then_some(h.ProcessId),
+                thread_id: (h.ThreadId != u32::MAX).then_some(h.ThreadId),
+                interrupt_vector: (opcode == 67)
+                    .then(|| bytes.get(if pointer32 { 13 } else { 17 }).copied())
+                    .flatten(),
+                interrupt_claimed: (opcode == 67)
+                    .then(|| bytes.get(if pointer32 { 12 } else { 16 }).map(|b| *b != 0))
+                    .flatten(),
             });
         } else {
             state.discarded += 1;

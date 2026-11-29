@@ -36,6 +36,7 @@ Stutter Watch runs quietly in the background, keeps a compressed rolling ring bu
 - **System &amp; latency telemetry:** CPU, memory, disk latency/queue, GPU activity, Present/DWM timing, window responsiveness, and DPC/ISR driver spikes.
 - **Incident suspect analysis:** surfaces coinciding `.sys` drivers, top CPU/I/O/GPU processes, page reads, and GPU wake transitions directly in **Incidents**.
 - **One-click sharing:** **Copy summary** produces a privacy-safe Discord/Reddit Markdown block (&le; 1950 chars, omitting window titles and local paths); **Save PNG card** previews and exports a clean incident card.
+- **Capture analysis & comparison:** searchable sessions, named scenes, saved profiles, frame statistics and before/after reports. Import local PresentMon or MangoHud CSV and export JSON, Markdown or PNG. See the [analysis guide](docs/ANALYSIS.md).
 - **Protected captures &amp; compression:** manual bookmarks stay protected from ordinary rotation (`500 MB / 24 hours` default).
 - **Desktop &amp; mobile parity:** native Win32/GDI on Windows, X11/Wayland (`egui`) + MangoHud CSV import on Linux, and ten interface languages.
 

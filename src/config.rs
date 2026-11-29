@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub linux: Linux,
+    pub diagnostics: Diagnostics,
     pub schema_version: u32,
     pub collection: Collection,
     pub history: History,
@@ -46,6 +47,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             linux: Linux::default(),
+            diagnostics: Diagnostics::default(),
             schema_version: 2,
             collection: Collection::default(),
             history: History::default(),
@@ -82,6 +84,15 @@ impl Default for Config {
             boot_seconds: 180,
         }
     }
+}
+
+/// Deeper sources are explicit opt-ins and never change OS permissions or policies.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Diagnostics {
+    pub hard_faults: bool,
+    pub task_delays: bool,
+    pub sensors: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -425,12 +436,17 @@ mod tests {
         std::fs::write(&path, "schema_version = 2\nsample_ms = 1000\n").unwrap();
         let mut config = Config::load(&path).unwrap();
         assert_eq!(config.tray_display, TrayDisplay::default());
+        assert_eq!(config.diagnostics, Diagnostics::default());
+        config.diagnostics.task_delays = true;
+        config.diagnostics.hard_faults = true;
+        config.diagnostics.sensors = true;
         config
             .tray_display
             .set_flags([false, false, true, true, true, false, true]);
         config.save(&path).unwrap();
         let restored = Config::load(&path).unwrap();
         assert_eq!(restored.tray_display, config.tray_display);
+        assert_eq!(restored.diagnostics, config.diagnostics);
         assert_eq!(restored.sample_ms, 1000);
         assert_eq!(restored.collection.flags(), config.collection.flags());
     }

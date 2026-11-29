@@ -5,4 +5,6 @@ pub mod dpc;
 pub mod etw_frames;
 pub mod foreground;
 pub mod gpu_optimus;
+pub mod hard_faults;
 pub mod pdh;
+pub mod resources;

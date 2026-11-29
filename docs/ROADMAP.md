@@ -11,6 +11,8 @@ This is a direction, not a release schedule. [Issues](https://github.com/flochii
 - English defaults and ten interface language catalogs.
 - Windows installers and portable builds (x64 and ARM64); Linux desktop packages for X11 and Wayland (x64 and ARM64); Android 10+ Universal and ARM64 builds.
 - Shared desktop styling and local MangoHud recording import on both platforms.
+- Capture library, named regions, profiles, local frame-capture imports, offline analysis and before/after comparisons.
+- Optional documented hard-fault/task-wait diagnostics, read-only sensors and explicit evidence quality.
 
 ## Compatibility work
 

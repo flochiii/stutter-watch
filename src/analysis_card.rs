@@ -1,0 +1,268 @@
+//! Portable report rendering using the application's bundled typeface and palette.
+use ab_glyph::{Font, FontRef, ScaleFont, point};
+use anyhow::Result;
+use serde_json::Value;
+
+pub const WIDTH: u32 = 1280;
+
+/// A compact private-safe report card; full evidence remains in Markdown/JSON.
+pub fn render(report: &str, result: &Value) -> Result<Vec<u8>> {
+    let font = FontRef::try_from_slice(crate::design::LATIN_FONT)?;
+    let scaled = font.as_scaled(20.0);
+    let mut lines = Vec::new();
+    for raw in report.lines().take(200) {
+        let mut line = String::new();
+        let mut width = 0.0;
+        for word in raw.split_whitespace() {
+            let advance: f32 = word
+                .chars()
+                .map(|c| scaled.h_advance(scaled.glyph_id(c)))
+                .sum::<f32>()
+                + 7.0;
+            if width + advance > 1190.0 && !line.is_empty() {
+                lines.push(std::mem::take(&mut line));
+                width = 0.0;
+            }
+            if !line.is_empty() {
+                line.push(' ');
+            }
+            line.push_str(word);
+            width += advance;
+        }
+        lines.push(line);
+        if lines.len() >= 64 {
+            break;
+        }
+    }
+    let height = 400 + (lines.len().min(64) as u32 + 2) * 27;
+    let mut rgba = crate::design::BACKGROUND
+        .into_iter()
+        .chain([255])
+        .cycle()
+        .take((WIDTH * height * 4) as usize)
+        .collect::<Vec<_>>();
+    text(
+        &mut rgba,
+        &font,
+        34.0,
+        32,
+        24,
+        "Stutter Watch",
+        crate::design::FOREGROUND,
+    );
+    text(
+        &mut rgba,
+        &font,
+        19.0,
+        32,
+        68,
+        "Frame duration (ms) / relative time (s)",
+        crate::design::MUTED,
+    );
+    draw_curves(&mut rgba, WIDTH, height, result);
+    for (index, line) in lines.iter().take(64).enumerate() {
+        text(
+            &mut rgba,
+            &font,
+            20.0,
+            32,
+            378 + index as i32 * 27,
+            line,
+            crate::design::FOREGROUND,
+        );
+    }
+    crate::incident_card::encode_rgba_png(WIDTH, height, &rgba)
+}
+
+fn text(
+    pixels: &mut [u8],
+    font: &FontRef<'_>,
+    size: f32,
+    x: i32,
+    y: i32,
+    label: &str,
+    color: [u8; 3],
+) {
+    let scaled = font.as_scaled(size);
+    let mut cursor = x as f32;
+    for c in label.chars().take(2000) {
+        let id = scaled.glyph_id(c);
+        let glyph = id.with_scale_and_position(size, point(cursor, y as f32 + scaled.ascent()));
+        if let Some(outline) = font.outline_glyph(glyph) {
+            let bounds = outline.px_bounds();
+            outline.draw(|gx, gy, coverage| {
+                let px = bounds.min.x as i32 + gx as i32;
+                let py = bounds.min.y as i32 + gy as i32;
+                if px < 0 || px >= WIDTH as i32 || py < 0 {
+                    return;
+                }
+                let offset = (py as usize * WIDTH as usize + px as usize) * 4;
+                if offset + 3 >= pixels.len() {
+                    return;
+                }
+                for i in 0..3 {
+                    pixels[offset + i] = (pixels[offset + i] as f32 * (1.0 - coverage)
+                        + color[i] as f32 * coverage)
+                        .round() as u8;
+                }
+            });
+        }
+        cursor += scaled.h_advance(id);
+        if cursor >= WIDTH as f32 - 25.0 {
+            break;
+        }
+    }
+}
+
+pub fn curves(value: &Value) -> Vec<Vec<(f64, f64, bool)>> {
+    curves_for(value, "frames")
+}
+
+pub fn curves_for(value: &Value, metric: &str) -> Vec<Vec<(f64, f64, bool)>> {
+    let get = |analysis: &Value| -> Vec<(f64, f64, bool)> {
+        let selected = analysis["series"].as_array().and_then(|series| {
+            series
+                .iter()
+                .find(|s| {
+                    matches!(
+                        s["kind"].as_str(),
+                        Some("present_interval" | "cpu_frame_interval")
+                    )
+                })
+                .or_else(|| series.first())
+        });
+        if metric == "histogram" {
+            let bins = analysis["frame_statistics"]["histogram"]
+                .as_array()
+                .or_else(|| selected.and_then(|s| s["statistics"]["histogram"].as_array()));
+            return bins
+                .map(|bins| {
+                    bins.iter()
+                        .filter_map(|p| {
+                            Some((p["lower_ms"].as_f64()?, p["count"].as_u64()? as f64, true))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+        }
+        let points = if metric == "frames" {
+            selected.and_then(|s| s["points"].as_array())
+        } else {
+            analysis["timeline"].as_array()
+        };
+        let Some(points) = points else {
+            return Vec::new();
+        };
+        let basis = if metric == "frames" {
+            None
+        } else {
+            points
+                .iter()
+                .find(|p| p["metrics"][metric].as_f64().is_some())
+                .map(|p| p["time_basis"].clone())
+        };
+        let mut missing = false;
+        let mut out = Vec::new();
+        for point in points.iter().take(12000) {
+            if basis
+                .as_ref()
+                .is_some_and(|basis| point["time_basis"] != *basis)
+            {
+                continue;
+            }
+            let value = if metric == "frames" {
+                point["duration_ms"].as_f64()
+            } else {
+                point["metrics"][metric].as_f64()
+            };
+            if let (Some(time), Some(value)) = (point["timestamp_ms"].as_f64(), value) {
+                out.push((
+                    time / 1000.0,
+                    value,
+                    missing || point["gap_before_ms"].as_f64().is_some_and(|v| v > 0.0),
+                ));
+                missing = false;
+            } else {
+                missing = true;
+            }
+        }
+        out
+    };
+    if value.get("before").is_some() {
+        vec![get(&value["before"]), get(&value["after"])]
+    } else {
+        vec![get(&value["result"])]
+    }
+}
+fn draw_curves(pixels: &mut [u8], width: u32, height: u32, value: &Value) {
+    let curves = curves(value);
+    let max_x = curves.iter().flatten().map(|p| p.0).fold(1.0, f64::max);
+    let max_y = curves.iter().flatten().map(|p| p.1).fold(1.0, f64::max);
+    for y in [110, 170, 230, 290, 350] {
+        line(
+            pixels,
+            width,
+            height,
+            (50, y),
+            (1230, y),
+            crate::design::GRID,
+        );
+    }
+    for (index, points) in curves.iter().enumerate() {
+        let mut previous = None;
+        for &(time, value, gap) in points {
+            let next = (
+                50 + (time / max_x * 1180.0) as i32,
+                350 - (value / max_y * 230.0) as i32,
+            );
+            if let Some(old) = previous
+                && !gap
+            {
+                line(
+                    pixels,
+                    width,
+                    height,
+                    old,
+                    next,
+                    if index == 0 {
+                        crate::design::BLUE
+                    } else {
+                        crate::design::AMBER
+                    },
+                );
+            }
+            previous = Some(next);
+        }
+    }
+}
+fn line(
+    pixels: &mut [u8],
+    width: u32,
+    height: u32,
+    start: (i32, i32),
+    end: (i32, i32),
+    color: [u8; 3],
+) {
+    let dx = (end.0 - start.0).abs();
+    let dy = (end.1 - start.1).abs();
+    let steps = dx.max(dy).max(1);
+    for n in 0..=steps {
+        let x = start.0 + (end.0 - start.0) * n / steps;
+        let y = start.1 + (end.1 - start.1) * n / steps;
+        if x >= 0 && y >= 0 && x < width as i32 && y < height as i32 {
+            let i = (y as usize * width as usize + x as usize) * 4;
+            pixels[i..i + 3].copy_from_slice(&color);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn empty_report_is_a_valid_bounded_png() {
+        let png = render("No measured frames", &serde_json::json!({})).unwrap();
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+        assert!(png.len() < 100_000);
+    }
+}

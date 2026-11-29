@@ -157,6 +157,62 @@ pub struct Gpu {
     pub nvml_status: String,
 }
 
+/// Clock of a raw observation. An anchor is the Unix time of this clock's zero.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FrameTimeBasis {
+    #[default]
+    Relative,
+    UnixEpoch,
+    Monotonic,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FrameKind {
+    #[default]
+    PresentInterval,
+    CpuFrameInterval,
+    WorkDuration,
+    DisplayInterval,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FrameCompleteness {
+    Complete,
+    Partial,
+    #[default]
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FrameSampling {
+    #[default]
+    PerFrame,
+    Sampled,
+}
+
+/// One measured interval or amount of work, never an aggregate low or percentile.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FrameObservation {
+    pub timestamp_ms: f64,
+    pub time_basis: FrameTimeBasis,
+    pub source: String,
+    pub process_id: Option<u32>,
+    pub stream_id: Option<String>,
+    pub kind: FrameKind,
+    pub duration_ms: f64,
+    pub completeness: FrameCompleteness,
+    pub lost_events: u64,
+    pub utc_anchor_ms: Option<u64>,
+    pub sampling: FrameSampling,
+    /// An explicit OS classification, when supplied by a frame timeline provider.
+    pub jank_type: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Frames {
     pub status: String,
@@ -173,10 +229,91 @@ pub struct Frames {
     pub events_lost: u32,
     #[serde(default)]
     pub present_work_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub observations: Vec<FrameObservation>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProcessHardFaults {
+    pub pid: u32,
+    pub process_start_ms: Option<u64>,
+    pub name: String,
+    pub count: u64,
+    pub read_bytes: u64,
+    pub total_io_ms: f64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HardFaults {
+    pub status: String,
+    pub lost_events: u64,
+    pub unmapped_events: u64,
+    pub processes: Vec<ProcessHardFaults>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProcessDelay {
+    pub pid: u32,
+    pub process_start_ms: Option<u64>,
+    pub name: String,
+    pub cpu_wait_ms: Option<f64>,
+    pub io_wait_ms: Option<f64>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TaskDelays {
+    pub status: String,
+    pub processes: Vec<ProcessDelay>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SensorReading {
+    pub source: String,
+    pub name: String,
+    pub value: f64,
+    pub unit: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SensorReadings {
+    pub status: String,
+    pub readings: Vec<SensorReading>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecorderResources {
+    pub cpu_pct: Option<f64>,
+    pub working_set_bytes: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Diagnostics {
+    pub hard_faults: HardFaults,
+    pub task_delays: TaskDelays,
+    pub sensors: SensorReadings,
+    pub recorder: RecorderResources,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct DriverSpike {
+    #[serde(default)]
+    pub processor: Option<u16>,
+    #[serde(default)]
+    pub process_id: Option<u32>,
+    #[serde(default)]
+    pub thread_id: Option<u32>,
+    #[serde(default)]
+    pub interrupt_vector: Option<u8>,
+    #[serde(default)]
+    pub interrupt_claimed: Option<bool>,
     pub ts_ms: u64,
     pub kind: String,
     pub duration_ms: f64,
@@ -186,6 +323,12 @@ pub struct DriverSpike {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Dpc {
+    #[serde(default)]
+    pub events_lost: u64,
+    #[serde(default)]
+    pub discarded_events: u64,
+    #[serde(default)]
+    pub threshold_ms: Option<f64>,
     pub time_pct: Option<f64>,
     pub interrupt_pct: Option<f64>,
     pub queued_sec: Option<f64>,
@@ -214,6 +357,8 @@ pub struct Boot {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Sample {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnostics: Option<Diagnostics>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub android: Option<crate::mobile::Metrics>,
     pub ts_ms: u64,

@@ -225,6 +225,7 @@ impl Worker {
                             && let Ok(gpu) = nvml.device_by_pci_bus_id(pci.as_str())
                         {
                             let memory = gpu.memory_info().ok();
+                            let throttle = gpu.current_throttle_reasons().ok();
                             adapter.nvml = Some(NvmlMetrics {
                                 core_mhz: gpu.clock_info(Clock::Graphics).ok(),
                                 memory_mhz: gpu.clock_info(Clock::Memory).ok(),
@@ -232,6 +233,10 @@ impl Worker {
                                 power_w: gpu.power_usage().ok().map(|v| v as f64 / 1000.0),
                                 vram_used_bytes: memory.as_ref().map(|m| m.used),
                                 vram_total_bytes: memory.map(|m| m.total),
+                                clocks_throttle_reasons: throttle.map(|t| t.bits()),
+                                throttle_reasons: throttle
+                                    .map(|t| t.iter_names().map(|(name, _)| name.into()).collect())
+                                    .unwrap_or_default(),
                                 ..Default::default()
                             });
                         }
@@ -250,9 +255,22 @@ impl Worker {
                                         .ok()
                                         .and_then(|v| v.trim().parse::<f64>().ok())
                                 };
-                                sensor.temperature_c =
-                                    number("temp1_input").map(|v| (v / 1000.0) as u32);
-                                sensor.power_w = number("power1_average").map(|v| v / 1_000_000.0);
+                                sensor.temperature_c = number("temp1_input")
+                                    .filter(|v| *v >= 0.0)
+                                    .map(|v| (v / 1000.0) as u32)
+                                    .or(sensor.temperature_c);
+                                sensor.power_w = number("power1_average")
+                                    .or_else(|| number("power1_input"))
+                                    .map(|v| v / 1_000_000.0)
+                                    .or(sensor.power_w);
+                                sensor.core_mhz = number("freq1_input")
+                                    .filter(|v| *v >= 0.0)
+                                    .map(|v| (v / 1_000_000.0) as u32)
+                                    .or(sensor.core_mhz);
+                                sensor.memory_mhz = number("freq2_input")
+                                    .filter(|v| *v >= 0.0)
+                                    .map(|v| (v / 1_000_000.0) as u32)
+                                    .or(sensor.memory_mhz);
                             }
                         }
                         adapter.sensors = Some(sensor);

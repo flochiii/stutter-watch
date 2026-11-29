@@ -38,6 +38,12 @@ dpc_events = true
 boot = true
 process_limit = 5
 
+# Optional deeper sources. Enabling a source never changes OS permissions/settings.
+[diagnostics]
+hard_faults = false # Windows kernel ETW; administrator/trace permission required
+task_delays = false # Linux taskstats; kernel.task_delayacct and netlink permission required
+sensors = false # Linux read-only hwmon; sleeping runtime-managed devices are skipped
+
 [history]
 mode = "lossless" # or "summary" (lossy ordinary history, full incident data)
 ordinary_budget_bytes = 500000000

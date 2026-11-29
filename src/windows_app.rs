@@ -45,6 +45,18 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Analyze a finished local capture without starting recording.
+    Analyze(stutter_watch::analysis_cli::AnalyzeArgs),
+    /// Compare measured captures or selected time regions.
+    Compare(stutter_watch::analysis_cli::CompareArgs),
+    /// Summarize the spread of independent benchmark runs.
+    Summarize(stutter_watch::analysis_cli::SummarizeArgs),
+    /// Search locally saved capture metadata.
+    Library(stutter_watch::analysis_cli::LibraryArgs),
+    /// Import a documented local frame capture CSV.
+    ImportCapture {
+        file: PathBuf,
+    },
     /// Import a finished local MangoHud CSV without changing the source file.
     ImportMangohud {
         file: PathBuf,
@@ -139,6 +151,25 @@ fn execute(cli: Cli) -> Result<()> {
         );
     }
     match cli.command {
+        Some(Command::Analyze(args)) => stutter_watch::analysis_cli::analyze(&args),
+        Some(Command::Compare(args)) => stutter_watch::analysis_cli::compare(&args),
+        Some(Command::Summarize(args)) => stutter_watch::analysis_cli::summarize(&args),
+        Some(Command::Library(args)) => {
+            stutter_watch::analysis_cli::library(&Config::load(&cli.config)?.logs_dir, &args)
+        }
+        Some(Command::ImportCapture { file }) => {
+            let config = Config::load(&cli.config)?;
+            println!(
+                "{}",
+                stutter_watch::capture_import::import(
+                    &file,
+                    &config.logs_dir,
+                    config.history.reserve_free_bytes
+                )?
+                .display()
+            );
+            Ok(())
+        }
         Some(Command::ImportMangohud { file }) => {
             let config = Config::load(&cli.config)?;
             println!(

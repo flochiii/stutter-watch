@@ -15,6 +15,7 @@ class StatsBackend : AutoCloseable {
     private var taskId = -1
     private var targetPackage = ""
     private var layer = ""
+    private var layerAt = 0L
     private var lastTaskAt = 0L
     private var lastRequested = ""
     private var frameCallback: Any? = null
@@ -129,17 +130,30 @@ class StatsBackend : AutoCloseable {
             runCatching { File("/sys/class/kgsl/kgsl-3d0/devfreq/cur_freq").readText().trim().toDouble()/1_000_000.0 }.getOrNull()?.let { result.put("gpu_frequency_mhz", it) }
         }
         if (frames) {
-            runCatching { task(requested) }.onFailure { result.put("frame_reason", "task_source_unavailable") }
+            runCatching { task(requested) }.onFailure {
+                unregisterFps();targetPackage="";taskId=-1;layer="";gfxFrames=GfxFrames()
+                result.put("frame_reason", "task_source_unavailable")
+            }
             result.put("target_package", targetPackage).put("fps_task_id", taskId)
+            if(targetPackage.isNotBlank()) {
+                runCatching {
+                    val pidProcess=ProcessBuilder("/system/bin/pidof",targetPackage).start()
+                    if(!pidProcess.waitFor(250,TimeUnit.MILLISECONDS)) {pidProcess.destroyForcibly();error("PID lookup timed out")}
+                    val pids=pidProcess.inputStream.bufferedReader().use {it.readText().take(4096)}.trim().split(Regex("\\s+")).mapNotNull {it.toIntOrNull()?.takeIf {pid->pid>0}}.distinct().sorted()
+                    result.put("target_pids",org.json.JSONArray(pids))
+                }
+                if(layer.isEmpty() || SystemClock.elapsedRealtime()-layerAt>=5000) runCatching {
+                    val layers=dump("SurfaceFlinger","--list").lineSequence().filter {TraceFrames.isPackageLayer(targetPackage,it) && !it.contains("Snapshot")}.take(256).toList()
+                    if(layer !in layers) layer=layers.firstOrNull {it.contains("SurfaceView")} ?: layers.firstOrNull {it.contains("BLAST")} ?: layers.lastOrNull().orEmpty()
+                    layerAt=SystemClock.elapsedRealtime()
+                }
+                if(layer.isNotBlank()) result.put("layer",layer)
+            }
             if (fps.isFinite() && SystemClock.elapsedRealtime()-fpsAt <= 3000) {
                 result.put("fps", fps).put("fps_sample_elapsed_ms", fpsAt).put("frame_source", "android_task_fps")
             }
             if (targetPackage.isNotBlank()) {
                 if (!fps.isFinite() || SystemClock.elapsedRealtime()-fpsAt > 3000) runCatching {
-                    if (layer.isEmpty()) {
-                        val layers = dump("SurfaceFlinger", "--list").lines().filter { it.contains(targetPackage) && !it.contains("Snapshot") }
-                        layer = layers.firstOrNull { it.contains("SurfaceView") } ?: layers.firstOrNull { it.contains("BLAST") } ?: layers.lastOrNull().orEmpty()
-                    }
                     if (layer.isNotBlank()) result.put("frame_stats", dump("SurfaceFlinger", "--latency", layer)).put("layer", layer)
                 }
                 runCatching {
@@ -147,6 +161,12 @@ class StatsBackend : AutoCloseable {
                     val reading = gfxFrames.read(stats, SystemClock.uptimeMillis() * 1_000_000)
                     result.put("deadline_misses", reading.misses).put("deadline_source", "gfxinfo")
                     reading.longestMs?.let { result.put("frame_duration_ms", it) }
+                    result.put("frame_observations",org.json.JSONArray(reading.observations.map {frame ->
+                        JSONObject().put("timestamp_ms",frame.intendedNs/1_000_000.0).put("time_basis","monotonic")
+                            .put("source","gfxinfo").put("process_id",frame.pid ?: JSONObject.NULL)
+                            .put("stream_id","$targetPackage:${frame.pid ?: taskId}").put("kind","work_duration")
+                            .put("duration_ms",frame.durationMs).put("completeness","partial").put("sampling","per_frame")
+                    }))
                 }
             }
             if (!result.has("fps") && !result.has("frame_stats")) result.put("frame_reason", if (targetPackage.isBlank()) "no_active_task" else "frame_source_unavailable")

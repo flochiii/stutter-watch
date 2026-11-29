@@ -17,13 +17,16 @@ class TraceController(private val context: Context) {
     private var maintainedAt=0L
     private var startMs=0L
     private var startElapsed=0L
+    private var targets=org.json.JSONArray()
+    private var lastTarget=""
+    private var targetTruncated=false
     @Synchronized fun protect() {
         protectUntil=maxOf(protectUntil,SystemClock.elapsedRealtime()+10_000)
         protected=file!=null
         file?.let { TraceArchive.protectActive(it) }
         TraceArchive.protectRecent(context,System.currentTimeMillis()-30_000,System.currentTimeMillis()+10_000)
     }
-    @Synchronized fun tick(backend: IStats?, full: Boolean) {
+    @Synchronized fun tick(backend: IStats?, full: Boolean, observation: JSONObject? = null) {
         if(SystemClock.elapsedRealtime()-maintainedAt>=5000) {
             maintainedAt=SystemClock.elapsedRealtime()
             TraceArchive.recoverInterrupted(context)
@@ -43,6 +46,7 @@ class TraceController(private val context: Context) {
             val current=root.resolve("trace-${System.currentTimeMillis()}.partial")
             startMs=System.currentTimeMillis()
             startElapsed=SystemClock.elapsedRealtime()
+            targets=org.json.JSONArray();lastTarget="";targetTruncated=false
             protected=SystemClock.elapsedRealtime()<protectUntil
             TraceArchive.started(current)
             runCatching {
@@ -59,10 +63,24 @@ class TraceController(private val context: Context) {
                 MonitorRuntime.update { state -> state.copy(detail=it.message.orEmpty()) }
             }
         }
+        if(file!=null && observation!=null) {
+            val pkg=observation.optString("target_package")
+            val layer=observation.optString("layer")
+            val pids=observation.optJSONArray("target_pids") ?: org.json.JSONArray()
+            val identity="$pkg\n$layer\n$pids"
+            val now=SystemClock.elapsedRealtimeNanos()
+            if(identity!=lastTarget) {
+                if(targets.length()>0) targets.getJSONObject(targets.length()-1).put("end_ns",now)
+                if(targets.length()<128) targets.put(JSONObject().put("package",pkg).put("layer",layer).put("pids",pids).put("start_ns",now).put("end_ns",now))
+                else targetTruncated=true
+                lastTarget=identity
+            } else if(targets.length()>0) targets.getJSONObject(targets.length()-1).put("end_ns",now)
+        }
     }
     @Synchronized fun stop(backend: IStats?) {
         val current=file ?: return
         val status=runCatching { JSONObject((backend ?: lastBackend)?.stopTrace() ?: "{}") }.getOrDefault(JSONObject())
+        if(targets.length()>0 && !targetTruncated) targets.getJSONObject(targets.length()-1).put("end_ns",SystemClock.elapsedRealtimeNanos())
         val destination=root.resolve(current.name.removeSuffix(".partial")+if(protected) "-protected.perfetto-trace" else ".perfetto-trace")
         if(current.length()>0 && current.length()<=17L*1024*1024) {
             if(current.renameTo(destination)) {
@@ -71,6 +89,13 @@ class TraceController(private val context: Context) {
                     .put("start_ms",startMs).put("end_ms",System.currentTimeMillis())
                     .put("boot_count",TraceArchive.bootCount(context)).put("start_elapsed_ms",startElapsed).put("end_elapsed_ms",SystemClock.elapsedRealtime())
                     .put("window_complete",!protected || SystemClock.elapsedRealtime()>=protectUntil)
+                    .put("schema_version",2).put("android_sdk",android.os.Build.VERSION.SDK_INT).put("targets",targets)
+                    .put("target_selection_complete",!targetTruncated).put("timebase","boot_monotonic")
+                    .put("granularity","per_frame").put("provenance","android.surfaceflinger.frametimeline")
+                    .put("loss_status","unknown")
+                    .put("hardware","${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}")
+                    .put("os","Android ${android.os.Build.VERSION.RELEASE}")
+                    .put("power_mode",PreferenceStore(context).read().energy.name)
                     .put("source",status.optString("id")).put("detail",status.optString("detail")).toString())
                 TraceArchive.enqueue(context.applicationContext, destination)
             }

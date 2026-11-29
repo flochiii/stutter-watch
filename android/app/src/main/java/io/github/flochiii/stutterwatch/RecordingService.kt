@@ -119,10 +119,11 @@ class RecordingService : Service() {
                     if(sleeping) {traces.stop(helper.remote);runCatching {helper.remote?.sample(prefs.target,false,false)}}
                 }
                 if(!prefs.paused) {
+                    val collectionStarted=SystemClock.elapsedRealtimeNanos()
                     val extra=if(!ecoSleep) runCatching { helper.remote?.sample(prefs.target,prefs.frames,prefs.gpu)?.let(::JSONObject) }
                         .onFailure { e -> helper.accessLost(e) }.getOrNull() else null
-                    NativeCore.request("ingest",collector.sample(prefs,extra).toString())
-                    if(!ecoSleep && prefs.detailed) traces.tick(helper.remote,prefs.energy==Energy.Full)
+                    NativeCore.request("ingest",collector.sample(prefs,extra).put("collection_ms",(SystemClock.elapsedRealtimeNanos()-collectionStarted)/1_000_000.0).toString())
+                    if(!ecoSleep && prefs.detailed) traces.tick(helper.remote,prefs.energy==Energy.Full,extra)
                     else traces.stop(helper.remote)
                 }
                 MonitorRuntime.refresh()

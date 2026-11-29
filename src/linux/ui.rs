@@ -6,6 +6,8 @@ use std::sync::{
 };
 use stutter_watch::design;
 use stutter_watch::i18n::{LANGUAGE_NAMES, LANGUAGES, Text};
+#[path = "workbench_ui.rs"]
+mod workbench_ui;
 
 const fn color(rgb: [u8; 3]) -> Color32 {
     Color32::from_rgb(rgb[0], rgb[1], rgb[2])
@@ -201,6 +203,8 @@ pub fn run(path: &Path) -> Result<()> {
                 card_preview_open: false,
                 mango_view: false,
                 selected_modified: None,
+                analysis_open: false,
+                work: stutter_watch::workbench::Workbench::default(),
             }))
         }),
     )
@@ -239,6 +243,8 @@ struct App {
     card_preview_open: bool,
     mango_view: bool,
     selected_modified: Option<std::time::SystemTime>,
+    analysis_open: bool,
+    work: stutter_watch::workbench::Workbench,
 }
 impl Drop for App {
     fn drop(&mut self) {
@@ -409,7 +415,7 @@ impl App {
                     .build()?;
                 let selected = runtime.block_on(async {
                     ashpd::desktop::file_chooser::OpenFileRequest::default()
-                        .title(Some("MangoHud CSV"))
+                        .title(Some("Frame capture CSV"))
                         .multiple(Some(false))
                         .send()
                         .await?
@@ -424,7 +430,7 @@ impl App {
                 let path = url::Url::parse(uri.as_str())?
                     .to_file_path()
                     .map_err(|_| anyhow::anyhow!("Select a local CSV file"))?;
-                Ok(Some(stutter_watch::mangohud::import(
+                Ok(Some(stutter_watch::capture_import::import(
                     &path,
                     &config.logs_dir,
                     config.history.reserve_free_bytes,
@@ -674,6 +680,20 @@ impl eframe::App for App {
     fn ui(&mut self, root: &mut egui::Ui, _: &mut eframe::Frame) {
         let snapshot = self.data.lock().unwrap_or_else(|p| p.into_inner()).clone();
         let text = Text::new(&self.config.language);
+        if self.work.poll() {
+            root.request_repaint();
+        }
+        if self.analysis_open {
+            let mut open = true;
+            egui::Window::new(text.get("analysis_workspace"))
+                .open(&mut open)
+                .default_size(egui::vec2(1060.0, 800.0))
+                .min_width(900.0)
+                .show(root, |ui| {
+                    self.analysis_ui(ui, &text);
+                });
+            self.analysis_open = open;
+        }
         if let Some(receiver) = &self.pending
             && let Ok(result) = receiver.try_recv()
         {
@@ -841,6 +861,11 @@ impl eframe::App for App {
                     let mut summary_rect: Option<egui::Rect> = None;
                     if self.page == 2 {
                         ui.horizontal(|ui| {
+                            if ui.button(text.get("analysis_workspace")).clicked(){
+                                self.analysis_open=true;
+                                self.work.sources=stutter_watch::workbench::SOURCE_KEYS.iter().zip(self.config.collection.flags()).filter(|(_,on)|*on).map(|(key,_)|(*key).to_owned()).collect();
+                                self.work.action(self.config.logs_dir.clone(),"list");
+                            }
                             if ui
                                 .add_enabled(
                                     self.importing.is_none(),

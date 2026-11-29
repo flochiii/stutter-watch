@@ -53,7 +53,10 @@ object TraceArchive {
             val overlaps=if(boot>=0 && meta.optInt("boot_count",-1)==boot && meta.has("start_elapsed_ms")) {
                 meta.optLong("start_elapsed_ms")<=untilMs+offset && meta.optLong("end_elapsed_ms")>=fromMs+offset
             } else start<=untilMs && end>=fromMs
-            if(overlaps) File(file.path.removeSuffix(".meta.json")+".protected").createNewFile()
+            if(overlaps) {
+                File(file.path.removeSuffix(".meta.json")+".protected").createNewFile()
+                protectDerived(context,meta)
+            }
         }
         refresh(context)
     }
@@ -66,15 +69,17 @@ object TraceArchive {
             val meta = runCatching { JSONObject(metaFile.readText()) }.getOrDefault(JSONObject())
             try {
                 val archive = if (file.name.endsWith(".gz")) file else compress(file)
+                val original=digest(archive,archive.name.endsWith(".gz"))
+                meta.put("original_sha256",original.second.joinToString("") {"%02x".format(it.toInt() and 255)}).put("uncompressed_bytes",original.first)
                 meta.put("file", archive.name).put("bytes", archive.length()).put("analysis_state", "trace_processing")
                 write(metaFile, meta); refresh(context)
-                meta.put("analysis", analyze(context, archive)).put("analysis_state", "complete").remove("analysis_error")
+                meta.put("analysis", analyze(context, archive, meta)).put("analysis_state", "complete").remove("analysis_error")
             } catch (_: DeferredAnalysis) {
                 meta.put("analysis_state","trace_waiting_memory").remove("analysis_error")
             } catch (error: Exception) {
                 meta.put("analysis_state", "trace_error").put("analysis_error", error.javaClass.simpleName)
             } finally {
-                runCatching { write(metaFile, meta) }
+                runCatching { write(metaFile, meta);if(meta.optBoolean("protected")) protectDerived(context,meta) }
                 pending.remove(key)
                 refresh(context)
             }
@@ -118,27 +123,81 @@ object TraceArchive {
             return destination
         } finally { temporary.delete() }
     }
-    private fun analyze(context: Context, file: File): JSONObject {
+    private fun analyze(context: Context, file: File, meta: JSONObject): JSONObject {
         if(!canAnalyze(context)) throw DeferredAnalysis()
+        fun unavailable(reason: String) = JSONObject().put("available",false).put("reason",reason)
+            .put("source","android_frametimeline").put("kind","work_duration")
+        if(meta.optInt("android_sdk",0) in 1..30) return unavailable("trace_android_version")
         val executable = File(context.applicationInfo.nativeLibraryDir, "libperfetto_processor.so")
-        check(executable.canExecute()) { "Trace processor unavailable" }
-        val sql = """
-            SELECT hex(json_object(
-              'frames',count(*),
-              'late',coalesce(sum(CASE WHEN on_time_finish=0 THEN 1 ELSE 0 END),0),
-              'long_frames',coalesce(sum(CASE WHEN dur>=100000000 THEN 1 ELSE 0 END),0),
-              'max_frame_ms',max(dur)/1000000.0,
-              'start_ns',(SELECT start_ts FROM trace_bounds),
-              'end_ns',(SELECT end_ts FROM trace_bounds)
-            )) AS result FROM actual_frame_timeline_slice WHERE upid IS NOT NULL AND dur>0
-        """.trimIndent()
+        if(!executable.canExecute()) return unavailable("trace_processor_unavailable")
+        val targets=meta.optJSONArray("targets") ?: return unavailable("trace_target_unavailable")
+        val selections=(0 until minOf(targets.length(),128)).mapNotNull { index ->
+            val target=targets.optJSONObject(index) ?: return@mapNotNull null
+            val pids=target.optJSONArray("pids") ?: JSONArray()
+            val layer=target.optString("layer")
+            val pkg=target.optString("package")
+            if(layer.isBlank() || pkg.isBlank()) return@mapNotNull null
+            TraceFrames.Target(pkg,layer,(0 until pids.length()).map {pids.optInt(it)},target.optLong("start_ns"),target.optLong("end_ns"))
+        }
+        if(selections.isEmpty()) return unavailable("trace_target_unavailable")
+        val schema=runCatching { query(executable,file,"SELECT hex(json_object('frame_columns',(SELECT group_concat(name) FROM pragma_table_info('actual_frame_timeline_slice')),'process_columns',(SELECT group_concat(name) FROM pragma_table_info('process'))))") }.getOrNull()
+            ?: return unavailable("trace_schema_unavailable")
+        val columns=schema.optString("frame_columns").split(',').toSet()
+        val processColumns=schema.optString("process_columns").split(',').toSet()
+        if(!TraceFrames.supportsSchema(columns,processColumns)) return unavailable("trace_schema_unavailable")
+        val output=query(executable,file,TraceFrames.query(selections,processColumns.containsAll(setOf("start_ts","end_ts"))))
+        val rows=output.optJSONArray("frames") ?: JSONArray()
+        val bounded=JSONArray()
+        val observations=JSONArray()
+        var app=0;var sf=0;var unknown=0;var janky=0;var maximum:Double?=null
+        val complete=meta.optBoolean("complete") && meta.optBoolean("target_selection_complete",true) && rows.length()<=TraceFrames.LIMIT
+        for(index in 0 until minOf(rows.length(),TraceFrames.LIMIT)) {
+            val frame=rows.getJSONObject(index)
+            val ms=frame.getLong("dur")/1_000_000.0
+            maximum=maxOf(maximum ?: 0.0,ms)
+            val causes=TraceFrames.classifications(frame.optString("jank_type"))
+            if("app" in causes) app++
+            if("surfaceflinger" in causes) sf++
+            if("unknown" in causes) unknown++
+            if(causes.isNotEmpty()) janky++
+            bounded.put(frame)
+            observations.put(JSONObject().put("timestamp_ms",frame.getLong("ts")/1_000_000.0).put("time_basis","monotonic")
+                .put("utc_anchor_ms",meta.optLong("start_ms")-meta.optLong("start_elapsed_ms"))
+                .put("source","android_frametimeline").put("process_id",frame.optInt("pid"))
+                .put("jank_type",frame.optString("jank_type"))
+                .put("stream_id","${frame.optInt("upid")}:${frame.optString("layer")}").put("kind","work_duration")
+                .put("duration_ms",ms).put("completeness",if(complete) "complete" else "partial").put("sampling","per_frame"))
+        }
+        // A separate derived file carries observations; the archived source is never rewritten.
+        val derived=context.filesDir.resolve("recordings").apply {mkdirs()}.resolve(file.name.removeSuffix(".gz")+".frames.json")
+        derived.writeText(JSONObject().put("observations",observations).put("source_file",file.name).put("complete",complete).toString())
+        val imported=try {NativeCore.workbench(context,"import_frames",JSONObject().put("path",derived.name).put("target",selections.first().packageName)
+            .put("start_ms",meta.optLong("start_ms")).put("complete",complete).put("hardware",meta.optString("hardware"))
+            .put("os",meta.optString("os")).put("power_mode",meta.optString("power_mode")).put("protected",meta.optBoolean("protected")))} finally {derived.delete()}
+        return output.put("frames",bounded.length()).put("available",true).put("complete",complete)
+            .put("app_jank",app).put("surfaceflinger_jank",sf).put("unknown_jank",unknown).put("late",janky)
+            .put("max_frame_ms",maximum ?: JSONObject.NULL).put("source","android_frametimeline").put("kind","work_duration")
+            .put("selection",targets).put("derived_file",imported.optString("file")).put("granularity","per_frame")
+            .put("loss_status","unknown").put("timebase","boot_monotonic")
+    }
+    private fun protectDerived(context:Context,meta:JSONObject) {
+        val name=meta.optJSONObject("analysis")?.optString("derived_file").orEmpty()
+        if(!name.matches(Regex("stutter-trace-[A-Za-z0-9._-]+\\.jsonl\\.lz4"))) return
+        val root=context.filesDir.resolve("recordings")
+        val source=root.resolve(name)
+        if(source.isFile) {
+            val destination=root.resolve("protected").apply {mkdirs()}.resolve(name)
+            if(!destination.exists()) source.renameTo(destination)
+        }
+    }
+    private fun query(executable: File, file: File, sql: String): JSONObject {
         val process = ProcessBuilder(executable.absolutePath, "query", "--quiet", "--format", "csv", file.absolutePath, sql).start()
         val readers = Executors.newFixedThreadPool(2)
         fun read(input: java.io.InputStream): String = input.use {
             val output = java.io.ByteArrayOutputStream(); val buffer = ByteArray(4096)
             while (true) {
                 val count = it.read(buffer); if (count < 0) break
-                check(output.size() + count <= 65536) { "Analysis output exceeds limit" }
+                check(output.size() + count <= 16*1024*1024) { "Analysis output exceeds limit" }
                 output.write(buffer, 0, count)
             }
             output.toString("UTF-8")
@@ -149,7 +208,7 @@ object TraceArchive {
             check(process.waitFor(25, TimeUnit.SECONDS)) { "Analysis timed out" }
             check(process.exitValue() == 0) { "Trace analysis failed" }
             val hex = stdout.get(2, TimeUnit.SECONDS).trim().lineSequence().last().removeSurrounding("\"")
-            check(hex.length in 2..65536 && hex.length % 2 == 0 && hex.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' })
+            check(hex.length in 2..16*1024*1024 && hex.length % 2 == 0 && hex.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' })
             val data = ByteArray(hex.length / 2) { hex.substring(it*2, it*2+2).toInt(16).toByte() }
             stderr.get(2, TimeUnit.SECONDS)
             JSONObject(data.toString(Charsets.UTF_8))
@@ -166,6 +225,7 @@ object TraceArchive {
                 runCatching {
                     JSONObject(file.readText()).put("id", file.name)
                         .also { if(File(file.path.removeSuffix(".meta.json")+".protected").exists()) it.put("protected",true) }
+                        .also { row ->row.optJSONObject("analysis")?.let {analysis ->if(!analysis.has("selection")) analysis.put("available",false).put("reason","trace_target_unavailable")} }
                         .put("timestamp", file.name.removePrefix("trace-").substringBefore('-').substringBefore('.').toLongOrNull() ?: 0)
                 }.getOrNull()
             }

@@ -1,6 +1,11 @@
 //! Read-only Linux counters. Parsers accept explicit roots for deterministic fixtures.
 use crate::{config::Config, model::*};
 use std::{collections::BTreeMap, path::PathBuf};
+#[path = "linux/sensors.rs"]
+mod sensors;
+#[cfg(target_os = "linux")]
+#[path = "linux/taskstats.rs"]
+mod taskstats;
 
 #[derive(Clone, Debug, Default)]
 pub struct CpuTicks {
@@ -207,6 +212,9 @@ pub struct Procfs {
     old_processes: ProcessHistory,
     ticks: u64,
     pages: u64,
+    own_previous: Option<(u64, u64)>,
+    #[cfg(target_os = "linux")]
+    task_delays: taskstats::Collector,
 }
 impl Procfs {
     pub fn new(root: PathBuf, sys: PathBuf, ticks: u64, pages: u64) -> Self {
@@ -219,6 +227,9 @@ impl Procfs {
             old_disks: BTreeMap::new(),
             old_pressure: BTreeMap::new(),
             old_processes: BTreeMap::new(),
+            own_previous: None,
+            #[cfg(target_os = "linux")]
+            task_delays: taskstats::Collector::default(),
         }
     }
     pub fn collect(&mut self, c: &Config, elapsed_ms: u64, interval_ms: u64) -> Sample {
@@ -316,7 +327,12 @@ impl Procfs {
             }
             s.pressure = Some(out);
         }
-        if c.collection.process_cpu || c.collection.process_memory || c.collection.process_io {
+        let mut delay_targets = Vec::new();
+        if c.collection.process_cpu
+            || c.collection.process_memory
+            || c.collection.process_io
+            || c.diagnostics.task_delays
+        {
             let mut current = BTreeMap::new();
             let mut rows = Vec::new();
             let mut io_rows = Vec::new();
@@ -394,7 +410,94 @@ impl Procfs {
                     p.io_read_bytes_sec.unwrap_or(0.0) + p.io_write_bytes_sec.unwrap_or(0.0)
                 });
             }
+            if c.diagnostics.task_delays {
+                delay_targets = top(&rows, |p| {
+                    p.cpu_pct
+                        + (p.io_read_bytes_sec.unwrap_or(0.0) + p.io_write_bytes_sec.unwrap_or(0.0))
+                            / 1_000_000.0
+                });
+            }
         }
+        let mut diagnostics = Diagnostics {
+            hard_faults: HardFaults {
+                status: if c.diagnostics.hard_faults {
+                    "linux_etw_unavailable"
+                } else {
+                    "disabled"
+                }
+                .into(),
+                ..Default::default()
+            },
+            task_delays: TaskDelays {
+                status: "disabled".into(),
+                ..Default::default()
+            },
+            sensors: if c.diagnostics.sensors {
+                sensors::collect(&self.sys)
+            } else {
+                SensorReadings {
+                    status: "disabled".into(),
+                    ..Default::default()
+                }
+            },
+            ..Default::default()
+        };
+        #[cfg(target_os = "linux")]
+        if c.diagnostics.task_delays {
+            diagnostics.task_delays = self.task_delays.collect(&self.root, &delay_targets);
+        } else {
+            self.task_delays.pause();
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = delay_targets;
+        }
+        let own = self.root.join(std::process::id().to_string()).join("stat");
+        if let Some(own) = std::fs::read_to_string(own)
+            .ok()
+            .and_then(|v| process_stat(&v, self.ticks, self.pages, boot_ms))
+        {
+            diagnostics.recorder.working_set_bytes = Some(own.process.working_set_bytes);
+            diagnostics.recorder.cpu_pct = self
+                .own_previous
+                .filter(|(identity, _)| *identity == own.start)
+                .and_then(|(_, ticks)| own.ticks.checked_sub(ticks))
+                .zip(total_delta)
+                .map(|(ticks, total)| (ticks as f64 / total as f64 * 100.0).clamp(0.0, 100.0));
+            self.own_previous = Some((own.start, own.ticks));
+        } else {
+            self.own_previous = None;
+        }
+        for (name, enabled, available, reason) in [
+            (
+                "hard_faults",
+                c.diagnostics.hard_faults,
+                false,
+                diagnostics.hard_faults.status.clone(),
+            ),
+            (
+                "task_delays",
+                c.diagnostics.task_delays,
+                diagnostics.task_delays.status.starts_with("active"),
+                diagnostics.task_delays.status.clone(),
+            ),
+            (
+                "sensors",
+                c.diagnostics.sensors,
+                !diagnostics.sensors.readings.is_empty(),
+                diagnostics.sensors.status.clone(),
+            ),
+        ] {
+            s.source_status.insert(
+                name.into(),
+                SourceStatus {
+                    available: enabled && available,
+                    reason,
+                    partial: enabled && available,
+                },
+            );
+        }
+        s.diagnostics = Some(diagnostics);
         for name in ["frames", "dpc", "dpc_events", "boot", "window_response"] {
             s.source_status.insert(
                 name.into(),
@@ -430,6 +533,15 @@ impl Procfs {
             );
         }
         s
+    }
+    pub fn pause(&mut self) {
+        self.old_processes.clear();
+        self.old_cpu.clear();
+        self.old_pressure.clear();
+        self.old_disks.clear();
+        self.own_previous = None;
+        #[cfg(target_os = "linux")]
+        self.task_delays.pause();
     }
 }
 

@@ -14,8 +14,8 @@ android {
         applicationId = "io.github.flochiii.stutterwatch"
         minSdk = 29
         targetSdk = 37
-        versionCode = 14
-        versionName = "0.4.1"
+        versionCode = 15
+        versionName = "0.5.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildFeatures { compose = true; aidl = true; buildConfig = true }
@@ -112,6 +112,20 @@ val runtimeNotices by tasks.registering {
     }
 }
 tasks.named("preBuild") { dependsOn(nativeBuild, appAssets, runtimeNotices) }
+
+// Windows test-worker class loaders need an ASCII alias when the checkout path is Unicode.
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    val aliasPath=providers.environmentVariable("STUTTER_BUILD_ROOT").orNull
+    if(aliasPath!=null) doFirst {
+        val repository=rootProject.projectDir.parentFile
+        val alias=File(aliasPath)
+        check(alias.isAbsolute && alias.absolutePath.all {it.code<128} && alias.toPath().toRealPath()==repository.toPath().toRealPath()) {"STUTTER_BUILD_ROOT must be an ASCII alias of this checkout"}
+        fun mapped(file:File):File=if(file.absolutePath.startsWith(repository.absolutePath+File.separator)) File(alias,file.relativeTo(repository).path) else file
+        classpath=files(classpath.files.map(::mapped))
+        testClassesDirs=files(testClassesDirs.files.map(::mapped))
+        workingDir=File(alias,"android/app")
+    }
+}
 
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2025.08.01"))

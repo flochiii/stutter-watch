@@ -1,7 +1,11 @@
 //! Shared recorder, persistence and analysis. Desktop integrations are platform-specific.
+pub mod analysis;
+pub mod analysis_card;
+pub mod analysis_cli;
 pub mod assessment;
 pub mod branding;
 pub mod capacity;
+pub mod capture_import;
 pub mod config;
 pub mod dashboard;
 pub mod design;
@@ -17,6 +21,9 @@ pub mod model;
 pub mod procfs;
 pub mod recorder;
 pub mod report;
+pub mod session_library;
 pub mod startup;
 pub mod storage;
 pub mod tray_display;
+pub mod workbench;
+pub mod workflow;

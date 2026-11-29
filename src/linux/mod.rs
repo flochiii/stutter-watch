@@ -47,6 +47,13 @@ mod runtime_tests {
 }
 #[derive(Subcommand)]
 enum Action {
+    Analyze(stutter_watch::analysis_cli::AnalyzeArgs),
+    Compare(stutter_watch::analysis_cli::CompareArgs),
+    Summarize(stutter_watch::analysis_cli::SummarizeArgs),
+    Library(stutter_watch::analysis_cli::LibraryArgs),
+    ImportCapture {
+        file: PathBuf,
+    },
     ImportMangohud {
         file: PathBuf,
     },
@@ -326,6 +333,24 @@ pub fn main() -> Result<()> {
     }
     let path = path.canonicalize()?;
     match cli.command {
+        Some(Action::Analyze(args)) => stutter_watch::analysis_cli::analyze(&args),
+        Some(Action::Compare(args)) => stutter_watch::analysis_cli::compare(&args),
+        Some(Action::Summarize(args)) => stutter_watch::analysis_cli::summarize(&args),
+        Some(Action::Library(args)) => {
+            stutter_watch::analysis_cli::library(&config.logs_dir, &args)
+        }
+        Some(Action::ImportCapture { file }) => {
+            println!(
+                "{}",
+                stutter_watch::capture_import::import(
+                    &file,
+                    &config.logs_dir,
+                    config.history.reserve_free_bytes
+                )?
+                .display()
+            );
+            Ok(())
+        }
         Some(Action::ImportMangohud { file }) => {
             println!(
                 "{}",

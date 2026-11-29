@@ -28,6 +28,10 @@ Samples are shared using `Arc` across recent history, pending captures, and the 
 
 ## Measurement limits
 
+`analysis.rs` performs bounded offline analysis over native records and optional per-frame observations. Observation provenance identifies source, clock, stream, sampling granularity and measurement kind; CPU/presentation/display cadence and frame-work durations remain distinct. `capture_import.rs` converts documented CSV fields into native records without starting external capture tools. `session_library.rs` keeps local annotations, named regions, profiles and a recoverable bounded index. `workflow.rs` provides identifier-based operations to all three native interfaces; desktop CLI commands use the same analysis engine. Sharing exports remove local annotations and stream/process identities.
+
+Optional `diagnostics` sources collect documented Windows hard-fault events, Linux task waits and supported read-only sensors. Provider failures and incomplete attribution remain explicit. Recorder-cost counters describe the recorder itself and are not portable resource-budget claims.
+
 | Signal | Meaning and limit |
 | --- | --- |
 | CPU / RAM | High use indicates pressure, not proof of a visible stutter or its cause. |

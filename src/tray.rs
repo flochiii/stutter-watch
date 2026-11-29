@@ -230,11 +230,7 @@ impl Ui {
                         let _ = ready_tx.send(Ok(hwnd.0 as usize));
                         let mut message = MSG::default();
                         while GetMessageW(&mut message, None, 0, 0).0 > 0 {
-                            if IsWindow(Some(context.panel)).as_bool()
-                                && (message.hwnd == context.panel
-                                    || IsChild(context.panel, message.hwnd).as_bool())
-                                && IsDialogMessageW(context.panel, &message).as_bool()
-                            {
+                            if crate::panel::dialog_message(context.panel, &message) {
                                 continue;
                             }
                             let _ = TranslateMessage(&message);

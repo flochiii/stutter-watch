@@ -413,7 +413,7 @@ pub fn managed_files(root: &Path) -> Result<Vec<(PathBuf, SystemTime, u64)>> {
                 && (name.ends_with(".jsonl") || name.ends_with(".jsonl.lz4"))
                 && (name.starts_with("stutter-")
                     || name.starts_with("incident-")
-                    || (name.starts_with("mangohud-")
+                    || ((name.starts_with("mangohud-") || name.starts_with("presentmon-"))
                         && entry.path().parent() == Some(root.join("protected").as_path())))
             {
                 result.push((entry.path(), meta.modified()?, meta.len()));

@@ -65,8 +65,14 @@ class Collectors(private val context: Context) : AutoCloseable {
             if (level >= 0 && scale > 0) meta.put("battery_pct", level * 100.0 / scale)
             if (battery.hasExtra(BatteryManager.EXTRA_TEMPERATURE)) meta.put("battery_temperature_c", battery.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10.0)
             meta.put("charging", battery.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0)
+            val current=runCatching {context.getSystemService(BatteryManager::class.java).getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)}.getOrNull()?.takeIf {it!=Int.MIN_VALUE}
+            val voltage=battery.getIntExtra(BatteryManager.EXTRA_VOLTAGE,0).takeIf {it>0}
+            current?.let {meta.put("battery_current_ma",it/1000.0)}
+            voltage?.let {meta.put("battery_voltage_v",it/1000.0)}
+            if(current!=null && voltage!=null) meta.put("battery_power_w",current.toDouble()*voltage/1_000_000_000.0)
         }
         source("battery", prefs.battery && meta.has("battery_pct"), if (!prefs.battery) "disabled" else if (meta.has("battery_pct")) "" else "sensor_unavailable")
+        source("battery_power",prefs.battery && meta.has("battery_power_w"),if(!prefs.battery) "disabled" else if(meta.has("battery_power_w")) "" else "sensor_unavailable")
         if (prefs.thermal) {
             meta.put("thermal_status", power.currentThermalStatus)
             if (Build.VERSION.SDK_INT >= 30 && elapsed - thermalAt >= 10_000) {
@@ -94,6 +100,10 @@ class Collectors(private val context: Context) : AutoCloseable {
         source("frames", false, if (!prefs.frames) "disabled" else "system_access_required")
         source("gpu", false, if (!prefs.gpu) "disabled" else "device_dependent")
         if (privileged != null) {
+            privileged.optJSONArray("frame_observations")?.let {frames ->
+                for(index in 0 until frames.length()) frames.getJSONObject(index).put("utc_anchor_ms",System.currentTimeMillis()-SystemClock.uptimeMillis())
+                result.put("frame_observations",frames)
+            }
             if (prefs.cpu && privileged.has("cpu_pct")) { result.put("cpu_pct", privileged.getDouble("cpu_pct")); source("cpu", true) }
             else if (prefs.cpu) source("cpu", false, privileged.optString("cpu_reason", "warming"))
             for (key in listOf("cpu_frequency_mhz", "gpu_frequency_mhz", "cpu_temperature_c", "gpu_temperature_c", "target_package", "layer", "deadline_misses", "deadline_source", "frame_duration_ms", "fps", "fps_sample_elapsed_ms", "fps_task_id", "frame_source")) {

@@ -87,6 +87,9 @@ object NativeCore {
     fun open(context: Context) {
         configure(context,"open")
     }
+    fun workbench(context: Context, command: String, payload: JSONObject=JSONObject()): JSONObject =
+        request("workbench",JSONObject().put("directory",context.filesDir.resolve("recordings").absolutePath)
+            .put("command",command).put("payload",payload).toString())
     fun configure(context: Context, command: String="configure") {
         val preferences = PreferenceStore(context).read()
         request(command, JSONObject().put("directory", context.filesDir.resolve("recordings").absolutePath)

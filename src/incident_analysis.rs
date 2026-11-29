@@ -680,6 +680,7 @@ mod tests {
                     duration_ms: 14.2,
                     routine: "0xffff".into(),
                     module: Some("\\SystemRoot\\System32\\DriverStore\\nvlddmkm.sys".into()),
+                    ..Default::default()
                 }],
                 ..Default::default()
             },
@@ -780,6 +781,7 @@ mod tests {
                     duration_ms: 9.5,
                     routine: "0x1".into(),
                     module: Some("ndis.sys".into()),
+                    ..Default::default()
                 }],
                 ..Default::default()
             },

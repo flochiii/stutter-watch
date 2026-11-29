@@ -23,6 +23,8 @@ use windows::{
     },
     core::{PCWSTR, PWSTR, w},
 };
+#[path = "workbench_window.rs"]
+mod workbench_window;
 
 unsafe fn send(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe { SendMessageW(hwnd, msg, Some(wp), Some(lp)) }
@@ -53,6 +55,34 @@ pub const TRAY_KEYS: [&str; 7] = [
     "window_response",
 ];
 pub const CONFIG_CHANGED: u32 = WM_APP + 10;
+const ANALYSIS_CLOSED: u32 = WM_APP + 11;
+
+/// Route modeless analysis controls through the same dialog keyboard navigation.
+///
+/// # Safety
+/// Must run on the thread that owns the panel and its analysis window.
+pub unsafe fn dialog_message(panel: HWND, message: &MSG) -> bool {
+    unsafe {
+        if !IsWindow(Some(panel)).as_bool() {
+            return false;
+        }
+        let pointer = GetWindowLongPtrW(panel, GWLP_USERDATA) as *const State;
+        let analysis = pointer
+            .as_ref()
+            .map(|state| state.analysis_window)
+            .unwrap_or_default();
+        dialog_target(panel, analysis, message.hwnd)
+            .is_some_and(|target| IsDialogMessageW(target, message).as_bool())
+    }
+}
+unsafe fn dialog_target(panel: HWND, analysis: HWND, source: HWND) -> Option<HWND> {
+    unsafe {
+        [analysis, panel].into_iter().find(|&target| {
+            IsWindow(Some(target)).as_bool()
+                && (source == target || IsChild(target, source).as_bool())
+        })
+    }
+}
 struct Surface {
     dc: HDC,
     bitmap: HBITMAP,
@@ -135,6 +165,7 @@ struct State {
     theme: Theme,
     details_window: HWND,
     details_edit: HWND,
+    analysis_window: HWND,
 }
 impl Drop for State {
     fn drop(&mut self) {
@@ -208,6 +239,7 @@ pub fn open(shared: Arc<Mutex<Dashboard>>, sender: SyncSender<Command>) -> Resul
             surface: None,
             theme: Theme::new(),
             details_window: HWND::default(),
+            analysis_window: HWND::default(),
             details_edit: HWND::default(),
         });
         let raw = Box::into_raw(state);
@@ -679,6 +711,15 @@ unsafe fn setup(hwnd: HWND, s: &mut State) {
             WINDOW_STYLE(0),
             2,
         );
+        control(
+            hwnd,
+            s,
+            w!("BUTTON"),
+            labels.get("analysis_workspace"),
+            305,
+            WS_TABSTOP,
+            2,
+        );
         s.list = control(
             hwnd,
             s,
@@ -963,6 +1004,7 @@ unsafe fn layout(hwnd: HWND, s: &mut State) {
                         + 14;
                     (left, 76, (width - 18 - left).max(80), 24)
                 }
+                305 => (width - 230, 72, 212, 30),
                 300 => (18, 112, width - 36, 120),
                 610 => (18, 76, width - 36, 24),
                 600..=606 => {
@@ -1565,6 +1607,7 @@ unsafe fn config_changed(hwnd: HWND, s: &mut State) {
                 47 => Some("language"),
                 205 => Some("details"),
                 301 => Some("import_mangohud"),
+                305 => Some("analysis_workspace"),
                 302 => Some("copy_summary"),
                 303 => Some(if s.saved_png_until.is_some() {
                     "saved_png"
@@ -1789,7 +1832,7 @@ fn import_mangohud(config: Config, owner: usize) -> Result<Option<PathBuf>> {
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
         dialog.SetOptions(FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR)?;
         dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
-            pszName: w!("MangoHud CSV"),
+            pszName: w!("Frame capture CSV"),
             pszSpec: w!("*.csv"),
         }])?;
         if let Err(error) = dialog.Show(Some(HWND(owner as *mut _))) {
@@ -1802,7 +1845,7 @@ fn import_mangohud(config: Config, owner: usize) -> Result<Option<PathBuf>> {
         let path = raw.to_string();
         CoTaskMemFree(Some(raw.0.cast()));
         let path = PathBuf::from(path?);
-        Ok(Some(stutter_watch::mangohud::import(
+        Ok(Some(stutter_watch::capture_import::import(
             &path,
             &config.logs_dir,
             config.history.reserve_free_bytes,
@@ -2947,6 +2990,12 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                     config_changed(hwnd, s);
                     return LRESULT(0);
                 }
+                ANALYSIS_CLOSED => {
+                    if s.analysis_window.0 as usize == wp.0 {
+                        s.analysis_window = HWND::default();
+                    }
+                    return LRESULT(0);
+                }
                 WM_SIZE => {
                     layout(hwnd, s);
                     return LRESULT(0);
@@ -3084,6 +3133,27 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                             std::thread::spawn(move || {
                                 let _ = tx.send(import_mangohud(config, owner));
                             });
+                        }
+                        305 => {
+                            if IsWindow(Some(s.analysis_window)).as_bool() {
+                                let _ = SetForegroundWindow(s.analysis_window);
+                            } else {
+                                match workbench_window::open(
+                                    hwnd,
+                                    Arc::clone(&s.shared),
+                                    s.sender.clone(),
+                                ) {
+                                    Ok(window) => s.analysis_window = window,
+                                    Err(error) => {
+                                        let _ = MessageBoxW(
+                                            Some(hwnd),
+                                            PCWSTR(wide(&error.to_string()).as_ptr()),
+                                            PCWSTR(wide(s.text.get("operation_failed")).as_ptr()),
+                                            MB_OK | MB_ICONERROR,
+                                        );
+                                    }
+                                }
+                            }
                         }
                         302 => {
                             if let Some(insight) = &s.selected_insight {

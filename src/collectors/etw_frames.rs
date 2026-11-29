@@ -1,10 +1,14 @@
 use super::{
     dpc::{self, KernelData},
+    hard_faults,
     pdh::wide,
 };
 use crate::{
     config::Config,
-    model::{Frames, Process},
+    model::{
+        FrameCompleteness, FrameKind, FrameObservation, FrameSampling, FrameTimeBasis, Frames,
+        HardFaults, Process,
+    },
 };
 use anyhow::{Result, bail};
 use std::{
@@ -74,6 +78,11 @@ struct FrameState {
     dropped: u64,
     token_seen: bool,
     present_work: Option<f64>,
+    observations: VecDeque<FrameObservation>,
+    seen: HashSet<(u32, u64, i64, &'static str, u8)>,
+    seen_order: VecDeque<(u32, u64, i64, &'static str, u8)>,
+    observation_drops: u64,
+    dxgi_last: HashMap<u32, i64>,
 }
 
 struct Context {
@@ -86,6 +95,7 @@ struct Context {
     driver_threshold: f64,
     driver_events: bool,
     process_events: bool,
+    hard_faults: Option<Arc<Mutex<hard_faults::State>>>,
 }
 
 struct Session {
@@ -127,8 +137,13 @@ impl Session {
                     EVENT_TRACE_FLAG_DPC | EVENT_TRACE_FLAG_INTERRUPT | EVENT_TRACE_FLAG_IMAGE_LOAD
                 } else {
                     EVENT_TRACE_FLAG(0)
-                } | if context.process_events {
+                } | if context.process_events || context.hard_faults.is_some()
+                {
                     EVENT_TRACE_FLAG_PROCESS
+                } else {
+                    EVENT_TRACE_FLAG(0)
+                } | if context.hard_faults.is_some() {
+                    EVENT_TRACE_FLAG_THREAD | EVENT_TRACE_FLAG_MEMORY_HARD_FAULTS
                 } else {
                     EVENT_TRACE_FLAG(0)
                 };
@@ -274,7 +289,10 @@ pub struct Collector {
     pub kernel: Arc<Mutex<KernelData>>,
     _sessions: Vec<Session>,
     lost: Arc<AtomicU32>,
+    kernel_lost: Arc<AtomicU32>,
+    hard_faults: Option<Arc<Mutex<hard_faults::State>>>,
     freq: i64,
+    previous_lost: u32,
     pub status: String,
     pub kernel_status: String,
     pub warnings: Vec<String>,
@@ -282,6 +300,10 @@ pub struct Collector {
 impl Collector {
     pub fn pause(&mut self) {
         self._sessions.clear();
+        *self.frames.lock().unwrap_or_else(|p| p.into_inner()) = FrameState::default();
+        if let Some(state) = &self.hard_faults {
+            *state.lock().unwrap_or_else(|p| p.into_inner()) = hard_faults::State::default();
+        }
         self.status = "paused".into();
         self.kernel_status = "paused".into();
     }
@@ -293,13 +315,21 @@ impl Collector {
             KernelData::default()
         }));
         let lost = Arc::new(AtomicU32::new(0));
+        let kernel_lost = Arc::new(AtomicU32::new(0));
+        let hard_faults = config
+            .diagnostics
+            .hard_faults
+            .then(|| Arc::new(Mutex::new(hard_faults::State::default())));
         let freq = frequency();
         let mut this = Self {
             frames,
             kernel,
             _sessions: Vec::new(),
             lost,
+            kernel_lost,
+            hard_faults,
             freq,
+            previous_lost: 0,
             status: "disabled".into(),
             kernel_status: "disabled".into(),
             warnings: Vec::new(),
@@ -308,7 +338,12 @@ impl Collector {
         let utc_origin = crate::model::now_ms();
         for (enabled, is_kernel) in [
             (config.collection.frames, false),
-            (config.collection.dpc_events || config.collection.boot, true),
+            (
+                config.collection.dpc_events
+                    || config.collection.boot
+                    || config.diagnostics.hard_faults,
+                true,
+            ),
         ] {
             if !enabled {
                 continue;
@@ -316,13 +351,22 @@ impl Collector {
             let context = Box::new(Context {
                 frames: Arc::clone(&this.frames),
                 kernel: Arc::clone(&this.kernel),
-                lost: Arc::clone(&this.lost),
+                lost: Arc::clone(if is_kernel {
+                    &this.kernel_lost
+                } else {
+                    &this.lost
+                }),
                 freq,
                 qpc_origin,
                 utc_origin,
                 driver_threshold: config.driver_spike_ms,
                 driver_events: config.collection.dpc_events,
                 process_events: config.collection.boot,
+                hard_faults: if is_kernel {
+                    this.hard_faults.clone()
+                } else {
+                    None
+                },
             });
             let name = format!(
                 "stutter-watch-{}-{}-{}",
@@ -362,7 +406,23 @@ impl Collector {
         }
         this
     }
-    pub fn collect(&mut self, pid: u32, processes: &[Process]) -> Frames {
+    pub fn hard_faults(&mut self) -> HardFaults {
+        self.refresh_status();
+        let Some(state) = &self.hard_faults else {
+            return HardFaults {
+                status: "disabled".into(),
+                ..Default::default()
+            };
+        };
+        state.lock().unwrap_or_else(|p| p.into_inner()).drain(
+            &self.kernel_status,
+            self.kernel_lost.load(Ordering::Relaxed) as u64,
+        )
+    }
+    pub fn kernel_lost(&self) -> u64 {
+        self.kernel_lost.load(Ordering::Relaxed) as u64
+    }
+    fn refresh_status(&mut self) {
         for session in &self._sessions {
             let result = session.result.load(Ordering::Relaxed);
             if result != u32::MAX {
@@ -375,6 +435,9 @@ impl Collector {
                 }
             }
         }
+    }
+    pub fn collect(&mut self, pid: u32, processes: &[Process]) -> Frames {
+        self.refresh_status();
         let mut state = self.frames.lock().unwrap_or_else(|p| p.into_inner());
         if state.foreground != pid {
             state.foreground = pid;
@@ -384,12 +447,13 @@ impl Collector {
             state.token_seen = false;
             state.dropped = 0;
             state.present_work = None;
+            state.dxgi_last.clear();
         }
         let mut targets = HashSet::from([pid]);
         for _ in 0..8 {
             let old = targets.len();
             for p in processes {
-                if targets.contains(&p.parent_pid) {
+                if targets.len() < 256 && targets.contains(&p.parent_pid) {
                     targets.insert(p.pid);
                 }
             }
@@ -436,12 +500,78 @@ impl Collector {
         }
         output.dropped_frames = state.token_seen.then_some(state.dropped);
         output.present_work_ms = state.present_work.take();
+        output.observations = state.observations.drain(..).collect();
+        let new_lost = output.events_lost.saturating_sub(self.previous_lost) as u64;
+        self.previous_lost = output.events_lost;
+        if state.observation_drops > 0 || output.events_lost > 0 {
+            for observation in &mut output.observations {
+                observation.completeness = FrameCompleteness::Partial;
+            }
+        }
+        if let Some(first) = output.observations.first_mut() {
+            first.lost_events = new_lost.saturating_add(state.observation_drops);
+        }
+        state.observation_drops = 0;
         for chain in state.chains.values_mut() {
             chain.maximum = None;
         }
         state.dropped = 0;
         output
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn observe(
+    state: &mut FrameState,
+    context: &Context,
+    time: i64,
+    pid: u32,
+    stream: u64,
+    kind: FrameKind,
+    source: &'static str,
+    duration_ms: f64,
+) {
+    const LIMIT: usize = 16_384;
+    let tag = match kind {
+        FrameKind::PresentInterval => 0,
+        FrameKind::WorkDuration => 1,
+        FrameKind::DisplayInterval => 2,
+        FrameKind::CpuFrameInterval => 3,
+    };
+    let key = (pid, stream, time, source, tag);
+    if !duration_ms.is_finite() || duration_ms < 0.0 || !state.seen.insert(key) {
+        return;
+    }
+    state.seen_order.push_back(key);
+    while state.seen_order.len() > LIMIT {
+        if let Some(old) = state.seen_order.pop_front() {
+            state.seen.remove(&old);
+        }
+    }
+    if state.observations.len() >= LIMIT {
+        state.observations.pop_front();
+        state.observation_drops += 1;
+    }
+    let lost = context.lost.load(Ordering::Relaxed) as u64;
+    state.observations.push_back(FrameObservation {
+        timestamp_ms: context.utc_origin as f64
+            + (time - context.qpc_origin) as f64 * 1000.0 / context.freq as f64,
+        time_basis: FrameTimeBasis::UnixEpoch,
+        source: source.into(),
+        process_id: Some(pid),
+        stream_id: Some(format!("{source}:{stream:x}")),
+        kind,
+        duration_ms,
+        completeness: if lost == 0 {
+            FrameCompleteness::Complete
+        } else {
+            FrameCompleteness::Partial
+        },
+        lost_events: 0,
+        utc_anchor_ms: None,
+        sampling: FrameSampling::PerFrame,
+        jank_type: None,
+    });
 }
 
 fn tail_fps(times: &[f64], fraction: f64) -> Option<f64> {
@@ -477,6 +607,14 @@ unsafe extern "system" fn callback(record: *mut EVENT_RECORD) {
     if h.ProviderId != DXGI && h.ProviderId != DWM && h.ProviderId != DXGK && h.ProviderId != WIN32K
     {
         // Providers are enabled independently; do not decode unselected event groups.
+        if let Some(state) = &context.hard_faults {
+            state.lock().unwrap_or_else(|p| p.into_inner()).event(
+                event,
+                context.freq,
+                context.qpc_origin,
+                context.utc_origin,
+            );
+        }
         if !context.driver_events && !context.process_events {
             return;
         }
@@ -508,6 +646,16 @@ unsafe extern "system" fn callback(record: *mut EVENT_RECORD) {
             let ms = (time - start) as f64 * 1000.0 / context.freq as f64;
             if ms >= 0.0 {
                 state.dwm_work = Some(state.dwm_work.unwrap_or(0.0).max(ms));
+                observe(
+                    &mut state,
+                    context,
+                    time,
+                    h.ProcessId,
+                    h.ThreadId as u64,
+                    FrameKind::WorkDuration,
+                    "etw_dwm_work",
+                    ms,
+                );
             }
         }
         return;
@@ -545,22 +693,53 @@ unsafe extern "system" fn callback(record: *mut EVENT_RECORD) {
             let work = (time - start.time) as f64 * 1000.0 / context.freq as f64;
             if (0.0..60_000.0).contains(&work) {
                 state.present_work = Some(state.present_work.unwrap_or(0.0).max(work));
+                observe(
+                    &mut state,
+                    context,
+                    time,
+                    start.pid,
+                    start.chain,
+                    FrameKind::WorkDuration,
+                    "etw_dxgi_present_work",
+                    work,
+                );
             }
             if state.chains.len() >= 8 && !state.chains.contains_key(&(start.pid, start.chain)) {
                 state.chains.clear();
             }
-            let chain = state.chains.entry((start.pid, start.chain)).or_default();
-            chain.source = "DXGI";
-            if chain.last > 0 {
-                let ms = (start.time - chain.last) as f64 * 1000.0 / context.freq as f64;
+            if state.dxgi_last.len() >= 256 && !state.dxgi_last.contains_key(&start.pid) {
+                state.dxgi_last.clear();
+            }
+            state.dxgi_last.insert(start.pid, time);
+            let last = state
+                .chains
+                .get(&(start.pid, start.chain))
+                .map(|c| c.last)
+                .unwrap_or(0);
+            if last > 0 {
+                let ms = (start.time - last) as f64 * 1000.0 / context.freq as f64;
                 if ms > 0.0 {
+                    observe(
+                        &mut state,
+                        context,
+                        start.time,
+                        start.pid,
+                        start.chain,
+                        FrameKind::PresentInterval,
+                        "etw_dxgi_present",
+                        ms,
+                    );
+                    let chain = state.chains.entry((start.pid, start.chain)).or_default();
                     chain.times.push_back((time, ms));
                     chain.maximum = Some(chain.maximum.unwrap_or(0.0).max(ms));
                 }
+                let chain = state.chains.entry((start.pid, start.chain)).or_default();
                 while chain.times.len() > 4096 {
                     chain.times.pop_front();
                 }
             }
+            let chain = state.chains.entry((start.pid, start.chain)).or_default();
+            chain.source = "DXGI";
             chain.last = start.time;
         }
     } else if h.ProviderId == DXGK && id == 184 && state.targets.contains(&h.ProcessId) {
@@ -568,13 +747,45 @@ unsafe extern "system" fn callback(record: *mut EVENT_RECORD) {
         // This still measures submission cadence, not confirmed scan-out.
         if let Some(window) = property_u64(event, "hWindow") {
             let key = (h.ProcessId, window);
+            if state
+                .dxgi_last
+                .get(&h.ProcessId)
+                .is_some_and(|last| time - *last < context.freq * 2)
+            {
+                if let Some(chain) = state.chains.get_mut(&key)
+                    && chain.source != "DXGI"
+                {
+                    chain.last = 0;
+                }
+                return;
+            }
+            if state
+                .chains
+                .get(&key)
+                .is_some_and(|chain| chain.source == "DXGI")
+            {
+                return;
+            }
             if state.chains.len() >= 8 && !state.chains.contains_key(&key) {
                 return;
             }
-            let chain = state.chains.entry(key).or_default();
-            if chain.source == "DXGI" {
-                return;
+            let last = state.chains.get(&key).map(|c| c.last).unwrap_or(0);
+            if last > 0 {
+                let ms = (time - last) as f64 * 1000.0 / context.freq as f64;
+                if ms > 0.0 {
+                    observe(
+                        &mut state,
+                        context,
+                        time,
+                        h.ProcessId,
+                        window,
+                        FrameKind::PresentInterval,
+                        "etw_dxgkrnl_present",
+                        ms,
+                    );
+                }
             }
+            let chain = state.chains.entry(key).or_default();
             chain.source = "DxgKrnl";
             if chain.last > 0 {
                 let ms = (time - chain.last) as f64 * 1000.0 / context.freq as f64;
@@ -723,6 +934,7 @@ mod tests {
             driver_threshold: 2.0,
             driver_events: true,
             process_events: true,
+            hard_faults: None,
         };
         let mut start = Vec::new();
         start.extend_from_slice(&1234u64.to_le_bytes());
@@ -755,6 +967,22 @@ mod tests {
         let chain = &state.chains[&(123, 1234)];
         assert_eq!(chain.maximum, Some(116.0));
         assert_eq!(chain.times.len(), 2);
+        assert_eq!(state.observations.len(), 5);
+        assert_eq!(
+            state
+                .observations
+                .iter()
+                .filter(|o| o.kind == FrameKind::PresentInterval)
+                .map(|o| o.duration_ms)
+                .collect::<Vec<_>>(),
+            vec![16.0, 116.0]
+        );
+        assert!(
+            state
+                .observations
+                .iter()
+                .all(|o| o.time_basis == FrameTimeBasis::UnixEpoch && o.process_id == Some(123))
+        );
         drop(state);
         start[8..12].copy_from_slice(&1u32.to_le_bytes());
         event.EventHeader.EventDescriptor.Id = 42;
@@ -764,6 +992,71 @@ mod tests {
             callback(&mut event);
         }
         assert!(frames.lock().unwrap().starts.is_empty());
+    }
+
+    #[test]
+    fn raw_observations_are_unique_bounded_and_drain_once() {
+        let mut config = Config::default();
+        config.collection.set_flags([false; 14]);
+        let mut collector = Collector::new(&config);
+        let context = Context {
+            frames: Arc::clone(&collector.frames),
+            kernel: Arc::clone(&collector.kernel),
+            lost: Arc::clone(&collector.lost),
+            freq: 1000,
+            qpc_origin: 100,
+            utc_origin: 1_000_000,
+            driver_threshold: 2.0,
+            driver_events: false,
+            process_events: false,
+            hard_faults: None,
+        };
+        let mut state = collector.frames.lock().unwrap();
+        for time in 0..16_400 {
+            observe(
+                &mut state,
+                &context,
+                time,
+                123,
+                7,
+                FrameKind::PresentInterval,
+                "fixture",
+                16.0,
+            );
+            observe(
+                &mut state,
+                &context,
+                time,
+                123,
+                7,
+                FrameKind::PresentInterval,
+                "fixture",
+                16.0,
+            );
+        }
+        assert_eq!(state.observations.len(), 16_384);
+        assert_eq!(state.observation_drops, 16);
+        drop(state);
+        let first = collector.collect(123, &[]);
+        assert_eq!(first.observations.len(), 16_384);
+        assert_eq!(first.observations.last().unwrap().timestamp_ms, 1_016_299.0);
+        assert!(
+            first
+                .observations
+                .iter()
+                .all(|o| o.completeness == FrameCompleteness::Partial)
+        );
+        assert_eq!(
+            first
+                .observations
+                .iter()
+                .map(|o| o.lost_events)
+                .sum::<u64>(),
+            16
+        );
+        assert!(collector.collect(123, &[]).observations.is_empty());
+        collector.pause();
+        assert!(collector.frames.lock().unwrap().seen.is_empty());
     }
 
     #[test]

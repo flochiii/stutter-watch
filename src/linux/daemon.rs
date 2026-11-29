@@ -159,6 +159,7 @@ pub fn run(config: Config, path: &Path, seconds: Option<u64>, no_tray: bool) -> 
                             alerts: 0,
                         });
                         if paused {
+                            sampler.pause();
                             detector.shutdown_snapshot();
                             detector.clear_history();
                         }
@@ -179,6 +180,7 @@ pub fn run(config: Config, path: &Path, seconds: Option<u64>, no_tray: bool) -> 
                         store.samples(std::mem::take(&mut batch));
                         store.barrier()?;
                         c = replacement;
+                        sampler.pause();
                         store.configure(&c);
                         observed_start = Instant::now();
                         detector = Detector::new(&c);
