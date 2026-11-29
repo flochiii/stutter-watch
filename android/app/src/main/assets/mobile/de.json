@@ -93,5 +93,6 @@
   "trace_files": "Detaillierte Aufnahmen",
   "frame_count": "Bilder",
   "max_frame_duration": "Längstes Bild, ms",
-  "no_recorded_frames": "Keine Bilder aufgezeichnet"
+  "no_recorded_frames": "Keine Bilder aufgezeichnet",
+  "trace_waiting_memory": "Analyse pausiert: wenig freier Speicher"
 }

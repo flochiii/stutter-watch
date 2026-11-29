@@ -93,5 +93,6 @@
   "trace_files": "Detailed recordings",
   "frame_count": "Frames",
   "max_frame_duration": "Longest frame, ms",
-  "no_recorded_frames": "No frames recorded"
+  "no_recorded_frames": "No frames recorded",
+  "trace_waiting_memory": "Analysis paused: low memory"
 }

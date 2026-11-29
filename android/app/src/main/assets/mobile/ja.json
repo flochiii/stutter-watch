@@ -93,5 +93,6 @@
   "trace_files": "詳細記録",
   "frame_count": "フレーム数",
   "max_frame_duration": "最長フレーム、ms",
-  "no_recorded_frames": "記録されたフレームはありません"
+  "no_recorded_frames": "記録されたフレームはありません",
+  "trace_waiting_memory": "メモリ不足のため解析を保留"
 }

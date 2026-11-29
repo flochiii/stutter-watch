@@ -93,5 +93,6 @@
   "trace_files": "Подробные записи",
   "frame_count": "Кадры",
   "max_frame_duration": "Самый долгий кадр, мс",
-  "no_recorded_frames": "Кадры не записаны"
+  "no_recorded_frames": "Кадры не записаны",
+  "trace_waiting_memory": "Анализ отложен: мало свободной памяти"
 }

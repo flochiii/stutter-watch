@@ -92,8 +92,11 @@ jobs:
             ~/.gradle/caches
             ~/.gradle/wrapper
           key: android-emulator-${{ matrix.api }}-${{ hashFiles('Cargo.lock', 'android/**/*.gradle.kts') }}
+          restore-keys: android-emulator-${{ matrix.api }}-
       - name: Build emulator app and integration tests
         run: android/gradlew -p android -PandroidAbis=x86_64 :app:assembleUniversalDebug :app:assembleUniversalDebugAndroidTest --console=plain
+      - name: Release build memory before device checks
+        run: android/gradlew -p android --stop
       - name: Enable runner virtualization
         run: sudo chmod a+rw /dev/kvm
       - name: Exercise recording lifecycle and packaged analyzer
@@ -102,7 +105,7 @@ jobs:
           api-level: ${{ matrix.api }}
           target: ${{ matrix.image }}
           arch: x86_64
-          ram-size: 2048M
+          ram-size: 4096M
           disable-animations: true
           emulator-options: -no-window -no-snapshot -gpu swiftshader_indirect -noaudio -no-boot-anim
           script: |

@@ -93,5 +93,6 @@
   "trace_files": "Szczegółowe zapisy",
   "frame_count": "Klatki",
   "max_frame_duration": "Najdłuższa klatka, ms",
-  "no_recorded_frames": "Nie zarejestrowano klatek"
+  "no_recorded_frames": "Nie zarejestrowano klatek",
+  "trace_waiting_memory": "Analiza wstrzymana: mało wolnej pamięci"
 }

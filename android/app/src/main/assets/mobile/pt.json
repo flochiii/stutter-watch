@@ -93,5 +93,6 @@
   "trace_files": "Gravações detalhadas",
   "frame_count": "Quadros",
   "max_frame_duration": "Quadro mais longo, ms",
-  "no_recorded_frames": "Nenhum quadro registrado"
+  "no_recorded_frames": "Nenhum quadro registrado",
+  "trace_waiting_memory": "Análise em espera: pouca memória livre"
 }

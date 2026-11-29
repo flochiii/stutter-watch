@@ -13,6 +13,12 @@ import java.util.zip.GZIPOutputStream
 
 /** One bounded, app-UID analysis process at a time. Recording never waits for analysis. */
 object TraceArchive {
+    private class DeferredAnalysis : Exception()
+    private fun canAnalyze(context: Context): Boolean {
+        val memory=android.app.ActivityManager.MemoryInfo()
+        context.getSystemService(android.app.ActivityManager::class.java).getMemoryInfo(memory)
+        return !memory.lowMemory && memory.availMem>=512L*1024*1024
+    }
     private val active=ConcurrentHashMap.newKeySet<String>()
     fun started(file: File) { active.add(file.absolutePath) }
     fun stopped(file: File) { active.remove(file.absolutePath) }
@@ -62,6 +68,8 @@ object TraceArchive {
                 meta.put("file", archive.name).put("bytes", archive.length()).put("analysis_state", "trace_processing")
                 write(metaFile, meta); refresh(context)
                 meta.put("analysis", analyze(context, archive)).put("analysis_state", "complete").remove("analysis_error")
+            } catch (_: DeferredAnalysis) {
+                meta.put("analysis_state","trace_waiting_memory").remove("analysis_error")
             } catch (error: Exception) {
                 meta.put("analysis_state", "trace_error").put("analysis_error", error.javaClass.simpleName)
             } finally {
@@ -110,6 +118,7 @@ object TraceArchive {
         } finally { temporary.delete() }
     }
     private fun analyze(context: Context, file: File): JSONObject {
+        if(!canAnalyze(context)) throw DeferredAnalysis()
         val executable = File(context.applicationInfo.nativeLibraryDir, "libperfetto_processor.so")
         check(executable.canExecute()) { "Trace processor unavailable" }
         val sql = """
@@ -170,6 +179,16 @@ object TraceArchive {
             .sortedByDescending { it.name }.take(32).forEach { file ->
                 val meta = runCatching { JSONObject(File(file.path.removeSuffix(".gz") + ".meta.json").readText()) }.getOrNull()
                 if (meta?.optJSONObject("analysis") == null) enqueue(context.applicationContext, file)
+            }
+    }
+    fun retryDeferred(context: Context) {
+        if(!canAnalyze(context)) return
+        context.filesDir.resolve("traces").listFiles().orEmpty()
+            .filter {it.name.endsWith(".meta.json")}.sortedByDescending {it.name}.take(32)
+            .firstOrNull {runCatching {JSONObject(it.readText()).optString("analysis_state")=="trace_waiting_memory" && !busy(File(it.path.removeSuffix(".meta.json")))}.getOrDefault(false)}
+            ?.let { meta ->
+                val file=File(meta.path.removeSuffix(".meta.json")+".gz")
+                if(file.isFile) enqueue(context.applicationContext,file)
             }
     }
     fun recoverInterrupted(context: Context) {

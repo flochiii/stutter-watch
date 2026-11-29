@@ -13,7 +13,7 @@ Start recording explicitly. The notification provides Mark, Pause and Stop. Eco 
 
 The app uses no account and does not upload recordings. Detailed system traces can contain app and process names. Root is optional; Stutter Watch does not root or modify a phone.
 
-Detailed recordings are saved in bounded segments, compressed without losing measurements and analyzed on the phone. Incidents lists the recorded frames, late frames and longest frame. FrameTimeline measurements require Android 12 or newer and may be absent when no app is producing frames. Mark protects the available 30 seconds before and 10 seconds after the event. Interrupted captures remain available and are labeled incomplete.
+Detailed recordings are saved in bounded segments, compressed without losing measurements and analyzed on the phone. Incidents lists the recorded frames, late frames and longest frame. Analysis waits when free memory is low; recording continues. FrameTimeline measurements require Android 12 or newer and may be absent when no app is producing frames. Mark protects the available 30 seconds before and 10 seconds after the event. Interrupted captures remain available and are labeled incomplete.
 
 The history limit covers ordinary measurements and detailed recordings together. Protected incidents are kept separately. Recording stops writing detailed traces when free storage is low.
 

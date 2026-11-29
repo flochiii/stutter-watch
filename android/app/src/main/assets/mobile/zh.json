@@ -93,5 +93,6 @@
   "trace_files": "详细记录",
   "frame_count": "帧数",
   "max_frame_duration": "最长帧耗时，毫秒",
-  "no_recorded_frames": "未记录到帧"
+  "no_recorded_frames": "未记录到帧",
+  "trace_waiting_memory": "分析已暂停：可用内存不足"
 }

@@ -93,5 +93,6 @@
   "trace_files": "Enregistrements détaillés",
   "frame_count": "Images",
   "max_frame_duration": "Image la plus longue, ms",
-  "no_recorded_frames": "Aucune image enregistrée"
+  "no_recorded_frames": "Aucune image enregistrée",
+  "trace_waiting_memory": "Analyse en attente : mémoire insuffisante"
 }

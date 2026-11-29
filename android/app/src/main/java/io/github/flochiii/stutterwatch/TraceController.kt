@@ -27,6 +27,7 @@ class TraceController(private val context: Context) {
         if(SystemClock.elapsedRealtime()-maintainedAt>=5000) {
             maintainedAt=SystemClock.elapsedRealtime()
             TraceArchive.recoverInterrupted(context)
+            TraceArchive.retryDeferred(context)
             maintain()
             NativeCore.configure(context)
             TraceArchive.refresh(context)

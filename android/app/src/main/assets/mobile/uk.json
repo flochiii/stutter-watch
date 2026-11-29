@@ -93,5 +93,6 @@
   "trace_files": "Докладні записи",
   "frame_count": "Кадри",
   "max_frame_duration": "Найдовший кадр, мс",
-  "no_recorded_frames": "Кадри не записано"
+  "no_recorded_frames": "Кадри не записано",
+  "trace_waiting_memory": "Аналіз відкладено: мало вільної пам’яті"
 }
