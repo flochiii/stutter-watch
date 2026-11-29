@@ -162,20 +162,6 @@ class MainActivity : ComponentActivity() {
                         MonitorCharts(detail.optJSONArray("points") ?: JSONArray(),tr,prefs,state,Modifier.weight(1f))
                     } else LazyColumn(Modifier.weight(1f)) {
                         if(state.incidents.length()==0 && state.traces.length()==0) item { Text(tr["empty"],modifier=Modifier.padding(vertical=16.dp),color=Ink.copy(alpha=.65f)) }
-                        if(state.traces.length()>0) item { Section(tr["trace_files"]) }
-                        items((0 until state.traces.length()).map {state.traces.getJSONObject(it)},key={"trace:"+it.getString("id")}) { trace ->
-                            val analysis=trace.optJSONObject("analysis")
-                            Column(Modifier.fillMaxWidth().padding(vertical=12.dp)) {
-                                Text(time(trace.optLong("timestamp")),color=Blue)
-                                Text(tr[if(trace.optBoolean("protected") && !trace.optBoolean("window_complete",true)) "provisional" else if(trace.optBoolean("complete")) "complete" else "trace_incomplete"],fontSize=12.sp,color=Ink.copy(alpha=.7f))
-                                if(analysis!=null && analysis.optLong("frames")>0) {
-                                    Text("${tr["frame_count"]}: ${analysis.optLong("frames")} · ${tr["android_frame_jank"]}: ${analysis.optLong("late")}",fontSize=12.sp)
-                                    val maximum=analysis.optDouble("max_frame_ms")
-                                    Text("${tr["max_frame_duration"]}: ${format(maximum)}",fontSize=12.sp,color=if(maximum>=100) Red else Ink)
-                                } else Text(tr[if(analysis!=null) "no_recorded_frames" else trace.optString("analysis_state","trace_processing")],fontSize=12.sp,color=Ink.copy(alpha=.7f))
-                            }
-                            HorizontalDivider(color=Line)
-                        }
                         if(state.incidents.length()>0) item { Section(tr["incidents"]) }
                         items((0 until state.incidents.length()).map { state.incidents.getJSONObject(it) },key={it.getString("id")}) { incident ->
                             Column(Modifier.fillMaxWidth().clickable { MonitorRuntime.selectIncident(incident.getString("id")) }.padding(vertical=12.dp)) {
@@ -183,6 +169,21 @@ class MainActivity : ComponentActivity() {
                                 val reason=incident.optJSONArray("triggers")?.optJSONObject(0)?.optString("reason").orEmpty()
                                 Text(tr[if(reason=="manual_mark") "event_manual" else if(reason=="memory_pressure") "event_memory" else reason])
                                 Text(tr[if(incident.optBoolean("complete")) "complete" else "provisional"],fontSize=12.sp,color=Ink.copy(alpha=.65f))
+                            }
+                            HorizontalDivider(color=Line)
+                        }
+                        if(state.traces.length()>0) item { Section(tr["trace_files"]) }
+                        items((0 until state.traces.length()).map {state.traces.getJSONObject(it)},key={"trace:"+it.getString("id")}) { trace ->
+                            val analysis=trace.optJSONObject("analysis")
+                            Column(Modifier.fillMaxWidth().padding(vertical=12.dp)) {
+                                Text(time(trace.optLong("timestamp")),color=Blue)
+                                Text(tr[if(trace.optBoolean("protected") && !trace.optBoolean("window_complete",true)) "provisional" else if(trace.optBoolean("complete")) "complete" else "trace_incomplete"],fontSize=12.sp,color=Ink.copy(alpha=.7f))
+                                if(trace.optBoolean("protected")) Text(tr["protected_capture"],fontSize=12.sp,color=Blue)
+                                if(analysis!=null && analysis.optLong("frames")>0) {
+                                    Text("${tr["frame_count"]}: ${analysis.optLong("frames")} · ${tr["android_frame_jank"]}: ${analysis.optLong("late")}",fontSize=12.sp)
+                                    val maximum=analysis.optDouble("max_frame_ms")
+                                    Text("${tr["max_frame_duration"]}: ${format(maximum)}",fontSize=12.sp,color=if(maximum>=100) Red else Ink)
+                                } else Text(tr[if(analysis!=null) "no_recorded_frames" else trace.optString("analysis_state","trace_processing")],fontSize=12.sp,color=Ink.copy(alpha=.7f))
                             }
                             HorizontalDivider(color=Line)
                         }
@@ -201,6 +202,9 @@ class MainActivity : ComponentActivity() {
                         if(enabled && !android.provider.Settings.canDrawOverlays(context)) context.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,Uri.parse("package:${context.packageName}")))
                         save(prefs.copy(overlay=enabled))
                     }) { information="overlay_permission" } }
+                    if(prefs.overlay && !android.provider.Settings.canDrawOverlays(context)) item {
+                        Control(tr["overlay_permission"]) { context.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,Uri.parse("package:${context.packageName}"))) }
+                    }
                     item { SourceRow(tr["fps"],prefs.overlayFps,{save(prefs.copy(overlayFps=it))}) { information="frames_help" } }
                     item { SourceRow("CPU",prefs.overlayCpu,{save(prefs.copy(overlayCpu=it))}) { information="cpu_help" } }
                     item { SourceRow("RAM",prefs.overlayRam,{save(prefs.copy(overlayRam=it))}) { information="memory_help" } }
