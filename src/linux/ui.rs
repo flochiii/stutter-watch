@@ -1034,10 +1034,10 @@ impl eframe::App for App {
                         self.incident_card_rect = Some(rect.expand(8.0));
                     }
                     if self.page == 2 && self.card_preview_open {
-                        let screen = root.ctx().content_rect();
-                        egui::Area::new(egui::Id::new("card_preview_backdrop"))
+                        let screen = ui.ctx().content_rect();
+                        egui::Area::new(egui::Id::unique("card_preview_backdrop"))
                             .fixed_pos(screen.min)
-                            .show(root.ctx(), |ui| {
+                            .show(ui.ctx(), |ui| {
                                 let (rect, _) = ui.allocate_exact_size(
                                     screen.size(),
                                     egui::Sense::hover(),
@@ -1048,9 +1048,9 @@ impl eframe::App for App {
                                     Color32::from_rgba_unmultiplied(10, 12, 16, 175),
                                 );
                             });
-                        let card_resp = egui::Area::new(egui::Id::new("card_preview_modal"))
+                        let card_resp = egui::Area::new(egui::Id::unique("card_preview_modal"))
                             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                            .show(root.ctx(), |ui| {
+                            .show(ui.ctx(), |ui| {
                                 egui::Frame::default()
                                     .fill(color(design::BACKGROUND))
                                     .stroke(Stroke::new(1.5, color(design::BORDER)))
