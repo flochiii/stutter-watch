@@ -6,7 +6,14 @@ import subprocess
 
 root=Path(__file__).resolve().parents[1]
 metadata=json.loads(subprocess.check_output(["cargo","metadata","--locked","--no-deps","--format-version","1"],cwd=root))
-version=next(p["version"] for p in metadata["packages"] if p["name"]=="stutter-watch")
+pkg=next(p for p in metadata["packages"] if p["name"]=="stutter-watch")
+android_pkg=next(p for p in metadata["packages"] if p["name"]=="stutter-watch-android")
+version=pkg["version"]
+if pkg.get("license")!="GPL-3.0-only" or android_pkg.get("license")!="GPL-3.0-only":
+    raise RuntimeError("Cargo package licenses must be GPL-3.0-only")
+license_text=(root/"LICENSE").read_text("utf-8")
+if "GNU GENERAL PUBLIC LICENSE" not in license_text or "Version 3, 29 June 2007" not in license_text:
+    raise RuntimeError("LICENSE must contain GNU General Public License v3.0")
 candidate=os.environ.get("CANDIDATE", "false")=="true"
 if os.environ.get("GITHUB_EVENT_NAME")=="push" and os.environ.get("GITHUB_REF_NAME")!="v"+version:
     raise RuntimeError("Tag must match the Cargo package version")

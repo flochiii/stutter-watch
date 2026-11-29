@@ -35,4 +35,4 @@ Explain the observed problem, resulting behavior, and verification. Add a focuse
 
 Update every catalog in `locales/` when changing a user-facing string; the catalog test checks matching keys. Language review is welcome even without a code change.
 
-Contributions use the project's [PolyForm Noncommercial License 1.0.0](LICENSE). Submit only material you have the right to provide under these terms. Third-party source or assets need compatible licensing and attribution. Be respectful, stay on the technical issue, and do not post personal information.
+Contributions use the project's [GNU General Public License v3.0](LICENSE) (`GPL-3.0-only`). Submit only material you have the right to provide under these terms. Third-party source or assets need compatible licensing and attribution. Be respectful, stay on the technical issue, and do not post personal information.

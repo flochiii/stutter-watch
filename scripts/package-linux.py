@@ -66,7 +66,7 @@ def main():
         inventory = notices.inventory(ROOT, docs, TARGET)
         build = {"product": "Stutter Watch", "version": version, "commit": commit, "target": TARGET,
                  "rustc": command("rustc", "--version"), "exe_sha256": hashlib.sha256(exe.read_bytes()).hexdigest(),
-                 "glibc_minimum": "2.35", "license": "PolyForm-Noncommercial-1.0.0",
+                 "glibc_minimum": "2.35", "license": "GPL-3.0-only",
                  "source": f"https://github.com/flochiii/stutter-watch/tree/{commit}", "dependencies": len(inventory)}
         (docs / "BUILD.json").write_text(json.dumps(build, indent=2)+"\n")
         # Set package modes explicitly: application runtime uses umask 077,
@@ -91,7 +91,7 @@ def main():
 Version: {version}
 Release: 1
 Summary: Local desktop stutter recorder and incident charts
-License: PolyForm-Noncommercial-1.0.0
+License: GPL-3.0-only
 URL: https://github.com/flochiii/stutter-watch
 BuildArch: x86_64
 Requires: glibc >= 2.35, libX11, libxkbcommon, libxkbcommon-x11, libwayland-client, libwayland-cursor, libwayland-egl, libglvnd-egl, libglvnd-glx

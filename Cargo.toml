@@ -3,12 +3,12 @@ name = "stutter-watch"
 version = "0.2.0"
 edition = "2024"
 rust-version = "1.97"
-description = "Desktop stutter recorder with local charts, protected incident captures, and selectable ETW telemetry"
-license = "PolyForm-Noncommercial-1.0.0"
+description = "Cross-platform stutter recorder with local charts, protected incident captures, and system telemetry"
+license = "GPL-3.0-only"
 repository = "https://github.com/flochiii/stutter-watch"
 readme = "README.md"
-keywords = ["windows", "stutter", "etw", "diagnostics", "performance"]
-categories = ["command-line-utilities"]
+keywords = ["diagnostics", "frametime", "latency", "linux", "windows"]
+categories = ["gui", "development-tools::profiling", "command-line-utilities"]
 
 [workspace]
 members = ["android/native"]
@@ -34,7 +34,7 @@ libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
-eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+eframe = { version = "0.37", default-features = false, features = ["glow", "wayland", "x11"] }
 ksni = "0.3"
 ashpd = { version = "0.13", default-features = false, features = ["tokio", "global_shortcuts", "file_chooser"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }

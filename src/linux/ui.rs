@@ -98,11 +98,21 @@ pub fn run(path: &Path) -> Result<()> {
                     FontId::proportional(design::BODY_SIZE as f32),
                 );
             });
-            let mut fonts = egui::FontDefinitions::default();
+            let mut fonts = egui::FontDefinitions::empty();
             fonts.font_data.insert(
-                "Ubuntu-Light".into(),
+                "noto-sans".into(),
                 Arc::new(egui::FontData::from_static(design::LATIN_FONT)),
             );
+            fonts
+                .families
+                .entry(egui::FontFamily::Proportional)
+                .or_default()
+                .push("noto-sans".into());
+            fonts
+                .families
+                .entry(egui::FontFamily::Monospace)
+                .or_default()
+                .push("noto-sans".into());
             for (name, bytes) in [
                 ("cjk-sc", design::CJK_SC_FONT),
                 ("cjk-jp", design::CJK_JP_FONT),
@@ -110,11 +120,9 @@ pub fn run(path: &Path) -> Result<()> {
                 fonts
                     .font_data
                     .insert(name.into(), Arc::new(egui::FontData::from_static(bytes)));
-                fonts
-                    .families
-                    .entry(egui::FontFamily::Proportional)
-                    .or_default()
-                    .push(name.into());
+                for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                    fonts.families.entry(family).or_default().push(name.into());
+                }
             }
             cc.egui_ctx.set_fonts(fonts);
             let data = Arc::new(Mutex::new(None));

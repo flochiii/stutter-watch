@@ -7,7 +7,7 @@
   <a href="https://github.com/flochiii/stutter-watch/actions/workflows/linux.yml"><img src="https://github.com/flochiii/stutter-watch/actions/workflows/linux.yml/badge.svg?branch=main" alt="Linux CI"></a>
   <a href="https://github.com/flochiii/stutter-watch/releases"><img src="https://img.shields.io/github/v/release/flochiii/stutter-watch" alt="Release"></a>
   <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-1.97.1-orange?logo=rust" alt="Rust 1.97.1"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-PolyForm%20Noncommercial-6a9ed8" alt="License"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPLv3-6a9ed8" alt="License"></a>
 </p>
 
 <p align="center">
@@ -49,4 +49,4 @@ cargo build --locked --release
 
 ## License
 
-[PolyForm Noncommercial 1.0.0](LICENSE). Commercial use outside the license's permitted purposes requires permission. Dependencies retain their [own licenses](THIRD_PARTY_NOTICES.md).
+[GNU General Public License v3.0](LICENSE) (`GPL-3.0-only`). Dependencies retain their [own licenses](THIRD_PARTY_NOTICES.md).

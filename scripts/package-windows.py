@@ -119,7 +119,7 @@ def main():
         build = {"product": "Stutter Watch", "version": version, "commit": commit,
                  "target": TARGET, "rustc": command("rustc", "--version"),
                  "crt": "static", "exe_sha256": hashlib.sha256(data).hexdigest(),
-                 "license": "PolyForm-Noncommercial-1.0.0",
+                 "license": "GPL-3.0-only",
                  "source": f"https://github.com/flochiii/stutter-watch/tree/{commit}"}
         (stage / "BUILD.json").write_text(json.dumps(build, indent=2) + "\n", encoding="utf-8")
         # Registry archives can carry Unix-epoch mtimes, outside ZIP's date range.

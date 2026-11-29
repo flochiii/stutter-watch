@@ -45,4 +45,4 @@ For Task Scheduler startup or notification identity, keep the executable in a st
 
 Yellow indicates load pressure; red indicates measured delays or critical resource signals. An incident does not prove the cause of a visible freeze. Source availability depends on hardware, drivers, and Windows permissions. This package is for Windows x64; see the [Linux guide](LINUX.md) for Linux packages. ARM64 builds are not provided.
 
-Stutter Watch uses **PolyForm Noncommercial License 1.0.0**; see `LICENSE`. Dependencies retain their own terms in `THIRD_PARTY_NOTICES.md` and `licenses/`. The inventory includes normal and build dependencies for this target, plus Rust library notices; development-only test/probe packages are excluded.
+Stutter Watch uses the **GNU General Public License v3.0** (`GPL-3.0-only`); see `LICENSE`. Dependencies retain their own terms in `THIRD_PARTY_NOTICES.md` and `licenses/`. The inventory includes normal and build dependencies for this target, plus Rust library notices; development-only test/probe packages are excluded.
