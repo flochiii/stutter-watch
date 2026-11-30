@@ -212,8 +212,15 @@ impl SessionLibrary {
                     .scene
                     .as_ref()
                     .is_none_or(|v| metadata.scenes.iter().any(|s| s.eq_ignore_ascii_case(v)));
+            let when = chrono::DateTime::from_timestamp_millis(modified_ms as i64)
+                .map(|dt| {
+                    dt.with_timezone(&chrono::Local)
+                        .format("%Y-%m-%d %m-%d %H:%M:%S")
+                        .to_string()
+                })
+                .unwrap_or_default();
             let searchable = format!(
-                "{} {} {} {} {} {} {} {}",
+                "{} {} {} {} {} {} {} {} {} {}",
                 metadata.name,
                 metadata.target,
                 metadata.notes,
@@ -221,7 +228,9 @@ impl SessionLibrary {
                 metadata.hardware,
                 metadata.os,
                 metadata.driver,
-                metadata.power_mode
+                metadata.power_mode,
+                when,
+                summary
             )
             .to_lowercase();
             if matches && (query.is_empty() || searchable.contains(&query)) {

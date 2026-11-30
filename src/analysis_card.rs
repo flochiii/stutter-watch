@@ -80,7 +80,7 @@ pub fn render_for_language(report: &str, result: &Value, language: &str) -> Resu
             break;
         }
     }
-    let height = (410 + (rows.len().min(48) as u32 + 2) * 30).max(460);
+    let height = (510 + (rows.len().min(48) as u32 + 2) * 30).max(560);
     let mut rgba = crate::design::BACKGROUND
         .into_iter()
         .chain([255])
@@ -112,9 +112,9 @@ pub fn render_for_language(report: &str, result: &Value, language: &str) -> Resu
         subtitle,
         crate::design::MUTED,
     );
-    draw_curves(&mut rgba, &font, WIDTH, height, result);
+    draw_four_charts(&mut rgba, &font, result, language);
     for (index, row) in rows.iter().take(48).enumerate() {
-        let y = 378 + index as i32 * 30;
+        let y = 456 + index as i32 * 30;
         match row {
             Row::Heading(h) => {
                 text(&mut rgba, &font, 22.0, 32, y, h, crate::design::BLUE);
@@ -159,6 +159,25 @@ pub fn render_for_language(report: &str, result: &Value, language: &str) -> Resu
             }
         }
     }
+    let footer_y = height as i32 - 36;
+    fill_rect(
+        &mut rgba,
+        WIDTH,
+        32,
+        footer_y - 10,
+        1216,
+        1,
+        crate::design::GRID,
+    );
+    text(
+        &mut rgba,
+        &font,
+        16.0,
+        32,
+        footer_y,
+        "github.com/flochiii/stutter-watch",
+        crate::design::MUTED,
+    );
     crate::incident_card::encode_rgba_png(WIDTH, height, &rgba)
 }
 
@@ -315,6 +334,129 @@ pub fn best_curves(value: &Value) -> (CurveSeries, &'static str) {
     (Vec::new(), "ms")
 }
 
+fn draw_four_charts(pixels: &mut [u8], font: &FontRef<'_>, value: &Value, language: &str) {
+    let uk = language.starts_with("uk");
+    let ru = language.starts_with("ru");
+    let slots = [
+        (
+            "frames",
+            if uk {
+                "Кадри (мс)"
+            } else if ru {
+                "Кадры (мс)"
+            } else {
+                "Frames (ms)"
+            },
+            "ms",
+        ),
+        ("cpu_pct", "CPU (%)", "%"),
+        ("gpu_pct", "GPU (%)", "%"),
+        ("ram_used_pct", "RAM (%)", "%"),
+    ];
+    let gap = 16;
+    let cell_w = (1216 - gap) / 2;
+    let cell_h = 152;
+    for (idx, (metric, title, unit)) in slots.iter().enumerate() {
+        let col = (idx % 2) as i32;
+        let row = (idx / 2) as i32;
+        let bx = 32 + col * (cell_w + gap);
+        let by = 104 + row * (cell_h + gap);
+        fill_rect(pixels, WIDTH, bx, by, cell_w, cell_h, crate::design::FIELD);
+        text(
+            pixels,
+            font,
+            16.0,
+            bx + 10,
+            by + 6,
+            title,
+            crate::design::MUTED,
+        );
+        let curves = if *metric == "frames" {
+            let f = curves(value);
+            if f.iter().any(|c| c.len() >= 2) {
+                f
+            } else {
+                curves_for(value, "frame_ms")
+            }
+        } else {
+            curves_for(value, metric)
+        };
+        if curves.iter().any(|c| !c.is_empty()) {
+            let max_x = curves.iter().flatten().map(|p| p.0).fold(1.0, f64::max);
+            let max_y = curves.iter().flatten().map(|p| p.1).fold(1.0, f64::max);
+            let px0 = bx + 68;
+            let px1 = bx + cell_w - 12;
+            let py0 = by + 32;
+            let py1 = by + cell_h - 14;
+            let pym = (py0 + py1) / 2;
+            for gy in [py0, pym, py1] {
+                line(
+                    pixels,
+                    WIDTH,
+                    20000,
+                    (px0, gy),
+                    (px1, gy),
+                    crate::design::GRID,
+                );
+            }
+            text(
+                pixels,
+                font,
+                14.0,
+                bx + 10,
+                py0 - 6,
+                &format!("{max_y:.0}{unit}"),
+                crate::design::MUTED,
+            );
+            text(
+                pixels,
+                font,
+                14.0,
+                bx + 10,
+                pym - 7,
+                &format!("{:.0}{unit}", max_y / 2.0),
+                crate::design::MUTED,
+            );
+            text(
+                pixels,
+                font,
+                14.0,
+                bx + 10,
+                py1 - 10,
+                &format!("0{unit}"),
+                crate::design::MUTED,
+            );
+            for index in (0..curves.len()).rev() {
+                let mut previous = None;
+                for &(time, val, gap_flag) in &curves[index] {
+                    let next = (
+                        px0 + (time / max_x * (px1 - px0) as f64) as i32,
+                        (py1 - (val / max_y * (py1 - py0) as f64) as i32).clamp(py0 + 1, py1 - 1),
+                    );
+                    if let Some(old) = previous
+                        && !gap_flag
+                    {
+                        line(
+                            pixels,
+                            WIDTH,
+                            20000,
+                            old,
+                            next,
+                            if index == 0 {
+                                crate::design::BLUE
+                            } else {
+                                crate::design::AMBER
+                            },
+                        );
+                    }
+                    previous = Some(next);
+                }
+            }
+        }
+    }
+}
+
+#[allow(dead_code)]
 fn draw_curves(pixels: &mut [u8], font: &FontRef<'_>, width: u32, height: u32, value: &Value) {
     let (curves, unit) = best_curves(value);
     let max_x = curves.iter().flatten().map(|p| p.0).fold(1.0, f64::max);

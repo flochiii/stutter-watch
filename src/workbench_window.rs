@@ -217,17 +217,16 @@ unsafe fn setup(hwnd: HWND, s: &mut Window, c: &Config) {
         );
 
         // Primary action bar
-        let run_label = format!("1. {}", text.get("analysis_run"));
-        let base_label = format!("2. {}", text.get("analysis_baseline"));
-        let cmp_label = format!("3. {}", text.get("analysis_compare"));
+        let base_label = format!("1. {}", text.get("analysis_baseline"));
+        let cmp_label = format!("2. {}", text.get("analysis_compare"));
         for (id, caption) in [
-            (130, run_label.as_str()),
             (132, base_label.as_str()),
             (133, cmp_label.as_str()),
             (143, text.get("analysis_details")),
             (138, text.get("analysis_export_png")),
             (137, text.get("analysis_export_md")),
             (136, text.get("analysis_export_json")),
+            (130, text.get("analysis_run")),
         ] {
             add(
                 hwnd,
@@ -346,11 +345,11 @@ unsafe fn setup(hwnd: HWND, s: &mut Window, c: &Config) {
 fn is_detail_control(id: i32) -> bool {
     matches!(
         id,
-        110..=127 | 131 | 134 | 135 | 139 | 140 | 142 | 160..=171
+        110..=125 | 131 | 134 | 135 | 139 | 140 | 142 | 160..=171
     )
 }
 fn extra_details_offset(details_open: bool) -> i32 {
-    if details_open { 316 } else { 0 }
+    if details_open { 232 } else { 0 }
 }
 fn graph_rect_logical(width: i32, details_open: bool) -> (i32, i32, i32, i32) {
     let extra = extra_details_offset(details_open);
@@ -366,7 +365,22 @@ fn report_rect_logical(width: i32, height: i32, details_open: bool) -> (i32, i32
     )
 }
 fn progress_rect_logical(width: i32, height: i32) -> (i32, i32, i32, i32) {
-    (width - 258, height - 40, 240, 20)
+    (width - 418, height - 40, 220, 20)
+}
+unsafe fn measure_btn(hwnd: HWND, font: HFONT, k: f64, id: i32, min_w: i32) -> i32 {
+    unsafe {
+        let Ok(ctrl) = GetDlgItem(Some(hwnd), id) else {
+            return min_w;
+        };
+        let dc = GetDC(Some(hwnd));
+        let old = SelectObject(dc, HGDIOBJ(font.0));
+        let txt: Vec<u16> = window_text(ctrl).encode_utf16().collect();
+        let mut size = SIZE::default();
+        let _ = GetTextExtentPoint32W(dc, &txt, &mut size);
+        SelectObject(dc, old);
+        ReleaseDC(Some(hwnd), dc);
+        crate::design::action_width(size.cx as f32 / k as f32, min_w as f32) as i32
+    }
 }
 unsafe fn layout(hwnd: HWND, s: &mut Window) {
     unsafe {
@@ -377,11 +391,15 @@ unsafe fn layout(hwnd: HWND, s: &mut Window) {
         let height = (rect.bottom as f64 / k) as i32;
         let right = (width - 338).max(400);
         let half = (right - 12) / 2;
-        let top_btn = ((right - 30) / 4).max(120);
+        let top_btn = ((right - 20) / 3).max(140);
         let exp_btn = ((right - 24) / 3).max(140);
-        let col5_w = ((right - 48) / 5).max(80);
-        let prof_w = ((right - 36) / 4).max(110);
-        let diag_btn = ((right - 36) / 4).max(110);
+        let col4_w = ((right - 36) / 4).max(90);
+
+        let load_prof_w = measure_btn(hwnd, s.font, k, 134, 150);
+        let save_prof_w = measure_btn(hwnd, s.font, k, 135, 140);
+        let save_meta_w = measure_btn(hwnd, s.font, k, 131, 130);
+        let apply_src_w = measure_btn(hwnd, s.font, k, 139, 150);
+        let analyze_w = measure_btn(hwnd, s.font, k, 130, 140);
 
         for id in (100..=171).filter(|id| GetDlgItem(Some(hwnd), *id).is_ok()) {
             let control = GetDlgItem(Some(hwnd), id).unwrap();
@@ -390,69 +408,47 @@ unsafe fn layout(hwnd: HWND, s: &mut Window) {
                 100 => (18, 18, 284, 28),
                 101 => (18, 52, 284, 30),
                 102 => (18, 92, 284, (height - 148).max(120)),
-                // Primary action bar
-                130 => (320, 18, top_btn, 32),
-                132 => (330 + top_btn, 18, top_btn, 32),
-                133 => (340 + top_btn * 2, 18, top_btn, 32),
-                143 => (350 + top_btn * 3, 18, right - (30 + top_btn * 3), 32),
+                // Primary action bar (1. Set baseline | 2. Compare | Details & filters)
+                132 => (320, 18, top_btn, 32),
+                133 => (330 + top_btn, 18, top_btn, 32),
+                143 => (340 + top_btn * 2, 18, right - (20 + top_btn * 2), 32),
                 // Export bar
                 138 => (320, 56, exp_btn, 30),
                 137 => (332 + exp_btn, 56, exp_btn, 30),
                 136 => (344 + exp_btn * 2, 56, right - (24 + exp_btn * 2), 30),
-                // Collapsible Details & filters (y = 96..402 when open)
+                // Compact collapsible Details & filters (y = 96..320 when open)
                 110 => (320, 96, half, 20),
-                111 => (320, 118, half, 28),
+                111 => (320, 118, half, 26),
                 112 => (332 + half, 96, half, 20),
-                113 => (332 + half, 118, half, 28),
-                114 => (320, 152, right, 20),
-                115 => (320, 174, right, 28),
-                116 => (320, 208, 130, 20),
-                117 => (320, 230, 130, 28),
-                118 => (462, 208, col5_w, 20),
-                119 => (462, 230, col5_w, 28),
-                120 => (474 + col5_w, 208, col5_w, 20),
-                121 => (474 + col5_w, 230, col5_w, 28),
-                122 => (486 + col5_w * 2, 208, 75, 20),
-                123 => (486 + col5_w * 2, 230, 75, 28),
-                127 => (
-                    573 + col5_w * 2,
-                    208,
-                    (right - 253 - col5_w * 2).max(120),
-                    20,
-                ),
-                126 => (
-                    573 + col5_w * 2,
-                    230,
-                    (right - 253 - col5_w * 2).max(120),
-                    200,
-                ),
-                124 => (320, 264, prof_w, 20),
-                125 => (320, 286, prof_w, 28),
-                134 => (332 + prof_w, 284, prof_w, 30),
-                135 => (344 + prof_w * 2, 284, prof_w, 30),
-                131 => (356 + prof_w * 3, 284, right - (36 + prof_w * 3), 30),
-                160 => (320, 320, half, 20),
-                161 => (320, 342, half, 26),
-                162 => (332 + half, 320, half, 20),
-                163 => (332 + half, 342, half, 26),
-                164 => (320, 320, 1, 1),
-                165 => (320, 320, 1, 1),
-                166 => (320, 320, 1, 1),
-                167 => (320, 320, 1, 1),
-                168 => (320, 320, 1, 1),
-                169 => (320, 320, 1, 1),
-                170 => (320, 320, 1, 1),
-                171 => (320, 320, 1, 1),
-                140 => (320, 376, diag_btn + 30, 26),
-                142 => (360 + diag_btn, 376, diag_btn + 20, 26),
-                139 => (
-                    390 + diag_btn * 2,
-                    374,
-                    (right - 70 - diag_btn * 2).max(140),
+                113 => (332 + half, 118, half, 26),
+                116 => (320, 150, col4_w, 20),
+                117 => (320, 172, col4_w, 26),
+                118 => (332 + col4_w, 150, col4_w, 20),
+                119 => (332 + col4_w, 172, col4_w, 26),
+                120 => (344 + col4_w * 2, 150, col4_w, 20),
+                121 => (344 + col4_w * 2, 172, col4_w, 26),
+                122 => (356 + col4_w * 3, 150, right - (36 + col4_w * 3), 20),
+                123 => (356 + col4_w * 3, 172, right - (36 + col4_w * 3), 26),
+                124 => (320, 204, 140, 20),
+                125 => (320, 226, 140, 28),
+                134 => (470, 224, load_prof_w, 30),
+                135 => (480 + load_prof_w, 224, save_prof_w, 30),
+                131 => (
+                    490 + load_prof_w + save_prof_w,
+                    224,
+                    save_meta_w.min((320 + right - (490 + load_prof_w + save_prof_w)).max(110)),
                     30,
                 ),
-                // Bottom status + progress area
-                151 => (18, height - 42, (width - 290).max(200), 26),
+                140 => (320, 266, 200, 26),
+                142 => (530, 266, 180, 26),
+                139 => (320 + right - apply_src_w, 264, apply_src_w, 30),
+                114 | 115 | 126 | 127 | 160..=171 => {
+                    let _ = ShowWindow(control, SW_HIDE);
+                    continue;
+                }
+                // Bottom bar: status left, progress bar (when busy), Analyze button right
+                151 => (18, height - 42, (width - analyze_w - 270).max(200), 26),
+                130 => (width - analyze_w - 18, height - 44, analyze_w, 30),
                 _ => continue,
             };
             if is_detail_control(id) {
@@ -1078,11 +1074,15 @@ unsafe fn paint_window(hwnd: HWND, s: &Window) {
                     draw_text(mem, r_box.left + pad_x, y, h);
                 }
                 ReportRow::CompareBanner(base, cmp) => {
-                    let mid = r_box.left + (r_box.right - r_box.left) / 2;
                     SetTextColor(mem, theme::BLUE);
                     draw_text(mem, r_box.left + pad_x, y, &format!("● {base}"));
                     SetTextColor(mem, theme::AMBER);
-                    draw_text(mem, mid, y, &format!("◆ {cmp}"));
+                    draw_text(
+                        mem,
+                        r_box.left + pad_x,
+                        y + (18.0 * k) as i32,
+                        &format!("◆ {cmp}"),
+                    );
                 }
                 ReportRow::Table(cells, header) => {
                     let row_rect = RECT {
@@ -1133,20 +1133,20 @@ unsafe fn paint_window(hwnd: HWND, s: &Window) {
         }
         let _ = RestoreDC(mem, saved_clip);
 
-        // Draw Progress Bar at bottom-right
-        let p = scaled_rect(progress_rect_logical(width, height), s.dpi);
-        FillRect(mem, &p, s.theme.field);
-        let p_border = CreatePen(PS_SOLID, 1, theme::BORDER);
-        let old_p_pen = SelectObject(mem, HGDIOBJ(p_border.0));
-        let _ = MoveToEx(mem, p.left, p.top, None);
-        let _ = LineTo(mem, p.right - 1, p.top);
-        let _ = LineTo(mem, p.right - 1, p.bottom - 1);
-        let _ = LineTo(mem, p.left, p.bottom - 1);
-        let _ = LineTo(mem, p.left, p.top);
-        SelectObject(mem, old_p_pen);
-        let _ = DeleteObject(HGDIOBJ(p_border.0));
-
+        // Draw Progress Bar at bottom-right ONLY while busy
         if s.work.busy() {
+            let p = scaled_rect(progress_rect_logical(width, height), s.dpi);
+            FillRect(mem, &p, s.theme.field);
+            let p_border = CreatePen(PS_SOLID, 1, theme::BORDER);
+            let old_p_pen = SelectObject(mem, HGDIOBJ(p_border.0));
+            let _ = MoveToEx(mem, p.left, p.top, None);
+            let _ = LineTo(mem, p.right - 1, p.top);
+            let _ = LineTo(mem, p.right - 1, p.bottom - 1);
+            let _ = LineTo(mem, p.left, p.bottom - 1);
+            let _ = LineTo(mem, p.left, p.top);
+            SelectObject(mem, old_p_pen);
+            let _ = DeleteObject(HGDIOBJ(p_border.0));
+
             let track_w = (p.right - p.left - 4).max(20);
             let chunk_w = (track_w / 3).max(24);
             let span = track_w - chunk_w;
@@ -1164,16 +1164,6 @@ unsafe fn paint_window(hwnd: HWND, s: &Window) {
                 left: p.left + 2 + pos,
                 top: p.top + 2,
                 right: p.left + 2 + pos + chunk_w,
-                bottom: p.bottom - 2,
-            };
-            let brush = CreateSolidBrush(theme::BLUE);
-            FillRect(mem, &bar, brush);
-            let _ = DeleteObject(HGDIOBJ(brush.0));
-        } else if !s.work.report.is_empty() && s.work.error.is_empty() {
-            let bar = RECT {
-                left: p.left + 2,
-                top: p.top + 2,
-                right: p.right - 2,
                 bottom: p.bottom - 2,
             };
             let brush = CreateSolidBrush(theme::BLUE);

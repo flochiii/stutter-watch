@@ -927,6 +927,20 @@ unsafe fn layout(hwnd: HWND, s: &mut State) {
         let budget_x = crate::design::MARGIN + label_widths[2] + crate::design::GAP;
         let retention_label_x = budget_x + 60 + 14;
         let retention_x = retention_label_x + label_widths[3] + crate::design::GAP;
+        let apply_w = {
+            let mut w = 90;
+            if let Some((btn, _)) = s.controls.iter().find(|(c, _)| GetDlgCtrlID(*c) == 204) {
+                let dc = GetDC(Some(hwnd));
+                let old = SelectObject(dc, HGDIOBJ(s.font.0));
+                let text: Vec<_> = window_text(*btn).encode_utf16().collect();
+                let mut size = SIZE::default();
+                let _ = GetTextExtentPoint32W(dc, &text, &mut size);
+                w = crate::design::action_width(size.cx as f32 / k as f32, 90.0) as i32;
+                SelectObject(dc, old);
+                ReleaseDC(Some(hwnd), dc);
+            }
+            w
+        };
         for &(c, page) in &s.controls {
             let id = GetDlgCtrlID(c) as usize;
             if (10..=13).contains(&id) {
@@ -974,7 +988,7 @@ unsafe fn layout(hwnd: HWND, s: &mut State) {
                 43 => (retention_label_x, 448, label_widths[3], 22),
                 202 => (retention_x, 444, 60, 30),
                 203 => (language_x, 72, 170, 202),
-                204 => (18, 490, 90, 30),
+                204 => (18, 490, apply_w, 30),
                 205 => (18, 532, 170, 28),
                 44 => (18, 546, width - 36, (height - 632).max(35)),
                 45 => (18, 242, width - 36, 80),
@@ -1013,14 +1027,14 @@ unsafe fn layout(hwnd: HWND, s: &mut State) {
                 }
                 612 => (
                     18,
-                    352 + theme::preview_height(&window_text(s.tray_preview)),
-                    90,
+                    372 + theme::preview_height(&window_text(s.tray_preview)),
+                    apply_w,
                     30,
                 ),
-                613 => (18, 320, width - 36, 20),
+                613 => (18, 336, width - 36, 20),
                 614 => (
                     18,
-                    340,
+                    358,
                     (width - 36).min(s.preview_width),
                     theme::preview_height(&window_text(c)),
                 ),
