@@ -216,5 +216,12 @@
   "analysis_details": "详情与筛选",
   "analysis_custom_range": "自定义区间",
   "analysis_add_run": "添加运行",
-  "analysis_run_spread": "运行波动"
+  "analysis_run_spread": "运行波动",
+  "finding_disk_read": "检测到磁盘读取延迟升高。",
+  "finding_disk_write": "检测到磁盘写入延迟升高。",
+  "finding_dpc": "检测到 DPC CPU 占用时间升高。",
+  "finding_isr": "检测到中断 (ISR) CPU 占用时间升高。",
+  "finding_gpu": "检测到 GPU 使用率过高。",
+  "finding_hard_faults": "事件提供程序检测到硬缺页错误 (hard faults)。",
+  "finding_budget_coincided": "与帧时间预算超标同时发生。"
 }

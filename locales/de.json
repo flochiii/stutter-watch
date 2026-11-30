@@ -216,5 +216,12 @@
   "analysis_details": "Details und Filter",
   "analysis_custom_range": "Eigener Bereich",
   "analysis_add_run": "Durchlauf hinzufügen",
-  "analysis_run_spread": "Streuung"
+  "analysis_run_spread": "Streuung",
+  "finding_disk_read": "Erhöhte Festplatten-Leselatenz beobachtet.",
+  "finding_disk_write": "Erhöhte Festplatten-Schreiblatenz beobachtet.",
+  "finding_dpc": "Erhöhte DPC-CPU-Zeit beobachtet.",
+  "finding_isr": "Erhöhte Interrupt-CPU-Zeit beobachtet.",
+  "finding_gpu": "Hohe GPU-Auslastung beobachtet.",
+  "finding_hard_faults": "Hard Page Faults vom Ereignisanbieter beobachtet.",
+  "finding_budget_coincided": "Zeitlich mit einer Überschreitung des Frame-Budgets zusammengefallen."
 }

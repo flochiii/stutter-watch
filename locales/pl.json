@@ -216,5 +216,12 @@
   "analysis_details": "Szczegóły i filtry",
   "analysis_custom_range": "Własny zakres",
   "analysis_add_run": "Dodaj przebieg",
-  "analysis_run_spread": "Rozrzut"
+  "analysis_run_spread": "Rozrzut",
+  "finding_disk_read": "Zaobserwowano podwyższone opóźnienie odczytu dysku.",
+  "finding_disk_write": "Zaobserwowano podwyższone opóźnienie zapisu dysku.",
+  "finding_dpc": "Zaobserwowano podwyższony czas CPU dla DPC.",
+  "finding_isr": "Zaobserwowano podwyższony czas CPU dla przerwań.",
+  "finding_gpu": "Zaobserwowano wysokie użycie GPU.",
+  "finding_hard_faults": "Dostawca zdarzeń zarejestrował twarde błędy stron pamięci (hard faults).",
+  "finding_budget_coincided": "Zbiegło się z przekroczeniem budżetu klatki."
 }

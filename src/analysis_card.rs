@@ -117,7 +117,7 @@ pub fn render_for_language(report: &str, result: &Value, language: &str) -> Resu
         let y = 456 + index as i32 * 30;
         match row {
             Row::Heading(h) => {
-                text(&mut rgba, &font, 22.0, 32, y, h, crate::design::BLUE);
+                text(&mut rgba, &font, 22.0, 32, y, h, crate::design::FOREGROUND);
             }
             Row::Table(cells, header) => {
                 if *header {

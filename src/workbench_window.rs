@@ -651,7 +651,7 @@ fn format_capture_label(
 }
 enum ReportRow {
     Heading(String),
-    CompareBanner(String, String),
+    CompareLine(String, bool),
     Table(Vec<String>, bool),
     Text(String),
 }
@@ -1044,10 +1044,15 @@ unsafe fn paint_window(hwnd: HWND, s: &Window) {
                     .map(|c| format_capture_label(c, false, false, &s.text))
                     .unwrap_or_else(|| target_id[..target_id.len().min(8)].to_owned())
             };
-            rows.push(ReportRow::CompareBanner(
-                find_name(base_id),
-                find_name(cmp_id),
+            rows.push(ReportRow::CompareLine(
+                format!("● {}", find_name(base_id)),
+                true,
             ));
+            rows.push(ReportRow::CompareLine(
+                format!("◆ {}", find_name(cmp_id)),
+                false,
+            ));
+            rows.push(ReportRow::Text(String::new()));
         }
         rows.extend(parse_report_rows(&s.work.report));
 
@@ -1070,19 +1075,12 @@ unsafe fn paint_window(hwnd: HWND, s: &Window) {
             let y = r_box.top + pad_y + vis_idx as i32 * row_h;
             match row {
                 ReportRow::Heading(h) => {
-                    SetTextColor(mem, theme::BLUE);
+                    SetTextColor(mem, theme::FOREGROUND);
                     draw_text(mem, r_box.left + pad_x, y, h);
                 }
-                ReportRow::CompareBanner(base, cmp) => {
-                    SetTextColor(mem, theme::BLUE);
-                    draw_text(mem, r_box.left + pad_x, y, &format!("● {base}"));
-                    SetTextColor(mem, theme::AMBER);
-                    draw_text(
-                        mem,
-                        r_box.left + pad_x,
-                        y + (18.0 * k) as i32,
-                        &format!("◆ {cmp}"),
-                    );
+                ReportRow::CompareLine(label, is_base) => {
+                    SetTextColor(mem, if *is_base { theme::BLUE } else { theme::AMBER });
+                    draw_text(mem, r_box.left + pad_x, y, label);
                 }
                 ReportRow::Table(cells, header) => {
                     let row_rect = RECT {

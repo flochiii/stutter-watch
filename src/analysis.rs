@@ -1979,12 +1979,26 @@ pub fn render_localized_markdown(result: &AnalysisResult, language: &str) -> Str
         );
     }
 
+    let loc = crate::i18n::Text::new(language);
     for finding in result.findings.iter().take(20) {
+        let localized = match finding.summary.as_str() {
+            "Elevated disk read latency was observed." => loc.get("finding_disk_read"),
+            "Elevated disk write latency was observed." => loc.get("finding_disk_write"),
+            "Elevated DPC CPU time was observed." => loc.get("finding_dpc"),
+            "Elevated interrupt CPU time was observed." => loc.get("finding_isr"),
+            "High GPU utilization was observed." => loc.get("finding_gpu"),
+            "Hard page faults were observed by the event provider." => {
+                loc.get("finding_hard_faults")
+            }
+            "This measurement coincided with a frame budget breach. Timing correlation does not establish causation." => {
+                loc.get("finding_budget_coincided")
+            }
+            other => other,
+        };
         let _ = writeln!(
             text,
-            "- {:.1} s: {}",
-            finding.timestamp_ms / 1000.0,
-            finding.summary
+            "- {:.1} s: {localized}",
+            finding.timestamp_ms / 1000.0
         );
     }
     if result.source_loss > 0 {

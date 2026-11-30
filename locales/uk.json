@@ -216,5 +216,12 @@
   "analysis_details": "Умови й фільтри",
   "analysis_custom_range": "Власний інтервал",
   "analysis_add_run": "Додати прогін",
-  "analysis_run_spread": "Розкид прогонів"
+  "analysis_run_spread": "Розкид прогонів",
+  "finding_disk_read": "Зафіксовано підвищену затримку читання диска.",
+  "finding_disk_write": "Зафіксовано підвищену затримку запису диска.",
+  "finding_dpc": "Зафіксовано підвищене навантаження DPC на CPU.",
+  "finding_isr": "Зафіксовано підвищене навантаження переривань (ISR) на CPU.",
+  "finding_gpu": "Зафіксовано високе завантаження GPU.",
+  "finding_hard_faults": "Провайдер подій зафіксував жорсткі промахи сторінок пам’яті (hard faults).",
+  "finding_budget_coincided": "Збіглося в часі з перевищенням бюджету кадру."
 }

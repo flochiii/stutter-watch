@@ -216,5 +216,12 @@
   "analysis_details": "Detalles y filtros",
   "analysis_custom_range": "Intervalo personalizado",
   "analysis_add_run": "Añadir ejecución",
-  "analysis_run_spread": "Dispersión"
+  "analysis_run_spread": "Dispersión",
+  "finding_disk_read": "Se observó una latencia de lectura de disco elevada.",
+  "finding_disk_write": "Se observó una latencia de escritura de disco elevada.",
+  "finding_dpc": "Se observó un tiempo de CPU DPC elevado.",
+  "finding_isr": "Se observó un tiempo de CPU de interrupciones elevado.",
+  "finding_gpu": "Se observó una alta utilización de GPU.",
+  "finding_hard_faults": "El proveedor de eventos registró fallos graves de página (hard faults).",
+  "finding_budget_coincided": "Coincidió con una superación del presupuesto de fotograma."
 }

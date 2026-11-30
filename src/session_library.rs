@@ -188,7 +188,7 @@ impl SessionLibrary {
     pub fn resolve_group(&self, id: &str) -> Result<Vec<PathBuf>> {
         validate_id(id)?;
         let items = self.refresh()?;
-        for (group_id, _, _, _, _, members) in group_entries(items) {
+        for (group_id, _, _, _, _, members) in group_entries(items.clone()) {
             if group_id == id {
                 return members
                     .into_iter()
@@ -196,7 +196,10 @@ impl SessionLibrary {
                     .collect();
             }
         }
-        anyhow::bail!("Capture is unavailable")
+        if let Some(item) = items.into_iter().find(|e| e.id == id) {
+            return Ok(vec![self.safe_capture_path(&item.relative_path)?]);
+        }
+        anyhow::bail!("Capture is unavailable (rotated or removed; refresh list)")
     }
     pub fn list(&self, filter: &LibraryFilter) -> Result<Vec<CaptureEntry>> {
         ensure!(filter.query.len() <= 4096, "Search is too long");
@@ -451,27 +454,16 @@ fn group_entries(items: Vec<IndexEntry>) -> Vec<GroupedEntry> {
             ));
         }
     }
-    for (_, mut list) in buckets {
+    for ((pid, bucket), mut list) in buckets {
         list.sort_by_key(|(ts, serial, _)| (*ts, *serial));
-        if list.len() == 1 {
-            let item = list.pop().unwrap().2;
-            singles.push((
-                item.id.clone(),
-                item.bytes,
-                item.modified_ms,
-                item.summary.clone(),
-                1,
-                vec![item],
-            ));
-            continue;
-        }
         let mut digest = Sha256::new();
+        digest.update(format!("session:{pid}:{bucket}").as_bytes());
+        let id = format!("{:x}", digest.finalize());
         let mut bytes = 0u64;
         let mut modified_ms = 0u64;
         let mut has_frames = false;
         let mut members = Vec::with_capacity(list.len());
         for (_, _, item) in list {
-            digest.update(item.id.as_bytes());
             bytes = bytes.saturating_add(item.bytes);
             modified_ms = modified_ms.max(item.modified_ms);
             if item.summary == "frames" {
@@ -479,7 +471,6 @@ fn group_entries(items: Vec<IndexEntry>) -> Vec<GroupedEntry> {
             }
             members.push(item);
         }
-        let id = format!("{:x}", digest.finalize());
         let summary = if has_frames { "frames" } else { "continuous" }.into();
         let count = members.len();
         singles.push((id, bytes, modified_ms, summary, count, members));

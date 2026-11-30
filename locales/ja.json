@@ -216,5 +216,12 @@
   "analysis_details": "詳細とフィルター",
   "analysis_custom_range": "任意の範囲",
   "analysis_add_run": "試行を追加",
-  "analysis_run_spread": "試行のばらつき"
+  "analysis_run_spread": "試行のばらつき",
+  "finding_disk_read": "ディスク読み取り遅延の上昇が観測されました。",
+  "finding_disk_write": "ディスク書き込み遅延の上昇が観測されました。",
+  "finding_dpc": "DPC の CPU 時間の上昇が観測されました。",
+  "finding_isr": "割り込み (ISR) の CPU 時間の上昇が観測されました。",
+  "finding_gpu": "GPU 使用率の高さが観測されました。",
+  "finding_hard_faults": "イベントプロバイダーによりハードページフォールトが観測されました。",
+  "finding_budget_coincided": "フレーム予算超過と同時刻に発生しました。"
 }

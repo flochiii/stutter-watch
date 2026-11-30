@@ -216,5 +216,12 @@
   "analysis_details": "Details & filters",
   "analysis_custom_range": "Custom range",
   "analysis_add_run": "Add run",
-  "analysis_run_spread": "Run spread"
+  "analysis_run_spread": "Run spread",
+  "finding_disk_read": "Elevated disk read latency was observed.",
+  "finding_disk_write": "Elevated disk write latency was observed.",
+  "finding_dpc": "Elevated DPC CPU time was observed.",
+  "finding_isr": "Elevated interrupt CPU time was observed.",
+  "finding_gpu": "High GPU utilization was observed.",
+  "finding_hard_faults": "Hard page faults were observed by the event provider.",
+  "finding_budget_coincided": "Coincided with a frame budget breach."
 }
