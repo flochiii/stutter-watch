@@ -354,15 +354,15 @@ fn extra_details_offset(details_open: bool) -> i32 {
 }
 fn graph_rect_logical(width: i32, details_open: bool) -> (i32, i32, i32, i32) {
     let extra = extra_details_offset(details_open);
-    (320, 96 + extra, (width - 338).max(400), 140)
+    (320, 96 + extra, (width - 338).max(400), 214)
 }
 fn report_rect_logical(width: i32, height: i32, details_open: bool) -> (i32, i32, i32, i32) {
     let extra = extra_details_offset(details_open);
     (
         320,
-        246 + extra,
+        320 + extra,
         (width - 338).max(400),
-        (height - 302 - extra).max(140),
+        (height - 376 - extra).max(140),
     )
 }
 fn progress_rect_logical(width: i32, height: i32) -> (i32, i32, i32, i32) {
@@ -579,12 +579,20 @@ fn describe_summary(summary: &str, text: &Text) -> String {
                 format!("Incident: {kind}")
             }
         }
+    } else if summary == "frames" {
+        if uk {
+            "Кадри + Телеметрія".into()
+        } else if ru {
+            "Кадры + Телеметрия".into()
+        } else {
+            "Frames + Telemetry".into()
+        }
     } else if uk {
-        "Фоновий запис".into()
+        "Телеметрія".into()
     } else if ru {
-        "Фоновая запись".into()
+        "Телеметрия".into()
     } else {
-        "Background log".into()
+        "Telemetry".into()
     }
 }
 fn format_capture_label(
@@ -616,7 +624,11 @@ fn format_capture_label(
     let when = capture["modified_ms"]
         .as_u64()
         .and_then(|ms| DateTime::from_timestamp_millis(ms as i64))
-        .map(|dt| dt.with_timezone(&Local).format("%m-%d %H:%M").to_string())
+        .map(|dt| {
+            dt.with_timezone(&Local)
+                .format("%m-%d %H:%M:%S")
+                .to_string()
+        })
         .unwrap_or_default();
     let custom = capture["metadata"]["name"]
         .as_str()
@@ -857,83 +869,124 @@ unsafe fn paint_window(hwnd: HWND, s: &Window) {
         let width = (w as f64 / k) as i32;
         let height = (h as f64 / k) as i32;
 
-        // Draw Graph area
+        // Draw 2x2 Grid of 4 Charts
         let g = scaled_rect(graph_rect_logical(width, s.details_open), s.dpi);
-        let g_box = RECT {
-            left: g.left,
-            top: g.top + (22.0 * k) as i32,
-            right: g.right,
-            bottom: g.bottom,
-        };
-        FillRect(mem, &g_box, s.theme.field);
-        let border = CreatePen(PS_SOLID, 1, theme::BORDER);
-        let old_pen = SelectObject(mem, HGDIOBJ(border.0));
-        let _ = MoveToEx(mem, g_box.left, g_box.top, None);
-        let _ = LineTo(mem, g_box.right - 1, g_box.top);
-        let _ = LineTo(mem, g_box.right - 1, g_box.bottom - 1);
-        let _ = LineTo(mem, g_box.left, g_box.bottom - 1);
-        let _ = LineTo(mem, g_box.left, g_box.top);
-        SelectObject(mem, old_pen);
-        let _ = DeleteObject(HGDIOBJ(border.0));
-
         SetTextColor(mem, theme::MUTED);
         SetBkMode(mem, TRANSPARENT);
         let old_font = SelectObject(mem, HGDIOBJ(s.font.0));
         draw_text(mem, g.left, g.top, s.text.get("analysis_graph"));
 
-        let (curves, unit) = stutter_watch::analysis_card::best_curves(&s.work.result);
-        let has_points = curves.iter().any(|c| !c.is_empty());
-        if has_points {
-            let max_x = curves.iter().flatten().map(|p| p.0).fold(1.0, f64::max);
-            let max_y = curves.iter().flatten().map(|p| p.1).fold(1.0, f64::max);
-            let plot_left = g_box.left + (6.0 * k) as i32;
-            let plot_right = g_box.right - (6.0 * k) as i32;
-            let plot_top = g_box.top + (6.0 * k) as i32;
-            let plot_bottom = g_box.bottom - (6.0 * k) as i32;
-            for (index, points) in curves.iter().enumerate() {
-                let pen = CreatePen(
-                    PS_SOLID,
-                    2,
-                    if index == 0 {
-                        theme::BLUE
-                    } else {
-                        theme::AMBER
-                    },
-                );
-                let old = SelectObject(mem, HGDIOBJ(pen.0));
-                let mut has_previous = false;
-                for &(time, value, gap) in points {
-                    let x = plot_left + (time / max_x * (plot_right - plot_left) as f64) as i32;
-                    let y = plot_bottom - (value / max_y * (plot_bottom - plot_top) as f64) as i32;
-                    if has_previous && !gap {
-                        let _ = LineTo(mem, x, y);
-                    } else {
-                        let _ = MoveToEx(mem, x, y, None);
-                    }
-                    has_previous = true;
+        let top_y = g.top + (22.0 * k) as i32;
+        let gap = (8.0 * k) as i32;
+        let cell_w = ((g.right - g.left - gap) / 2).max(100);
+        let cell_h = ((g.bottom - top_y - gap) / 2).max(40);
+        let uk = s.text.get("analysis_run") == "Аналізувати";
+        let ru = s.text.get("analysis_run") == "Анализировать";
+        let slots = [
+            (
+                "frames",
+                if uk {
+                    "Кадри (мс)"
+                } else if ru {
+                    "Кадры (мс)"
+                } else {
+                    "Frames (ms)"
+                },
+                "ms",
+            ),
+            ("cpu_pct", "CPU (%)", "%"),
+            ("gpu_pct", "GPU (%)", "%"),
+            ("ram_used_pct", "RAM (%)", "%"),
+        ];
+        for (slot_idx, (metric, title, unit)) in slots.iter().enumerate() {
+            let col = (slot_idx % 2) as i32;
+            let row = (slot_idx / 2) as i32;
+            let box_rect = RECT {
+                left: g.left + col * (cell_w + gap),
+                top: top_y + row * (cell_h + gap),
+                right: g.left + col * (cell_w + gap) + cell_w,
+                bottom: top_y + row * (cell_h + gap) + cell_h,
+            };
+            FillRect(mem, &box_rect, s.theme.field);
+            let border = CreatePen(PS_SOLID, 1, theme::BORDER);
+            let old_pen = SelectObject(mem, HGDIOBJ(border.0));
+            let _ = MoveToEx(mem, box_rect.left, box_rect.top, None);
+            let _ = LineTo(mem, box_rect.right - 1, box_rect.top);
+            let _ = LineTo(mem, box_rect.right - 1, box_rect.bottom - 1);
+            let _ = LineTo(mem, box_rect.left, box_rect.bottom - 1);
+            let _ = LineTo(mem, box_rect.left, box_rect.top);
+            SelectObject(mem, old_pen);
+            let _ = DeleteObject(HGDIOBJ(border.0));
+
+            let curves = if *metric == "frames" {
+                let f = stutter_watch::analysis_card::curves(&s.work.result);
+                if f.iter().any(|c| c.len() >= 2) {
+                    f
+                } else {
+                    stutter_watch::analysis_card::curves_for(&s.work.result, "frame_ms")
                 }
-                SelectObject(mem, old);
-                let _ = DeleteObject(HGDIOBJ(pen.0));
+            } else {
+                stutter_watch::analysis_card::curves_for(&s.work.result, metric)
+            };
+            let has_points = curves.iter().any(|c| !c.is_empty());
+            SetTextColor(mem, theme::MUTED);
+            draw_text(
+                mem,
+                box_rect.left + (6.0 * k) as i32,
+                box_rect.top + (3.0 * k) as i32,
+                title,
+            );
+            if has_points {
+                let max_x = curves.iter().flatten().map(|p| p.0).fold(1.0, f64::max);
+                let max_y = curves.iter().flatten().map(|p| p.1).fold(1.0, f64::max);
+                let plot_left = box_rect.left + (6.0 * k) as i32;
+                let plot_right = box_rect.right - (6.0 * k) as i32;
+                let plot_top = box_rect.top + (22.0 * k) as i32;
+                let plot_bottom = box_rect.bottom - (6.0 * k) as i32;
+                // Draw amber (index 1) first so blue (index 0) remains visible on overlap.
+                for index in (0..curves.len()).rev() {
+                    let points = &curves[index];
+                    let pen = CreatePen(
+                        PS_SOLID,
+                        2,
+                        if index == 0 {
+                            theme::BLUE
+                        } else {
+                            theme::AMBER
+                        },
+                    );
+                    let old = SelectObject(mem, HGDIOBJ(pen.0));
+                    let mut has_previous = false;
+                    for &(time, value, gap) in points {
+                        let x = plot_left + (time / max_x * (plot_right - plot_left) as f64) as i32;
+                        let y = (plot_bottom
+                            - (value / max_y * (plot_bottom - plot_top) as f64) as i32)
+                            .clamp(plot_top + 1, plot_bottom - 1);
+                        if has_previous && !gap {
+                            let _ = LineTo(mem, x, y);
+                        } else {
+                            let _ = MoveToEx(mem, x, y, None);
+                        }
+                        has_previous = true;
+                    }
+                    SelectObject(mem, old);
+                    let _ = DeleteObject(HGDIOBJ(pen.0));
+                }
+                let max_label = format!("{max_y:.1} {unit}");
+                draw_text(
+                    mem,
+                    box_rect.right - (78.0 * k) as i32,
+                    box_rect.top + (3.0 * k) as i32,
+                    &max_label,
+                );
+            } else {
+                draw_text(
+                    mem,
+                    box_rect.left + (8.0 * k) as i32,
+                    (box_rect.top + box_rect.bottom) / 2 - (4.0 * k) as i32,
+                    "—",
+                );
             }
-            draw_text(
-                mem,
-                g_box.left + (8.0 * k) as i32,
-                g_box.top + (4.0 * k) as i32,
-                &format!("{max_y:.1} {unit}"),
-            );
-            draw_text(
-                mem,
-                g_box.right - (76.0 * k) as i32,
-                g_box.bottom - (20.0 * k) as i32,
-                &format!("{max_x:.1} s"),
-            );
-        } else {
-            draw_text(
-                mem,
-                g_box.left + (14.0 * k) as i32,
-                (g_box.top + g_box.bottom) / 2 - (9.0 * k) as i32,
-                s.text.get("analysis_hint"),
-            );
         }
 
         // Draw Styled Report Box

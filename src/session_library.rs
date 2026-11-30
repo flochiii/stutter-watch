@@ -341,6 +341,7 @@ fn quick_capture_summary(path: &Path) -> String {
     let mut lines = std::io::BufReader::new(reader.take(2 * 1024 * 1024)).lines();
     let mut manual = false;
     let mut imported = false;
+    let mut has_frames = false;
     let mut flags = 0u16;
     for line in lines.by_ref().take(2000).flatten() {
         if let Ok(record) = serde_json::from_str::<crate::model::Record>(&line) {
@@ -353,6 +354,12 @@ fn quick_capture_summary(path: &Path) -> String {
                         flags |= crate::assessment::reason_flag(&trigger.reason);
                     }
                 }
+                crate::model::Record::Sample(s) => {
+                    if s.frames.fps.is_some() || s.frames.frame_time_ms.is_some() {
+                        has_frames = true;
+                    }
+                }
+                crate::model::Record::ExternalFrame { .. } => has_frames = true,
                 crate::model::Record::ExternalLog { .. } => imported = true,
                 _ => {}
             }
@@ -364,6 +371,8 @@ fn quick_capture_summary(path: &Path) -> String {
         format!("incident:{flags}")
     } else if imported {
         "imported".into()
+    } else if has_frames {
+        "frames".into()
     } else {
         "continuous".into()
     }
