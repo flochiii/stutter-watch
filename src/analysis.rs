@@ -1974,16 +1974,20 @@ pub fn render_localized_markdown(result: &AnalysisResult, language: &str) -> Str
     for finding in result.findings.iter().take(20) {
         let _ = writeln!(
             text,
-            "- {:.2} s: {}",
+            "- {:.1} s: {}",
             finding.timestamp_ms / 1000.0,
             finding.summary
         );
     }
-    if !result.findings.is_empty() {
-        text.push('\n');
-    }
-    for warning in result.warnings.iter().chain(result.limitations.iter()) {
-        let _ = writeln!(text, "- {warning}");
+    if result.source_loss > 0 {
+        let msg = if uk {
+            format!("\nВтрачено подій джерела: {}.", result.source_loss)
+        } else if ru {
+            format!("\nПотеряно событий источника: {}.", result.source_loss)
+        } else {
+            format!("\nSource events lost: {}.", result.source_loss)
+        };
+        text.push_str(&msg);
     }
     text
 }
@@ -2011,10 +2015,6 @@ pub fn render_localized_comparison_markdown(result: &ComparisonResult, language:
             number(change.absolute_change),
             number(change.relative_change_pct)
         );
-    }
-    text.push('\n');
-    for warning in &result.warnings {
-        let _ = writeln!(text, "- {warning}");
     }
     text
 }

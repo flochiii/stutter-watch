@@ -97,11 +97,11 @@ pub fn render_for_language(report: &str, result: &Value, language: &str) -> Resu
         crate::design::FOREGROUND,
     );
     let subtitle = if language.starts_with("uk") {
-        "Динаміка кадрів / навантаження (мс або % · відносний час, с)"
+        "Синій — базовий / вибраний, жовтий — порівняння"
     } else if language.starts_with("ru") {
-        "Динамика кадров / нагрузки (мс или % · относительное время, с)"
+        "Синий — базовый / выбранный, жёлтый — сравнение"
     } else {
-        "Frame / telemetry timeline (ms or % · relative time, s)"
+        "Blue — baseline / selected, amber — comparison"
     };
     text(
         &mut rgba,
@@ -112,7 +112,7 @@ pub fn render_for_language(report: &str, result: &Value, language: &str) -> Resu
         subtitle,
         crate::design::MUTED,
     );
-    draw_curves(&mut rgba, WIDTH, height, result);
+    draw_curves(&mut rgba, &font, WIDTH, height, result);
     for (index, row) in rows.iter().take(48).enumerate() {
         let y = 378 + index as i32 * 30;
         match row {
@@ -292,14 +292,27 @@ pub fn curves_for(value: &Value, metric: &str) -> Vec<Vec<(f64, f64, bool)>> {
         vec![get(&value["result"])]
     }
 }
-fn draw_curves(pixels: &mut [u8], width: u32, height: u32, value: &Value) {
-    let mut curves = curves(value);
-    if !curves.iter().any(|c| !c.is_empty()) {
-        curves = curves_for(value, "frame_ms");
+pub type CurveSeries = Vec<Vec<(f64, f64, bool)>>;
+
+pub fn best_curves(value: &Value) -> (CurveSeries, &'static str) {
+    for (metric, unit) in [
+        ("frames", "ms"),
+        ("frame_ms", "ms"),
+        ("cpu_pct", "%"),
+        ("ram_used_pct", "%"),
+    ] {
+        let c = curves_for(value, metric);
+        let has_signal = c.iter().any(|s| s.len() >= 2)
+            && c.iter().flatten().map(|p| p.1).fold(0.0_f64, f64::max) > 0.0;
+        if has_signal {
+            return (c, unit);
+        }
     }
-    if !curves.iter().any(|c| !c.is_empty()) {
-        curves = curves_for(value, "cpu_pct");
-    }
+    (Vec::new(), "ms")
+}
+
+fn draw_curves(pixels: &mut [u8], font: &FontRef<'_>, width: u32, height: u32, value: &Value) {
+    let (curves, unit) = best_curves(value);
     let max_x = curves.iter().flatten().map(|p| p.0).fold(1.0, f64::max);
     let max_y = curves.iter().flatten().map(|p| p.1).fold(1.0, f64::max);
     for y in [110, 170, 230, 290, 350] {
@@ -337,6 +350,26 @@ fn draw_curves(pixels: &mut [u8], width: u32, height: u32, value: &Value) {
             }
             previous = Some(next);
         }
+    }
+    if curves.iter().any(|c| !c.is_empty()) {
+        text(
+            pixels,
+            font,
+            16.0,
+            54,
+            112,
+            &format!("{max_y:.1} {unit}"),
+            crate::design::MUTED,
+        );
+        text(
+            pixels,
+            font,
+            16.0,
+            1160,
+            328,
+            &format!("{max_x:.1} s"),
+            crate::design::MUTED,
+        );
     }
 }
 fn line(

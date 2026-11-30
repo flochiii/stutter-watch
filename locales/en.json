@@ -203,7 +203,7 @@
   "analysis_sensors": "Hardware sensors",
   "analysis_hint": "Select a capture. Exports are saved in the recordings exports folder.",
   "analysis_busy": "Analyzing…",
-  "analysis_graph": "Frame duration: blue baseline, amber comparison; relative seconds",
+  "analysis_graph": "Blue — baseline / selected, amber — comparison",
   "analysis_hardware": "Hardware",
   "analysis_os": "Operating system",
   "analysis_driver": "Graphics driver",

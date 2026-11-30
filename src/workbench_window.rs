@@ -22,11 +22,11 @@ struct Window {
     fonts: theme::Fonts,
     font: HFONT,
     list: HWND,
-    report: HWND,
     status: HWND,
     dpi: i32,
     details_open: bool,
     busy_tick: usize,
+    report_scroll: i32,
     list_signature: Vec<String>,
     region_signature: Vec<String>,
 }
@@ -89,11 +89,11 @@ fn create(
             fonts,
             font,
             list: HWND::default(),
-            report: HWND::default(),
             status: HWND::default(),
             dpi: 96,
             details_open: false,
             busy_tick: 0,
+            report_scroll: 0,
             list_signature: Vec::new(),
             region_signature: Vec::new(),
         });
@@ -332,17 +332,6 @@ unsafe fn setup(hwnd: HWND, s: &mut Window, c: &Config) {
             send(check, BM_SETCHECK, WPARAM(usize::from(checked)), LPARAM(0));
         }
 
-        s.report = add(
-            hwnd,
-            theme,
-            font,
-            150,
-            w!("EDIT"),
-            "",
-            WS_BORDER
-                | WS_VSCROLL
-                | WINDOW_STYLE((ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32),
-        );
         s.status = add(
             hwnd,
             theme,
@@ -367,6 +356,15 @@ fn graph_rect_logical(width: i32, details_open: bool) -> (i32, i32, i32, i32) {
     let extra = extra_details_offset(details_open);
     (320, 96 + extra, (width - 338).max(400), 140)
 }
+fn report_rect_logical(width: i32, height: i32, details_open: bool) -> (i32, i32, i32, i32) {
+    let extra = extra_details_offset(details_open);
+    (
+        320,
+        246 + extra,
+        (width - 338).max(400),
+        (height - 302 - extra).max(140),
+    )
+}
 fn progress_rect_logical(width: i32, height: i32) -> (i32, i32, i32, i32) {
     (width - 258, height - 40, 240, 20)
 }
@@ -379,7 +377,6 @@ unsafe fn layout(hwnd: HWND, s: &mut Window) {
         let height = (rect.bottom as f64 / k) as i32;
         let right = (width - 338).max(400);
         let half = (right - 12) / 2;
-        let extra = extra_details_offset(s.details_open);
         let top_btn = ((right - 30) / 4).max(120);
         let exp_btn = ((right - 24) / 3).max(140);
         let col5_w = ((right - 48) / 5).max(80);
@@ -454,8 +451,6 @@ unsafe fn layout(hwnd: HWND, s: &mut Window) {
                     (right - 70 - diag_btn * 2).max(140),
                     30,
                 ),
-                // Report box below graph
-                150 => (320, 246 + extra, right, (height - 302 - extra).max(140)),
                 // Bottom status + progress area
                 151 => (18, height - 42, (width - 290).max(200), 26),
                 _ => continue,
@@ -566,24 +561,23 @@ fn describe_summary(summary: &str, text: &Text) -> String {
                 "Frames"
             });
         }
-        let kind = if parts.is_empty() {
+        if parts.is_empty() {
             if uk {
-                "Інцидент"
+                "Інцидент".into()
             } else if ru {
-                "Инцидент"
+                "Инцидент".into()
             } else {
-                "Incident"
+                "Incident".into()
             }
-            .to_owned()
         } else {
-            parts.join("/")
-        };
-        if uk {
-            format!("Інцидент: {kind}")
-        } else if ru {
-            format!("Инцидент: {kind}")
-        } else {
-            format!("Incident: {kind}")
+            let kind = parts.join("/");
+            if uk {
+                format!("Інцидент: {kind}")
+            } else if ru {
+                format!("Инцидент: {kind}")
+            } else {
+                format!("Incident: {kind}")
+            }
         }
     } else if uk {
         "Фоновий запис".into()
@@ -593,8 +587,32 @@ fn describe_summary(summary: &str, text: &Text) -> String {
         "Background log".into()
     }
 }
-fn format_capture_label(capture: &Value, is_baseline: bool, text: &Text) -> String {
-    let prefix = if is_baseline { "● " } else { "" };
+fn format_capture_label(
+    capture: &Value,
+    is_baseline: bool,
+    is_compared: bool,
+    text: &Text,
+) -> String {
+    let lang = text.get("analysis_run");
+    let uk = lang == "Аналізувати";
+    let ru = lang == "Анализировать";
+    let prefix = if is_baseline {
+        if uk || ru {
+            "● [БАЗА] "
+        } else {
+            "● [BASE] "
+        }
+    } else if is_compared {
+        if uk {
+            "◆ [ПОРІВН.] "
+        } else if ru {
+            "◆ [СРАВН.] "
+        } else {
+            "◆ [CMP] "
+        }
+    } else {
+        ""
+    };
     let when = capture["modified_ms"]
         .as_u64()
         .and_then(|ms| DateTime::from_timestamp_millis(ms as i64))
@@ -617,15 +635,26 @@ fn format_capture_label(capture: &Value, is_baseline: bool, text: &Text) -> Stri
         format!("{prefix}{when} · {label}")
     }
 }
-fn format_report_for_edit(markdown: &str) -> String {
-    let mut out = Vec::new();
+enum ReportRow {
+    Heading(String),
+    CompareBanner(String, String),
+    Table(Vec<String>, bool),
+    Text(String),
+}
+fn parse_report_rows(markdown: &str) -> Vec<ReportRow> {
+    let mut rows = Vec::new();
+    let mut in_table = false;
     for raw in markdown.lines() {
         let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            in_table = false;
+            continue;
+        }
         if trimmed.starts_with('|') && trimmed.ends_with('|') {
-            let cells: Vec<&str> = trimmed
+            let cells: Vec<String> = trimmed
                 .trim_matches('|')
                 .split('|')
-                .map(str::trim)
+                .map(|c| c.trim().to_owned())
                 .collect();
             if cells
                 .iter()
@@ -633,29 +662,38 @@ fn format_report_for_edit(markdown: &str) -> String {
             {
                 continue;
             }
-            if cells.len() == 2 {
-                out.push(format!("{:<32} {}", cells[0], cells[1]));
-            } else {
-                out.push(cells.join("   |   "));
-            }
+            let header = !in_table;
+            in_table = true;
+            rows.push(ReportRow::Table(cells, header));
         } else if let Some(h) = trimmed.strip_prefix("# ") {
-            out.push(h.to_owned());
+            in_table = false;
+            rows.push(ReportRow::Heading(h.to_owned()));
         } else {
-            out.push(trimmed.to_owned());
+            in_table = false;
+            rows.push(ReportRow::Text(trimmed.to_owned()));
         }
     }
-    out.join("\r\n")
+    rows
 }
 unsafe fn update(hwnd: HWND, s: &mut Window) {
     unsafe {
+        let compared_id = s
+            .work
+            .result
+            .get("before")
+            .is_some()
+            .then_some(s.work.selected.as_deref())
+            .flatten();
         let next_list: Vec<String> = s
             .work
             .captures
             .iter()
             .map(|capture| {
+                let id = capture["id"].as_str();
                 format_capture_label(
                     capture,
-                    s.work.baseline.as_deref() == capture["id"].as_str(),
+                    s.work.baseline.as_deref() == id && id.is_some(),
+                    compared_id == id && id.is_some() && s.work.baseline.as_deref() != id,
                     &s.text,
                 )
             })
@@ -746,7 +784,9 @@ unsafe fn update(hwnd: HWND, s: &mut Window) {
             }
         }
 
-        set_text(s.report, &format_report_for_edit(&s.work.report));
+        if s.work.report.is_empty() {
+            s.report_scroll = 0;
+        }
         set_text(
             s.status,
             if !s.work.error.is_empty() {
@@ -793,8 +833,10 @@ unsafe fn invalidate_painted_regions(hwnd: HWND, s: &Window) {
         let width = (client.right as f64 / k) as i32;
         let height = (client.bottom as f64 / k) as i32;
         let g = scaled_rect(graph_rect_logical(width, s.details_open), s.dpi);
+        let r = scaled_rect(report_rect_logical(width, height, s.details_open), s.dpi);
         let p = scaled_rect(progress_rect_logical(width, height), s.dpi);
         let _ = InvalidateRect(Some(hwnd), Some(&g), false);
+        let _ = InvalidateRect(Some(hwnd), Some(&r), false);
         let _ = InvalidateRect(Some(hwnd), Some(&p), false);
     }
 }
@@ -839,22 +881,7 @@ unsafe fn paint_window(hwnd: HWND, s: &Window) {
         let old_font = SelectObject(mem, HGDIOBJ(s.font.0));
         draw_text(mem, g.left, g.top, s.text.get("analysis_graph"));
 
-        let (curves, unit) = {
-            let frames = stutter_watch::analysis_card::curves(&s.work.result);
-            if frames.iter().any(|c| !c.is_empty()) {
-                (frames, "ms")
-            } else {
-                let frame_ms = stutter_watch::analysis_card::curves_for(&s.work.result, "frame_ms");
-                if frame_ms.iter().any(|c| !c.is_empty()) {
-                    (frame_ms, "ms")
-                } else {
-                    (
-                        stutter_watch::analysis_card::curves_for(&s.work.result, "cpu_pct"),
-                        "%",
-                    )
-                }
-            }
-        };
+        let (curves, unit) = stutter_watch::analysis_card::best_curves(&s.work.result);
         let has_points = curves.iter().any(|c| !c.is_empty());
         if has_points {
             let max_x = curves.iter().flatten().map(|p| p.0).fold(1.0, f64::max);
@@ -908,6 +935,115 @@ unsafe fn paint_window(hwnd: HWND, s: &Window) {
                 s.text.get("analysis_hint"),
             );
         }
+
+        // Draw Styled Report Box
+        let r_box = scaled_rect(report_rect_logical(width, height, s.details_open), s.dpi);
+        FillRect(mem, &r_box, s.theme.field);
+        let r_border = CreatePen(PS_SOLID, 1, theme::BORDER);
+        let old_r_pen = SelectObject(mem, HGDIOBJ(r_border.0));
+        let _ = MoveToEx(mem, r_box.left, r_box.top, None);
+        let _ = LineTo(mem, r_box.right - 1, r_box.top);
+        let _ = LineTo(mem, r_box.right - 1, r_box.bottom - 1);
+        let _ = LineTo(mem, r_box.left, r_box.bottom - 1);
+        let _ = LineTo(mem, r_box.left, r_box.top);
+        SelectObject(mem, old_r_pen);
+        let _ = DeleteObject(HGDIOBJ(r_border.0));
+
+        let mut rows = Vec::new();
+        if s.work.result.get("before").is_some()
+            && let Some(base_id) = s.work.baseline.as_deref()
+            && let Some(cmp_id) = s.work.selected.as_deref()
+        {
+            let find_name = |target_id: &str| {
+                s.work
+                    .captures
+                    .iter()
+                    .find(|c| c["id"].as_str() == Some(target_id))
+                    .map(|c| format_capture_label(c, false, false, &s.text))
+                    .unwrap_or_else(|| target_id[..target_id.len().min(8)].to_owned())
+            };
+            rows.push(ReportRow::CompareBanner(
+                find_name(base_id),
+                find_name(cmp_id),
+            ));
+        }
+        rows.extend(parse_report_rows(&s.work.report));
+
+        let row_h = (26.0 * k) as i32;
+        let pad_x = (12.0 * k) as i32;
+        let pad_y = (10.0 * k) as i32;
+        let max_vis = ((r_box.bottom - r_box.top - pad_y * 2) / row_h).max(1) as usize;
+        let max_scroll = rows.len().saturating_sub(max_vis) as i32;
+        let scroll = s.report_scroll.clamp(0, max_scroll) as usize;
+
+        let saved_clip = SaveDC(mem);
+        let _ = IntersectClipRect(
+            mem,
+            r_box.left + 1,
+            r_box.top + 1,
+            r_box.right - 1,
+            r_box.bottom - 1,
+        );
+        for (vis_idx, row) in rows.iter().skip(scroll).take(max_vis + 1).enumerate() {
+            let y = r_box.top + pad_y + vis_idx as i32 * row_h;
+            match row {
+                ReportRow::Heading(h) => {
+                    SetTextColor(mem, theme::BLUE);
+                    draw_text(mem, r_box.left + pad_x, y, h);
+                }
+                ReportRow::CompareBanner(base, cmp) => {
+                    let mid = r_box.left + (r_box.right - r_box.left) / 2;
+                    SetTextColor(mem, theme::BLUE);
+                    draw_text(mem, r_box.left + pad_x, y, &format!("● {base}"));
+                    SetTextColor(mem, theme::AMBER);
+                    draw_text(mem, mid, y, &format!("◆ {cmp}"));
+                }
+                ReportRow::Table(cells, header) => {
+                    let row_rect = RECT {
+                        left: r_box.left + pad_x - (4.0 * k) as i32,
+                        top: y - (2.0 * k) as i32,
+                        right: r_box.right - pad_x + (4.0 * k) as i32,
+                        bottom: y + row_h - (2.0 * k) as i32,
+                    };
+                    if *header {
+                        let hdr = CreateSolidBrush(theme::BUTTON);
+                        FillRect(mem, &row_rect, hdr);
+                        let _ = DeleteObject(HGDIOBJ(hdr.0));
+                    } else if vis_idx % 2 == 1 {
+                        FillRect(mem, &row_rect, s.theme.background);
+                    }
+                    let cols = cells.len().max(1);
+                    let avail = r_box.right - r_box.left - pad_x * 2;
+                    let first_w = if cols == 2 {
+                        avail * 55 / 100
+                    } else {
+                        avail * 38 / 100
+                    };
+                    let rest_w = (avail - first_w) / (cols.saturating_sub(1)).max(1) as i32;
+                    SetTextColor(
+                        mem,
+                        if *header {
+                            theme::MUTED
+                        } else {
+                            theme::FOREGROUND
+                        },
+                    );
+                    for (ci, cell) in cells.iter().enumerate() {
+                        let cx = if ci == 0 {
+                            r_box.left + pad_x
+                        } else {
+                            r_box.left + pad_x + first_w + (ci as i32 - 1) * rest_w
+                        };
+                        draw_text(mem, cx, y, cell);
+                    }
+                }
+                ReportRow::Text(line) => {
+                    SetTextColor(mem, theme::FOREGROUND);
+                    draw_text(mem, r_box.left + pad_x, y, line);
+                }
+            }
+        }
+        let _ = RestoreDC(mem, saved_clip);
 
         // Draw Progress Bar at bottom-right
         let p = scaled_rect(progress_rect_logical(width, height), s.dpi);
@@ -1164,6 +1300,13 @@ unsafe extern "system" fn proc(hwnd: HWND, message: u32, wp: WPARAM, lp: LPARAM)
                     s.theme.background.0
                 } as isize);
             }
+            WM_MOUSEWHEEL => {
+                let delta = ((wp.0 >> 16) & 0xffff) as i16 as i32;
+                let step = if delta > 0 { -2 } else { 2 };
+                s.report_scroll = (s.report_scroll + step).max(0);
+                invalidate_painted_regions(hwnd, s);
+                return LRESULT(0);
+            }
             WM_ERASEBKGND => {
                 let dc = HDC(wp.0 as *mut _);
                 let mut client = RECT::default();
@@ -1172,9 +1315,11 @@ unsafe extern "system" fn proc(hwnd: HWND, message: u32, wp: WPARAM, lp: LPARAM)
                 let width = (client.right as f64 / k) as i32;
                 let height = (client.bottom as f64 / k) as i32;
                 let g = scaled_rect(graph_rect_logical(width, s.details_open), s.dpi);
+                let r = scaled_rect(report_rect_logical(width, height, s.details_open), s.dpi);
                 let p = scaled_rect(progress_rect_logical(width, height), s.dpi);
                 let saved = SaveDC(dc);
                 let _ = ExcludeClipRect(dc, g.left, g.top, g.right, g.bottom);
+                let _ = ExcludeClipRect(dc, r.left, r.top, r.right, r.bottom);
                 let _ = ExcludeClipRect(dc, p.left, p.top, p.right, p.bottom);
                 FillRect(dc, &client, s.theme.background);
                 let _ = RestoreDC(dc, saved);
