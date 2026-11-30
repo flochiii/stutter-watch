@@ -37,7 +37,7 @@ pub fn command(root: &Path, operation: &str, payload: &str) -> Result<Value> {
             let lang = request["language"].as_str().unwrap_or("en");
             let mut selected = options()?;
             selected.metadata = Some(library.load_metadata(capture_id)?);
-            let result = analysis::analyze(&library.resolve(capture_id)?, &selected)?;
+            let result = analysis::analyze_many(&library.resolve_group(capture_id)?, &selected)?;
             Ok(
                 json!({"schema_version":1,"result":result,"markdown":analysis::render_localized_markdown(&result, lang)}),
             )
@@ -50,8 +50,9 @@ pub fn command(root: &Path, operation: &str, payload: &str) -> Result<Value> {
             before_options.metadata = Some(library.load_metadata(before_id)?);
             let mut after_options = options()?;
             after_options.metadata = Some(library.load_metadata(after_id)?);
-            let before = analysis::analyze(&library.resolve(before_id)?, &before_options)?;
-            let after = analysis::analyze(&library.resolve(after_id)?, &after_options)?;
+            let before =
+                analysis::analyze_many(&library.resolve_group(before_id)?, &before_options)?;
+            let after = analysis::analyze_many(&library.resolve_group(after_id)?, &after_options)?;
             let result = analysis::compare(&before, &after);
             Ok(
                 json!({"schema_version":1,"result":result,"markdown":analysis::render_localized_comparison_markdown(&result, lang),"before":before,"after":after}),
@@ -75,7 +76,7 @@ pub fn command(root: &Path, operation: &str, payload: &str) -> Result<Value> {
                 let id = id.as_str().context("Invalid capture ID")?;
                 let mut selected = options()?;
                 selected.metadata = Some(library.load_metadata(id)?);
-                let mut result = analysis::analyze(&library.resolve(id)?, &selected)?;
+                let mut result = analysis::analyze_many(&library.resolve_group(id)?, &selected)?;
                 compact_run(&mut result);
                 runs.push(result);
             }

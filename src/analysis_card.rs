@@ -134,7 +134,11 @@ pub fn render_for_language(report: &str, result: &Value, language: &str) -> Resu
                     } else {
                         40 + first_w + (ci as i32 - 1) * rest_w
                     };
-                    let color = if *header {
+                    let color = if cols == 5 && ci == 1 {
+                        crate::design::BLUE
+                    } else if cols == 5 && ci == 2 {
+                        crate::design::AMBER
+                    } else if *header {
                         crate::design::MUTED
                     } else {
                         crate::design::FOREGROUND
@@ -359,6 +363,24 @@ fn draw_curves(pixels: &mut [u8], font: &FontRef<'_>, width: u32, height: u32, v
             54,
             112,
             &format!("{max_y:.1} {unit}"),
+            crate::design::MUTED,
+        );
+        text(
+            pixels,
+            font,
+            16.0,
+            54,
+            232,
+            &format!("{:.1} {unit}", max_y / 2.0),
+            crate::design::MUTED,
+        );
+        text(
+            pixels,
+            font,
+            16.0,
+            54,
+            328,
+            &format!("0 {unit}"),
             crate::design::MUTED,
         );
         text(

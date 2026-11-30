@@ -82,6 +82,11 @@ pub struct CaptureEntry {
     pub modified_ms: u64,
     #[serde(default)]
     pub summary: String,
+    #[serde(default = "default_segments")]
+    pub segments: usize,
+}
+fn default_segments() -> usize {
+    1
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -180,12 +185,25 @@ impl SessionLibrary {
             .transpose()?
             .context("Capture is unavailable")
     }
+    pub fn resolve_group(&self, id: &str) -> Result<Vec<PathBuf>> {
+        validate_id(id)?;
+        let items = self.refresh()?;
+        for (group_id, _, _, _, _, members) in group_entries(items) {
+            if group_id == id {
+                return members
+                    .into_iter()
+                    .map(|m| self.safe_capture_path(&m.relative_path))
+                    .collect();
+            }
+        }
+        anyhow::bail!("Capture is unavailable")
+    }
     pub fn list(&self, filter: &LibraryFilter) -> Result<Vec<CaptureEntry>> {
         ensure!(filter.query.len() <= 4096, "Search is too long");
         let query = filter.query.to_lowercase();
         let mut result = Vec::new();
-        for item in self.refresh()? {
-            let metadata = self.load_metadata(&item.id).unwrap_or_default();
+        for (id, bytes, modified_ms, summary, segments, _) in group_entries(self.refresh()?) {
+            let metadata = self.load_metadata(&id).unwrap_or_default();
             let matches = filter
                 .target
                 .as_ref()
@@ -208,12 +226,13 @@ impl SessionLibrary {
             .to_lowercase();
             if matches && (query.is_empty() || searchable.contains(&query)) {
                 result.push(CaptureEntry {
-                    regions: self.load_regions(&item.id).unwrap_or_default(),
-                    id: item.id,
+                    regions: self.load_regions(&id).unwrap_or_default(),
+                    id,
                     metadata,
-                    bytes: item.bytes,
-                    modified_ms: item.modified_ms,
-                    summary: item.summary,
+                    bytes,
+                    modified_ms,
+                    summary,
+                    segments,
                 });
             }
         }
@@ -376,6 +395,87 @@ fn quick_capture_summary(path: &Path) -> String {
     } else {
         "continuous".into()
     }
+}
+
+fn parse_continuous_segment(relative: &Path) -> Option<(u64, u32, u64)> {
+    if relative.components().count() != 1 {
+        return None;
+    }
+    let name = relative.file_name()?.to_str()?;
+    let stem = name
+        .strip_suffix(".jsonl.lz4")
+        .or_else(|| name.strip_suffix(".jsonl"))?;
+    let rest = stem.strip_prefix("stutter-")?;
+    let mut parts = rest.split('-');
+    let ts: u64 = parts.next()?.parse().ok()?;
+    let pid: u32 = parts.next()?.parse().ok()?;
+    let serial: u64 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((ts, pid, serial))
+}
+
+type GroupedEntry = (String, u64, u64, String, usize, Vec<IndexEntry>);
+type BucketItems = Vec<(u64, u64, IndexEntry)>;
+
+fn group_entries(items: Vec<IndexEntry>) -> Vec<GroupedEntry> {
+    let mut singles = Vec::new();
+    let mut buckets: BTreeMap<(u32, u64), BucketItems> = BTreeMap::new();
+    for item in items {
+        let is_plain_continuous = matches!(item.summary.as_str(), "continuous" | "frames" | "");
+        if is_plain_continuous
+            && let Some((ts, pid, serial)) = parse_continuous_segment(&item.relative_path)
+        {
+            buckets
+                .entry((pid, ts / 600_000))
+                .or_default()
+                .push((ts, serial, item));
+        } else {
+            singles.push((
+                item.id.clone(),
+                item.bytes,
+                item.modified_ms,
+                item.summary.clone(),
+                1usize,
+                vec![item],
+            ));
+        }
+    }
+    for (_, mut list) in buckets {
+        list.sort_by_key(|(ts, serial, _)| (*ts, *serial));
+        if list.len() == 1 {
+            let item = list.pop().unwrap().2;
+            singles.push((
+                item.id.clone(),
+                item.bytes,
+                item.modified_ms,
+                item.summary.clone(),
+                1,
+                vec![item],
+            ));
+            continue;
+        }
+        let mut digest = Sha256::new();
+        let mut bytes = 0u64;
+        let mut modified_ms = 0u64;
+        let mut has_frames = false;
+        let mut members = Vec::with_capacity(list.len());
+        for (_, _, item) in list {
+            digest.update(item.id.as_bytes());
+            bytes = bytes.saturating_add(item.bytes);
+            modified_ms = modified_ms.max(item.modified_ms);
+            if item.summary == "frames" {
+                has_frames = true;
+            }
+            members.push(item);
+        }
+        let id = format!("{:x}", digest.finalize());
+        let summary = if has_frames { "frames" } else { "continuous" }.into();
+        let count = members.len();
+        singles.push((id, bytes, modified_ms, summary, count, members));
+    }
+    singles
 }
 
 pub fn validate_metadata(value: &CaptureMetadata) -> Result<()> {

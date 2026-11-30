@@ -637,9 +637,15 @@ fn format_capture_label(
         .map(str::to_owned);
     let kind = describe_summary(capture["summary"].as_str().unwrap_or("continuous"), text);
     let size = format_bytes(capture["bytes"].as_u64().unwrap_or(0));
+    let segs = capture["segments"].as_u64().unwrap_or(1);
+    let size_label = if segs > 1 {
+        format!("{size} ({segs})")
+    } else {
+        size
+    };
     let label = match custom {
-        Some(name) => format!("{name} · {size}"),
-        None => format!("{kind} · {size}"),
+        Some(name) => format!("{name} · {size_label}"),
+        None => format!("{kind} · {size_label}"),
     };
     if when.is_empty() {
         format!("{prefix}{label}")
@@ -939,10 +945,37 @@ unsafe fn paint_window(hwnd: HWND, s: &Window) {
             if has_points {
                 let max_x = curves.iter().flatten().map(|p| p.0).fold(1.0, f64::max);
                 let max_y = curves.iter().flatten().map(|p| p.1).fold(1.0, f64::max);
-                let plot_left = box_rect.left + (6.0 * k) as i32;
-                let plot_right = box_rect.right - (6.0 * k) as i32;
-                let plot_top = box_rect.top + (22.0 * k) as i32;
-                let plot_bottom = box_rect.bottom - (6.0 * k) as i32;
+                let plot_left = box_rect.left + (56.0 * k) as i32;
+                let plot_right = box_rect.right - (8.0 * k) as i32;
+                let plot_top = box_rect.top + (24.0 * k) as i32;
+                let plot_bottom = box_rect.bottom - (8.0 * k) as i32;
+                let plot_mid = (plot_top + plot_bottom) / 2;
+                let grid_pen = CreatePen(PS_SOLID, 1, theme::GRID);
+                let old_g = SelectObject(mem, HGDIOBJ(grid_pen.0));
+                for gy in [plot_top, plot_mid, plot_bottom] {
+                    let _ = MoveToEx(mem, plot_left, gy, None);
+                    let _ = LineTo(mem, plot_right, gy);
+                }
+                SelectObject(mem, old_g);
+                let _ = DeleteObject(HGDIOBJ(grid_pen.0));
+                draw_text(
+                    mem,
+                    box_rect.left + (6.0 * k) as i32,
+                    plot_top - (6.0 * k) as i32,
+                    &format!("{max_y:.0}{unit}"),
+                );
+                draw_text(
+                    mem,
+                    box_rect.left + (6.0 * k) as i32,
+                    plot_mid - (7.0 * k) as i32,
+                    &format!("{:.0}{unit}", max_y / 2.0),
+                );
+                draw_text(
+                    mem,
+                    box_rect.left + (6.0 * k) as i32,
+                    plot_bottom - (10.0 * k) as i32,
+                    &format!("0{unit}"),
+                );
                 // Draw amber (index 1) first so blue (index 0) remains visible on overlap.
                 for index in (0..curves.len()).rev() {
                     let points = &curves[index];
@@ -1073,15 +1106,17 @@ unsafe fn paint_window(hwnd: HWND, s: &Window) {
                         avail * 38 / 100
                     };
                     let rest_w = (avail - first_w) / (cols.saturating_sub(1)).max(1) as i32;
-                    SetTextColor(
-                        mem,
-                        if *header {
+                    for (ci, cell) in cells.iter().enumerate() {
+                        let color = if cols == 5 && ci == 1 {
+                            theme::BLUE
+                        } else if cols == 5 && ci == 2 {
+                            theme::AMBER
+                        } else if *header {
                             theme::MUTED
                         } else {
                             theme::FOREGROUND
-                        },
-                    );
-                    for (ci, cell) in cells.iter().enumerate() {
+                        };
+                        SetTextColor(mem, color);
                         let cx = if ci == 0 {
                             r_box.left + pad_x
                         } else {
@@ -1197,12 +1232,19 @@ unsafe fn choose_export_path(
 }
 unsafe fn export_with_dialog(hwnd: HWND, s: &mut Window, format: &str) {
     unsafe {
-        let (default_name, filter_name, filter_spec) = match format {
-            "png" => ("analysis.png", "PNG Image", "*.png"),
-            "md" => ("analysis.md", "Markdown Document", "*.md"),
-            _ => ("analysis.json", "JSON Report", "*.json"),
+        let stamp = Local::now().format("%Y-%m-%d_%H-%M-%S");
+        let kind = if s.work.result.get("before").is_some() {
+            "comparison"
+        } else {
+            "analysis"
         };
-        let Some(path) = choose_export_path(hwnd, default_name, filter_name, filter_spec, format)
+        let default_name = format!("{kind}-{stamp}.{format}");
+        let (filter_name, filter_spec) = match format {
+            "png" => ("PNG Image", "*.png"),
+            "md" => ("Markdown Document", "*.md"),
+            _ => ("JSON Report", "*.json"),
+        };
+        let Some(path) = choose_export_path(hwnd, &default_name, filter_name, filter_spec, format)
         else {
             return;
         };

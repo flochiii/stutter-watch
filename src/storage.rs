@@ -105,7 +105,7 @@ impl Storage {
         lines: impl IntoIterator<Item = serde_json::Result<Vec<u8>>>,
     ) -> Result<()> {
         self.check_space()?;
-        let limit = self.rotate_bytes.min(1_048_576);
+        let limit = self.rotate_bytes.min(16 * 1024 * 1024);
         let mut lines = lines.into_iter().peekable();
         while lines.peek().is_some() {
             self.serial += 1;

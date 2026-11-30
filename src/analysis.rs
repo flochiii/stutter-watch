@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{BufRead, BufReader, Read},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 const MAX_BYTES: u64 = 512 * 1024 * 1024;
@@ -217,37 +217,45 @@ impl AnalysisResult {
 
 /// Reads plain JSONL and native LZ4 archives without an unbounded decompression or line allocation.
 pub fn analyze(path: &Path, options: &AnalysisOptions) -> Result<AnalysisResult> {
+    analyze_many(&[path.to_path_buf()], options)
+}
+
+pub fn analyze_many(paths: &[PathBuf], options: &AnalysisOptions) -> Result<AnalysisResult> {
     options.validate()?;
-    ensure!(
-        path.metadata()?.len() <= MAX_BYTES,
-        "Capture exceeds 512 MiB"
-    );
-    let mut reader = BufReader::new(crate::storage::decoded_reader(path)?.take(MAX_BYTES + 1));
+    ensure!(!paths.is_empty(), "No capture files selected");
     let mut builder = Builder::new(options);
     let mut line = Vec::new();
     let mut total = 0u64;
     let mut count = 0;
-    loop {
-        line.clear();
-        let bytes = reader
-            .by_ref()
-            .take(MAX_LINE + 1)
-            .read_until(b'\n', &mut line)?;
-        if bytes == 0 {
-            break;
-        }
-        total += bytes as u64;
-        count += 1;
+    for path in paths {
         ensure!(
-            total <= MAX_BYTES && count <= MAX_RECORDS,
-            "Capture exceeds the bounded analysis limit"
+            path.metadata()?.len() <= MAX_BYTES,
+            "Capture exceeds 512 MiB"
         );
-        ensure!(bytes as u64 <= MAX_LINE, "Capture record exceeds 4 MiB");
-        if line.iter().all(u8::is_ascii_whitespace) {
-            continue;
+        let mut reader = BufReader::new(crate::storage::decoded_reader(path)?.take(MAX_BYTES + 1));
+        loop {
+            line.clear();
+            let bytes = reader
+                .by_ref()
+                .take(MAX_LINE + 1)
+                .read_until(b'\n', &mut line)?;
+            if bytes == 0 {
+                break;
+            }
+            total += bytes as u64;
+            count += 1;
+            ensure!(
+                total <= MAX_BYTES && count <= MAX_RECORDS,
+                "Capture exceeds the bounded analysis limit"
+            );
+            ensure!(bytes as u64 <= MAX_LINE, "Capture record exceeds 4 MiB");
+            if line.iter().all(u8::is_ascii_whitespace) {
+                continue;
+            }
+            let record: Record =
+                serde_json::from_slice(&line).context("Malformed capture record")?;
+            builder.push(&record)?;
         }
-        let record: Record = serde_json::from_slice(&line).context("Malformed capture record")?;
-        builder.push(&record)?;
     }
     builder.finish()
 }
