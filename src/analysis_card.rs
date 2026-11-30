@@ -7,34 +7,80 @@ pub const WIDTH: u32 = 1280;
 
 /// A compact private-safe report card; full evidence remains in Markdown/JSON.
 pub fn render(report: &str, result: &Value) -> Result<Vec<u8>> {
-    let font = FontRef::try_from_slice(crate::design::LATIN_FONT)?;
-    let scaled = font.as_scaled(20.0);
-    let mut lines = Vec::new();
+    render_for_language(report, result, "en")
+}
+
+pub fn render_for_language(report: &str, result: &Value, language: &str) -> Result<Vec<u8>> {
+    let font_bytes = if language.starts_with("zh") {
+        crate::design::CJK_SC_FONT
+    } else if language.starts_with("ja") {
+        crate::design::CJK_JP_FONT
+    } else {
+        crate::design::LATIN_FONT
+    };
+    let font = FontRef::try_from_slice(font_bytes)?;
+    let scaled = font.as_scaled(19.0);
+    #[derive(Clone)]
+    enum Row {
+        Heading(String),
+        Table(Vec<String>, bool),
+        Text(String),
+    }
+    let mut rows = Vec::new();
+    let mut in_table = false;
     for raw in report.lines().take(200) {
-        let mut line = String::new();
-        let mut width = 0.0;
-        for word in raw.split_whitespace() {
-            let advance: f32 = word
-                .chars()
-                .map(|c| scaled.h_advance(scaled.glyph_id(c)))
-                .sum::<f32>()
-                + 7.0;
-            if width + advance > 1190.0 && !line.is_empty() {
-                lines.push(std::mem::take(&mut line));
-                width = 0.0;
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            in_table = false;
+            continue;
+        }
+        if trimmed.starts_with('|') && trimmed.ends_with('|') {
+            let cells: Vec<String> = trimmed
+                .trim_matches('|')
+                .split('|')
+                .map(|c| c.trim().to_owned())
+                .collect();
+            let is_sep = cells
+                .iter()
+                .all(|c| !c.is_empty() && c.chars().all(|ch| ch == '-' || ch == ':'));
+            if is_sep {
+                continue;
+            }
+            let header = !in_table;
+            in_table = true;
+            rows.push(Row::Table(cells, header));
+        } else if let Some(heading) = trimmed.strip_prefix("# ") {
+            in_table = false;
+            rows.push(Row::Heading(heading.to_owned()));
+        } else {
+            in_table = false;
+            let mut line = String::new();
+            let mut width = 0.0;
+            for word in trimmed.split_whitespace() {
+                let advance: f32 = word
+                    .chars()
+                    .map(|c| scaled.h_advance(scaled.glyph_id(c)))
+                    .sum::<f32>()
+                    + 6.0;
+                if width + advance > 1190.0 && !line.is_empty() {
+                    rows.push(Row::Text(std::mem::take(&mut line)));
+                    width = 0.0;
+                }
+                if !line.is_empty() {
+                    line.push(' ');
+                }
+                line.push_str(word);
+                width += advance;
             }
             if !line.is_empty() {
-                line.push(' ');
+                rows.push(Row::Text(line));
             }
-            line.push_str(word);
-            width += advance;
         }
-        lines.push(line);
-        if lines.len() >= 64 {
+        if rows.len() >= 48 {
             break;
         }
     }
-    let height = 400 + (lines.len().min(64) as u32 + 2) * 27;
+    let height = (410 + (rows.len().min(48) as u32 + 2) * 30).max(460);
     let mut rgba = crate::design::BACKGROUND
         .into_iter()
         .chain([255])
@@ -50,28 +96,80 @@ pub fn render(report: &str, result: &Value) -> Result<Vec<u8>> {
         "Stutter Watch",
         crate::design::FOREGROUND,
     );
+    let subtitle = if language.starts_with("uk") {
+        "Динаміка кадрів / навантаження (мс або % · відносний час, с)"
+    } else if language.starts_with("ru") {
+        "Динамика кадров / нагрузки (мс или % · относительное время, с)"
+    } else {
+        "Frame / telemetry timeline (ms or % · relative time, s)"
+    };
     text(
         &mut rgba,
         &font,
         19.0,
         32,
         68,
-        "Frame duration (ms) / relative time (s)",
+        subtitle,
         crate::design::MUTED,
     );
     draw_curves(&mut rgba, WIDTH, height, result);
-    for (index, line) in lines.iter().take(64).enumerate() {
-        text(
-            &mut rgba,
-            &font,
-            20.0,
-            32,
-            378 + index as i32 * 27,
-            line,
-            crate::design::FOREGROUND,
-        );
+    for (index, row) in rows.iter().take(48).enumerate() {
+        let y = 378 + index as i32 * 30;
+        match row {
+            Row::Heading(h) => {
+                text(&mut rgba, &font, 22.0, 32, y, h, crate::design::BLUE);
+            }
+            Row::Table(cells, header) => {
+                if *header {
+                    fill_rect(&mut rgba, WIDTH, 32, y - 4, 1216, 26, crate::design::FIELD);
+                } else if index % 2 == 1 {
+                    fill_rect(&mut rgba, WIDTH, 32, y - 4, 1216, 26, [18, 24, 31]);
+                }
+                let cols = cells.len().max(1);
+                let first_w = if cols == 2 { 560 } else { 420 };
+                let rest_w = (1190 - first_w) / (cols.saturating_sub(1)).max(1) as i32;
+                for (ci, cell) in cells.iter().enumerate() {
+                    let cx = if ci == 0 {
+                        40
+                    } else {
+                        40 + first_w + (ci as i32 - 1) * rest_w
+                    };
+                    let color = if *header {
+                        crate::design::MUTED
+                    } else {
+                        crate::design::FOREGROUND
+                    };
+                    text(&mut rgba, &font, 18.0, cx, y, cell, color);
+                }
+            }
+            Row::Text(line) => {
+                text(
+                    &mut rgba,
+                    &font,
+                    19.0,
+                    32,
+                    y,
+                    line,
+                    crate::design::FOREGROUND,
+                );
+            }
+        }
     }
     crate::incident_card::encode_rgba_png(WIDTH, height, &rgba)
+}
+
+fn fill_rect(pixels: &mut [u8], width: u32, x: i32, y: i32, w: i32, h: i32, color: [u8; 3]) {
+    for py in y.max(0)..(y + h) {
+        for px in x.max(0)..(x + w).min(width as i32) {
+            let offset = (py as usize * width as usize + px as usize) * 4;
+            if offset + 3 < pixels.len() {
+                pixels[offset] = color[0];
+                pixels[offset + 1] = color[1];
+                pixels[offset + 2] = color[2];
+                pixels[offset + 3] = 255;
+            }
+        }
+    }
 }
 
 fn text(
@@ -195,7 +293,13 @@ pub fn curves_for(value: &Value, metric: &str) -> Vec<Vec<(f64, f64, bool)>> {
     }
 }
 fn draw_curves(pixels: &mut [u8], width: u32, height: u32, value: &Value) {
-    let curves = curves(value);
+    let mut curves = curves(value);
+    if !curves.iter().any(|c| !c.is_empty()) {
+        curves = curves_for(value, "frame_ms");
+    }
+    if !curves.iter().any(|c| !c.is_empty()) {
+        curves = curves_for(value, "cpu_pct");
+    }
     let max_x = curves.iter().flatten().map(|p| p.0).fold(1.0, f64::max);
     let max_y = curves.iter().flatten().map(|p| p.1).fold(1.0, f64::max);
     for y in [110, 170, 230, 290, 350] {

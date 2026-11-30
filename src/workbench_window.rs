@@ -3,11 +3,20 @@ use super::*;
 use chrono::{DateTime, Local};
 use serde_json::Value;
 use stutter_watch::workbench::Workbench;
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+    CoTaskMemFree, CoUninitialize,
+};
+use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+use windows::Win32::UI::Shell::{
+    FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_OVERWRITEPROMPT, FileSaveDialog, IFileSaveDialog,
+};
 
 struct Window {
     work: Workbench,
     shared: Arc<Mutex<Dashboard>>,
     sender: SyncSender<Command>,
+    owner_panel: HWND,
     text: Text,
     theme: Theme,
     fonts: theme::Fonts,
@@ -62,6 +71,7 @@ fn create(
         let fonts = theme::Fonts::new();
         let font = fonts.font(crate::design::BODY_SIZE, 96, &config.language);
         let mut work = Workbench::default();
+        work.language = config.language.clone();
         work.sources = SOURCE_KEYS
             .iter()
             .zip(config.collection.flags())
@@ -73,6 +83,7 @@ fn create(
             work,
             shared,
             sender,
+            owner_panel: owner,
             text: Text::new(&config.language),
             theme: Theme::new(),
             fonts,
@@ -91,8 +102,7 @@ fn create(
             crate::branding::NAME,
             state.text.get("analysis_workspace")
         ));
-        // WM_NCCREATE transfers ownership. If creation fails before that message,
-        // Creation drops the box; after it, WM_NCDESTROY owns the only drop.
+        // Create as an independent top-level window so closing it never closes the main panel.
         let mut creation = Creation { state: Some(state) };
         let hwnd = CreateWindowExW(
             WS_EX_APPWINDOW,
@@ -101,9 +111,9 @@ fn create(
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            1280,
-            900,
-            Some(owner),
+            1220,
+            820,
+            None,
             None,
             Some(instance),
             Some((&mut creation as *mut Creation).cast()),
@@ -205,6 +215,32 @@ unsafe fn setup(hwnd: HWND, s: &mut Window, c: &Config) {
             "",
             WS_BORDER | WS_VSCROLL | WINDOW_STYLE((LBS_NOTIFY | LBS_NOINTEGRALHEIGHT) as u32),
         );
+
+        // Primary action bar
+        let run_label = format!("1. {}", text.get("analysis_run"));
+        let base_label = format!("2. {}", text.get("analysis_baseline"));
+        let cmp_label = format!("3. {}", text.get("analysis_compare"));
+        for (id, caption) in [
+            (130, run_label.as_str()),
+            (132, base_label.as_str()),
+            (133, cmp_label.as_str()),
+            (143, text.get("analysis_details")),
+            (138, text.get("analysis_export_png")),
+            (137, text.get("analysis_export_md")),
+            (136, text.get("analysis_export_json")),
+        ] {
+            add(
+                hwnd,
+                theme,
+                font,
+                id,
+                w!("BUTTON"),
+                caption,
+                WINDOW_STYLE(0),
+            );
+        }
+
+        // Optional metadata / filters / diagnostics (hidden until "Details & filters" is toggled)
         for (id, key) in [
             (110, "analysis_name"),
             (112, "analysis_target"),
@@ -214,6 +250,12 @@ unsafe fn setup(hwnd: HWND, s: &mut Window, c: &Config) {
             (120, "analysis_range_end"),
             (122, "analysis_fps"),
             (124, "analysis_profile"),
+            (160, "analysis_hardware"),
+            (162, "analysis_os"),
+            (164, "analysis_driver"),
+            (166, "analysis_power_mode"),
+            (168, "analysis_process_id"),
+            (170, "analysis_stream_id"),
         ] {
             add(
                 hwnd,
@@ -240,33 +282,6 @@ unsafe fn setup(hwnd: HWND, s: &mut Window, c: &Config) {
                 set_text(edit, "Default");
             }
         }
-        for (id, key) in [
-            (160, "analysis_hardware"),
-            (162, "analysis_os"),
-            (164, "analysis_driver"),
-            (166, "analysis_power_mode"),
-            (168, "analysis_process_id"),
-            (170, "analysis_stream_id"),
-        ] {
-            add(
-                hwnd,
-                theme,
-                font,
-                id,
-                w!("STATIC"),
-                text.get(key),
-                WINDOW_STYLE(0),
-            );
-            add(
-                hwnd,
-                theme,
-                font,
-                id + 1,
-                w!("EDIT"),
-                "",
-                WS_BORDER | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
-            );
-        }
         add(
             hwnd,
             theme,
@@ -285,30 +300,11 @@ unsafe fn setup(hwnd: HWND, s: &mut Window, c: &Config) {
             "",
             WS_VSCROLL | WINDOW_STYLE((CBS_DROPDOWNLIST | CBS_HASSTRINGS) as u32),
         );
-        add(
-            hwnd,
-            theme,
-            font,
-            143,
-            w!("BUTTON"),
-            text.get("analysis_details"),
-            WINDOW_STYLE(0),
-        );
-        // Step 2: numbered workflow actions so the sequence is obvious.
-        let run_label = format!("1. {}", text.get("analysis_run"));
-        let base_label = format!("2. {}", text.get("analysis_baseline"));
-        let cmp_label = format!("3. {}", text.get("analysis_compare"));
-        for (id, caption) in [
-            (130, run_label.as_str()),
-            (131, text.get("analysis_save")),
-            (132, base_label.as_str()),
-            (133, cmp_label.as_str()),
-            (134, text.get("analysis_load_profile")),
-            (135, text.get("analysis_save_profile")),
-            (136, text.get("analysis_export_json")),
-            (137, text.get("analysis_export_md")),
-            (138, text.get("analysis_export_png")),
-            (139, text.get("analysis_apply_sources")),
+        for (id, key) in [
+            (131, "analysis_save"),
+            (134, "analysis_load_profile"),
+            (135, "analysis_save_profile"),
+            (139, "analysis_apply_sources"),
         ] {
             add(
                 hwnd,
@@ -316,11 +312,10 @@ unsafe fn setup(hwnd: HWND, s: &mut Window, c: &Config) {
                 font,
                 id,
                 w!("BUTTON"),
-                caption,
+                text.get(key),
                 WINDOW_STYLE(0),
             );
         }
-        // Only Windows-relevant diagnostic sources (omit Linux task_delays).
         for (id, key, checked) in [
             (140, "analysis_hard_faults", c.diagnostics.hard_faults),
             (142, "analysis_sensors", c.diagnostics.sensors),
@@ -336,6 +331,7 @@ unsafe fn setup(hwnd: HWND, s: &mut Window, c: &Config) {
             );
             send(check, BM_SETCHECK, WPARAM(usize::from(checked)), LPARAM(0));
         }
+
         s.report = add(
             hwnd,
             theme,
@@ -358,12 +354,18 @@ unsafe fn setup(hwnd: HWND, s: &mut Window, c: &Config) {
         );
     }
 }
+fn is_detail_control(id: i32) -> bool {
+    matches!(
+        id,
+        110..=127 | 131 | 134 | 135 | 139 | 140 | 142 | 160..=171
+    )
+}
 fn extra_details_offset(details_open: bool) -> i32 {
-    if details_open { 174 } else { 0 }
+    if details_open { 316 } else { 0 }
 }
 fn graph_rect_logical(width: i32, details_open: bool) -> (i32, i32, i32, i32) {
     let extra = extra_details_offset(details_open);
-    (306, 344 + extra, (width - 324).max(400), 118)
+    (320, 96 + extra, (width - 338).max(400), 140)
 }
 fn progress_rect_logical(width: i32, height: i32) -> (i32, i32, i32, i32) {
     (width - 258, height - 40, 240, 20)
@@ -375,103 +377,111 @@ unsafe fn layout(hwnd: HWND, s: &mut Window) {
         let k = s.dpi as f64 / 96.0;
         let width = (rect.right as f64 / k) as i32;
         let height = (rect.bottom as f64 / k) as i32;
-        let right = (width - 324).max(400);
+        let right = (width - 338).max(400);
         let half = (right - 12) / 2;
         let extra = extra_details_offset(s.details_open);
+        let top_btn = ((right - 30) / 4).max(120);
+        let exp_btn = ((right - 24) / 3).max(140);
         let col5_w = ((right - 48) / 5).max(80);
-        let region_w = (right - col5_w * 2 - 190 - 48).max(130);
-        let prof_w = (right - 36) / 4;
-        let diag_btn = (right - 36) / 4;
+        let prof_w = ((right - 36) / 4).max(110);
+        let diag_btn = ((right - 36) / 4).max(110);
+
         for id in (100..=171).filter(|id| GetDlgItem(Some(hwnd), *id).is_ok()) {
             let control = GetDlgItem(Some(hwnd), id).unwrap();
             let (x, y, w, h) = match id {
                 // Left column: Search + Captures list
-                100 => (18, 18, 270, 28),
-                101 => (18, 52, 270, 30),
-                102 => (18, 92, 270, (height - 148).max(100)),
-                // Step 1: Session & Scope
-                110 => (306, 18, half, 20),
-                111 => (306, 40, half, 28),
-                112 => (318 + half, 18, half, 20),
-                113 => (318 + half, 40, half, 28),
-                114 => (306, 74, right, 20),
-                115 => (306, 96, right, 28),
-                // Collapsible Details & filters
-                160 => (306, 132, half, 20),
-                161 => (306, 154, half, 28),
-                162 => (318 + half, 132, half, 20),
-                163 => (318 + half, 154, half, 28),
-                164 => (306, 190, half, 20),
-                165 => (306, 212, half, 28),
-                166 => (318 + half, 190, half, 20),
-                167 => (318 + half, 212, half, 28),
-                168 => (306, 248, 180, 20),
-                169 => (306, 270, 180, 28),
-                170 => (498, 248, right - 192, 20),
-                171 => (498, 270, right - 192, 28),
-                // Scene / Range / FPS / Saved region (fits inside `right`)
-                116 => (306, 132 + extra, 130, 20),
-                117 => (306, 154 + extra, 130, 28),
-                118 => (448, 132 + extra, col5_w, 20),
-                119 => (448, 154 + extra, col5_w, 28),
-                120 => (460 + col5_w, 132 + extra, col5_w, 20),
-                121 => (460 + col5_w, 154 + extra, col5_w, 28),
-                122 => (472 + col5_w * 2, 132 + extra, 75, 20),
-                123 => (472 + col5_w * 2, 154 + extra, 75, 28),
+                100 => (18, 18, 284, 28),
+                101 => (18, 52, 284, 30),
+                102 => (18, 92, 284, (height - 148).max(120)),
+                // Primary action bar
+                130 => (320, 18, top_btn, 32),
+                132 => (330 + top_btn, 18, top_btn, 32),
+                133 => (340 + top_btn * 2, 18, top_btn, 32),
+                143 => (350 + top_btn * 3, 18, right - (30 + top_btn * 3), 32),
+                // Export bar
+                138 => (320, 56, exp_btn, 30),
+                137 => (332 + exp_btn, 56, exp_btn, 30),
+                136 => (344 + exp_btn * 2, 56, right - (24 + exp_btn * 2), 30),
+                // Collapsible Details & filters (y = 96..402 when open)
+                110 => (320, 96, half, 20),
+                111 => (320, 118, half, 28),
+                112 => (332 + half, 96, half, 20),
+                113 => (332 + half, 118, half, 28),
+                114 => (320, 152, right, 20),
+                115 => (320, 174, right, 28),
+                116 => (320, 208, 130, 20),
+                117 => (320, 230, 130, 28),
+                118 => (462, 208, col5_w, 20),
+                119 => (462, 230, col5_w, 28),
+                120 => (474 + col5_w, 208, col5_w, 20),
+                121 => (474 + col5_w, 230, col5_w, 28),
+                122 => (486 + col5_w * 2, 208, 75, 20),
+                123 => (486 + col5_w * 2, 230, 75, 28),
                 127 => (
-                    559 + col5_w * 2,
-                    132 + extra,
-                    region_w.max(right - 253 - col5_w * 2),
+                    573 + col5_w * 2,
+                    208,
+                    (right - 253 - col5_w * 2).max(120),
                     20,
                 ),
                 126 => (
-                    559 + col5_w * 2,
-                    154 + extra,
-                    region_w.max(right - 253 - col5_w * 2),
+                    573 + col5_w * 2,
+                    230,
+                    (right - 253 - col5_w * 2).max(120),
                     200,
                 ),
-                // Profile & Details toggle (fits inside `right`)
-                124 => (306, 190 + extra, prof_w, 20),
-                125 => (306, 212 + extra, prof_w, 28),
-                134 => (318 + prof_w, 210 + extra, prof_w, 30),
-                135 => (330 + prof_w * 2, 210 + extra, prof_w, 30),
-                143 => (342 + prof_w * 3, 210 + extra, right - (36 + prof_w * 3), 30),
-                // Save details + Windows diagnostics (fits inside `right`)
-                131 => (306, 250 + extra, diag_btn, 30),
-                140 => (318 + diag_btn, 252 + extra, diag_btn + 20, 26),
-                142 => (350 + diag_btn * 2, 252 + extra, diag_btn, 26),
+                124 => (320, 264, prof_w, 20),
+                125 => (320, 286, prof_w, 28),
+                134 => (332 + prof_w, 284, prof_w, 30),
+                135 => (344 + prof_w * 2, 284, prof_w, 30),
+                131 => (356 + prof_w * 3, 284, right - (36 + prof_w * 3), 30),
+                160 => (320, 320, half, 20),
+                161 => (320, 342, half, 26),
+                162 => (332 + half, 320, half, 20),
+                163 => (332 + half, 342, half, 26),
+                164 => (320, 320, 1, 1),
+                165 => (320, 320, 1, 1),
+                166 => (320, 320, 1, 1),
+                167 => (320, 320, 1, 1),
+                168 => (320, 320, 1, 1),
+                169 => (320, 320, 1, 1),
+                170 => (320, 320, 1, 1),
+                171 => (320, 320, 1, 1),
+                140 => (320, 376, diag_btn + 30, 26),
+                142 => (360 + diag_btn, 376, diag_btn + 20, 26),
                 139 => (
-                    362 + diag_btn * 3,
-                    250 + extra,
-                    right - (56 + diag_btn * 3),
+                    390 + diag_btn * 2,
+                    374,
+                    (right - 70 - diag_btn * 2).max(140),
                     30,
                 ),
-                // Step 2: 1. Analyze | 2. Set baseline | 3. Compare
-                130 => (306, 294 + extra, 190, 32),
-                132 => (508, 294 + extra, 195, 32),
-                133 => (715, 294 + extra, 190, 32),
-                // Step 3: Report + Export below report
-                150 => (306, 472 + extra, right, (height - 564 - extra).max(120)),
-                136 => (306, height - 84, 170, 30),
-                137 => (488, height - 84, 180, 30),
-                138 => (680, height - 84, 170, 30),
+                // Report box below graph
+                150 => (320, 246 + extra, right, (height - 302 - extra).max(140)),
                 // Bottom status + progress area
                 151 => (18, height - 42, (width - 290).max(200), 26),
                 _ => continue,
             };
+            if is_detail_control(id) {
+                let show = s.details_open && !(164..=171).contains(&id);
+                let _ = ShowWindow(control, if show { SW_SHOW } else { SW_HIDE });
+                if !show {
+                    continue;
+                }
+            }
             let _ = MoveWindow(
                 control,
                 (x as f64 * k) as i32,
                 (y as f64 * k) as i32,
                 (w as f64 * k) as i32,
                 (h as f64 * k) as i32,
-                false,
+                true,
             );
-            if (160..=171).contains(&id) {
-                let _ = ShowWindow(control, if s.details_open { SW_SHOW } else { SW_HIDE });
-            }
         }
-        let _ = InvalidateRect(Some(hwnd), None, true);
+        let _ = RedrawWindow(
+            Some(hwnd),
+            None,
+            None,
+            RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW,
+        );
     }
 }
 unsafe fn read_fields(hwnd: HWND, s: &mut Window) {
@@ -492,10 +502,6 @@ unsafe fn read_fields(hwnd: HWND, s: &mut Window) {
         s.work.profile = get(125);
         s.work.hardware = get(161);
         s.work.os = get(163);
-        s.work.driver = get(165);
-        s.work.power_mode = get(167);
-        s.work.process_id = get(169);
-        s.work.stream_id = get(171);
     }
 }
 fn format_bytes(bytes: u64) -> String {
@@ -507,28 +513,138 @@ fn format_bytes(bytes: u64) -> String {
         format!("{bytes} B")
     }
 }
-fn format_capture_label(capture: &Value, is_baseline: bool) -> String {
+fn describe_summary(summary: &str, text: &Text) -> String {
+    let lang = text.get("analysis_run");
+    let uk = lang == "Аналізувати";
+    let ru = lang == "Анализировать";
+    if summary == "manual" {
+        if uk {
+            "Ручна мітка".into()
+        } else if ru {
+            "Ручная метка".into()
+        } else {
+            "Manual bookmark".into()
+        }
+    } else if summary == "imported" {
+        if uk {
+            "Імпорт".into()
+        } else if ru {
+            "Импорт".into()
+        } else {
+            "Imported".into()
+        }
+    } else if let Some(rest) = summary.strip_prefix("incident:")
+        && let Ok(flags) = rest.parse::<u16>()
+    {
+        let mut parts = Vec::new();
+        if flags & (crate::assessment::CPU_BUSY | crate::assessment::CPU_STALL) != 0 {
+            parts.push("CPU");
+        }
+        if flags
+            & (crate::assessment::RAM_BUSY
+                | crate::assessment::RAM_LOW
+                | crate::assessment::MEMORY_STALL)
+            != 0
+        {
+            parts.push("RAM");
+        }
+        if flags & (crate::assessment::DISK | crate::assessment::IO_STALL) != 0 {
+            parts.push(if uk || ru { "Диск" } else { "Disk" });
+        }
+        if flags & (crate::assessment::DPC | crate::assessment::DRIVER) != 0 {
+            parts.push("DPC");
+        }
+        if flags
+            & (crate::assessment::PRESENT | crate::assessment::FRAME_JANK | crate::assessment::DWM)
+            != 0
+        {
+            parts.push(if uk {
+                "Кадри"
+            } else if ru {
+                "Кадры"
+            } else {
+                "Frames"
+            });
+        }
+        let kind = if parts.is_empty() {
+            if uk {
+                "Інцидент"
+            } else if ru {
+                "Инцидент"
+            } else {
+                "Incident"
+            }
+            .to_owned()
+        } else {
+            parts.join("/")
+        };
+        if uk {
+            format!("Інцидент: {kind}")
+        } else if ru {
+            format!("Инцидент: {kind}")
+        } else {
+            format!("Incident: {kind}")
+        }
+    } else if uk {
+        "Фоновий запис".into()
+    } else if ru {
+        "Фоновая запись".into()
+    } else {
+        "Background log".into()
+    }
+}
+fn format_capture_label(capture: &Value, is_baseline: bool, text: &Text) -> String {
     let prefix = if is_baseline { "● " } else { "" };
     let when = capture["modified_ms"]
         .as_u64()
         .and_then(|ms| DateTime::from_timestamp_millis(ms as i64))
-        .map(|dt| {
-            dt.with_timezone(&Local)
-                .format("%Y-%m-%d %H:%M")
-                .to_string()
-        })
+        .map(|dt| dt.with_timezone(&Local).format("%m-%d %H:%M").to_string())
         .unwrap_or_default();
-    let name = capture["metadata"]["name"]
+    let custom = capture["metadata"]["name"]
         .as_str()
         .map(str::trim)
         .filter(|v| !v.is_empty())
-        .map(str::to_owned)
-        .unwrap_or_else(|| format_bytes(capture["bytes"].as_u64().unwrap_or(0)));
+        .map(str::to_owned);
+    let kind = describe_summary(capture["summary"].as_str().unwrap_or("continuous"), text);
+    let size = format_bytes(capture["bytes"].as_u64().unwrap_or(0));
+    let label = match custom {
+        Some(name) => format!("{name} · {size}"),
+        None => format!("{kind} · {size}"),
+    };
     if when.is_empty() {
-        format!("{prefix}{name}")
+        format!("{prefix}{label}")
     } else {
-        format!("{prefix}{when} · {name}")
+        format!("{prefix}{when} · {label}")
     }
+}
+fn format_report_for_edit(markdown: &str) -> String {
+    let mut out = Vec::new();
+    for raw in markdown.lines() {
+        let trimmed = raw.trim();
+        if trimmed.starts_with('|') && trimmed.ends_with('|') {
+            let cells: Vec<&str> = trimmed
+                .trim_matches('|')
+                .split('|')
+                .map(str::trim)
+                .collect();
+            if cells
+                .iter()
+                .all(|c| !c.is_empty() && c.chars().all(|ch| ch == '-' || ch == ':'))
+            {
+                continue;
+            }
+            if cells.len() == 2 {
+                out.push(format!("{:<32} {}", cells[0], cells[1]));
+            } else {
+                out.push(cells.join("   |   "));
+            }
+        } else if let Some(h) = trimmed.strip_prefix("# ") {
+            out.push(h.to_owned());
+        } else {
+            out.push(trimmed.to_owned());
+        }
+    }
+    out.join("\r\n")
 }
 unsafe fn update(hwnd: HWND, s: &mut Window) {
     unsafe {
@@ -540,6 +656,7 @@ unsafe fn update(hwnd: HWND, s: &mut Window) {
                 format_capture_label(
                     capture,
                     s.work.baseline.as_deref() == capture["id"].as_str(),
+                    &s.text,
                 )
             })
             .collect();
@@ -583,10 +700,6 @@ unsafe fn update(hwnd: HWND, s: &mut Window) {
             (125, &s.work.profile),
             (161, &s.work.hardware),
             (163, &s.work.os),
-            (165, &s.work.driver),
-            (167, &s.work.power_mode),
-            (169, &s.work.process_id),
-            (171, &s.work.stream_id),
         ] {
             if let Ok(control) = GetDlgItem(Some(hwnd), id) {
                 set_text(control, value);
@@ -633,7 +746,7 @@ unsafe fn update(hwnd: HWND, s: &mut Window) {
             }
         }
 
-        set_text(s.report, &s.work.report.replace('\n', "\r\n"));
+        set_text(s.report, &format_report_for_edit(&s.work.report));
         set_text(
             s.status,
             if !s.work.error.is_empty() {
@@ -646,7 +759,7 @@ unsafe fn update(hwnd: HWND, s: &mut Window) {
         );
         for id in [
             100, 101, 102, 111, 113, 115, 117, 119, 121, 123, 125, 126, 130, 131, 132, 133, 134,
-            135, 136, 137, 138, 139, 140, 142, 143, 161, 163, 165, 167, 169, 171,
+            135, 136, 137, 138, 139, 140, 142, 143, 161, 163,
         ] {
             if let Ok(control) = GetDlgItem(Some(hwnd), id) {
                 let has_selection = s.work.selected.is_some();
@@ -852,6 +965,87 @@ unsafe fn paint_window(hwnd: HWND, s: &Window) {
         let _ = EndPaint(hwnd, &ps);
     }
 }
+unsafe fn choose_export_path(
+    owner: HWND,
+    default_name: &str,
+    filter_name: &str,
+    filter_spec: &str,
+    ext: &str,
+) -> Option<PathBuf> {
+    unsafe {
+        let init = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let result = (|| -> Result<Option<PathBuf>> {
+            let dialog: IFileSaveDialog =
+                CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)?;
+            dialog.SetOptions(FOS_OVERWRITEPROMPT | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR)?;
+            let name_w = wide(filter_name);
+            let spec_w = wide(filter_spec);
+            dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                pszName: PCWSTR(name_w.as_ptr()),
+                pszSpec: PCWSTR(spec_w.as_ptr()),
+            }])?;
+            let ext_w = wide(ext);
+            dialog.SetDefaultExtension(PCWSTR(ext_w.as_ptr()))?;
+            let file_w = wide(default_name);
+            dialog.SetFileName(PCWSTR(file_w.as_ptr()))?;
+            if let Err(error) = dialog.Show(Some(owner)) {
+                if error.code().0 as u32 == 0x800704c7 {
+                    return Ok(None);
+                }
+                return Err(error.into());
+            }
+            let item = dialog.GetResult()?;
+            let raw = item.GetDisplayName(windows::Win32::UI::Shell::SIGDN_FILESYSPATH)?;
+            let path = PathBuf::from(raw.to_string()?);
+            CoTaskMemFree(Some(raw.0.cast()));
+            Ok(Some(path))
+        })();
+        if init.is_ok() {
+            CoUninitialize();
+        }
+        result.ok().flatten()
+    }
+}
+unsafe fn export_with_dialog(hwnd: HWND, s: &mut Window, format: &str) {
+    unsafe {
+        let (default_name, filter_name, filter_spec) = match format {
+            "png" => ("analysis.png", "PNG Image", "*.png"),
+            "md" => ("analysis.md", "Markdown Document", "*.md"),
+            _ => ("analysis.json", "JSON Report", "*.json"),
+        };
+        let Some(path) = choose_export_path(hwnd, default_name, filter_name, filter_spec, format)
+        else {
+            return;
+        };
+        let bytes = match format {
+            "png" => {
+                match stutter_watch::analysis_card::render_for_language(
+                    &s.work.report,
+                    &s.work.result,
+                    &s.work.language,
+                ) {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        s.work.error = error.to_string();
+                        return;
+                    }
+                }
+            }
+            "md" => s.work.report.as_bytes().to_vec(),
+            _ => match serde_json::to_vec_pretty(&s.work.result) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    s.work.error = error.to_string();
+                    return;
+                }
+            },
+        };
+        match std::fs::write(&path, bytes) {
+            Ok(()) => s.work.error = format!("Saved: {}", path.display()),
+            Err(error) => s.work.error = error.to_string(),
+        }
+    }
+}
 unsafe extern "system" fn proc(hwnd: HWND, message: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         if message == WM_NCCREATE {
@@ -876,8 +1070,8 @@ unsafe extern "system" fn proc(hwnd: HWND, message: u32, wp: WPARAM, lp: LPARAM)
             }
             WM_GETMINMAXINFO => {
                 let info = &mut *(lp.0 as *mut MINMAXINFO);
-                info.ptMinTrackSize.x = 1140 * s.dpi / 96;
-                info.ptMinTrackSize.y = if s.details_open { 920 } else { 740 } * s.dpi / 96;
+                info.ptMinTrackSize.x = 960 * s.dpi / 96;
+                info.ptMinTrackSize.y = if s.details_open { 820 } else { 620 } * s.dpi / 96;
                 return LRESULT(0);
             }
             WM_DPICHANGED => {
@@ -970,7 +1164,22 @@ unsafe extern "system" fn proc(hwnd: HWND, message: u32, wp: WPARAM, lp: LPARAM)
                     s.theme.background.0
                 } as isize);
             }
-            WM_ERASEBKGND => return LRESULT(1),
+            WM_ERASEBKGND => {
+                let dc = HDC(wp.0 as *mut _);
+                let mut client = RECT::default();
+                let _ = GetClientRect(hwnd, &mut client);
+                let k = s.dpi as f64 / 96.0;
+                let width = (client.right as f64 / k) as i32;
+                let height = (client.bottom as f64 / k) as i32;
+                let g = scaled_rect(graph_rect_logical(width, s.details_open), s.dpi);
+                let p = scaled_rect(progress_rect_logical(width, height), s.dpi);
+                let saved = SaveDC(dc);
+                let _ = ExcludeClipRect(dc, g.left, g.top, g.right, g.bottom);
+                let _ = ExcludeClipRect(dc, p.left, p.top, p.right, p.bottom);
+                FillRect(dc, &client, s.theme.background);
+                let _ = RestoreDC(dc, saved);
+                return LRESULT(1);
+            }
             WM_PAINT => {
                 paint_window(hwnd, s);
                 return LRESULT(0);
@@ -1009,19 +1218,6 @@ unsafe extern "system" fn proc(hwnd: HWND, message: u32, wp: WPARAM, lp: LPARAM)
                 match id {
                     143 => {
                         s.details_open = !s.details_open;
-                        if s.details_open {
-                            let mut r = RECT::default();
-                            let _ = GetWindowRect(hwnd, &mut r);
-                            let _ = SetWindowPos(
-                                hwnd,
-                                None,
-                                0,
-                                0,
-                                r.right - r.left,
-                                (980 * s.dpi / 96).max(r.bottom - r.top),
-                                SWP_NOMOVE | SWP_NOZORDER,
-                            );
-                        }
                         layout(hwnd, s);
                     }
                     126 => {
@@ -1082,14 +1278,17 @@ unsafe extern "system" fn proc(hwnd: HWND, message: u32, wp: WPARAM, lp: LPARAM)
                             Err(error) => s.work.error = error.to_string(),
                         };
                     }
-                    136..=138 if !s.work.report.is_empty() => s.work.action(
-                        config.logs_dir,
-                        match id {
-                            136 => "export_json",
-                            137 => "export_md",
-                            _ => "export_png",
-                        },
-                    ),
+                    136..=138 if !s.work.report.is_empty() => {
+                        export_with_dialog(
+                            hwnd,
+                            s,
+                            match id {
+                                136 => "json",
+                                137 => "md",
+                                _ => "png",
+                            },
+                        );
+                    }
                     _ => {}
                 }
                 update(hwnd, s);
@@ -1102,9 +1301,9 @@ unsafe extern "system" fn proc(hwnd: HWND, message: u32, wp: WPARAM, lp: LPARAM)
             WM_NCDESTROY => {
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                 let _ = KillTimer(Some(hwnd), 1);
-                if let Ok(owner) = GetWindow(hwnd, GW_OWNER) {
+                if IsWindow(Some(s.owner_panel)).as_bool() {
                     let _ = PostMessageW(
-                        Some(owner),
+                        Some(s.owner_panel),
                         super::ANALYSIS_CLOSED,
                         WPARAM(hwnd.0 as usize),
                         LPARAM(0),
@@ -1159,6 +1358,7 @@ mod tests {
 
         let config = Config {
             logs_dir: dir.path().to_path_buf(),
+            language: "uk".into(),
             ..Default::default()
         };
         let shared = Arc::new(Mutex::new(Dashboard::new(&config)));
@@ -1167,7 +1367,6 @@ mod tests {
         unsafe {
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut Window;
             let s = &mut *ptr;
-            // Wait for list + auto-select load_metadata
             for _ in 0..100 {
                 if s.work.poll() {
                     if s.work.selected.is_none()
@@ -1217,14 +1416,7 @@ mod tests {
                 "report empty, error={}",
                 s.work.error
             );
-            println!("REPORT LEN: {}", s.work.report.len());
-            println!(
-                "CURVES: {:?}",
-                stutter_watch::analysis_card::curves(&s.work.result)
-                    .iter()
-                    .map(|c| c.len())
-                    .collect::<Vec<_>>()
-            );
+            assert!(s.work.report.contains("Аналіз запису"));
             let _ = DestroyWindow(hwnd);
         }
     }

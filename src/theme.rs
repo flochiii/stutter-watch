@@ -403,7 +403,7 @@ unsafe fn paint_control(hwnd: HWND, style: &mut ControlStyle) {
         let target = BeginPaint(hwnd, &mut ps);
         let mut r = RECT::default();
         let _ = GetClientRect(hwnd, &mut r);
-        if matches!(style.kind, Kind::Preview)
+        if matches!(style.kind, Kind::Preview | Kind::Button | Kind::Checkbox)
             && style
                 .buffer
                 .as_ref()
@@ -669,7 +669,7 @@ unsafe extern "system" fn control_proc(
                 | WM_ENABLE
                 | WM_UPDATEUISTATE
         ) {
-            let _ = InvalidateRect(Some(hwnd), None, false);
+            let _ = RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE | RDW_UPDATENOW);
         }
         result
     }

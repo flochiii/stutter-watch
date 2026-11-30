@@ -2,6 +2,7 @@ use super::*;
 
 impl App {
     pub(super) fn analysis_ui(&mut self, ui: &mut egui::Ui, text: &Text) {
+        self.work.language = self.config.language.clone();
         egui::ScrollArea::vertical()
             .id_salt("analysis_workspace_scroll")
             .show(ui, |ui| {

@@ -16,6 +16,7 @@ AppPublisherURL=https://github.com/flochiii/stutter-watch
 AppSupportURL=https://github.com/flochiii/stutter-watch/issues
 AppUpdatesURL=https://github.com/flochiii/stutter-watch/releases
 DefaultDirName={localappdata}\stutter-watch
+DisableDirPage=no
 DefaultGroupName=Stutter Watch
 PrivilegesRequired=lowest
 #if Arch == "arm64"

@@ -80,6 +80,8 @@ pub struct CaptureEntry {
     pub regions: Vec<NamedRegion>,
     pub bytes: u64,
     pub modified_ms: u64,
+    #[serde(default)]
+    pub summary: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -88,6 +90,8 @@ struct IndexEntry {
     relative_path: PathBuf,
     bytes: u64,
     modified_ms: u64,
+    #[serde(default)]
+    summary: String,
 }
 
 pub struct SessionLibrary {
@@ -209,6 +213,7 @@ impl SessionLibrary {
                     metadata,
                     bytes: item.bytes,
                     modified_ms: item.modified_ms,
+                    summary: item.summary,
                 });
             }
         }
@@ -280,10 +285,11 @@ impl SessionLibrary {
                     .unwrap_or_default()
                     .as_millis()
                     .min(u64::MAX as u128) as u64;
-                if let Some(old) = cache
-                    .get(&relative)
-                    .filter(|e| e.bytes == metadata.len() && e.modified_ms == modified_ms)
-                {
+                if let Some(old) = cache.get(&relative).filter(|e| {
+                    e.bytes == metadata.len()
+                        && e.modified_ms == modified_ms
+                        && !e.summary.is_empty()
+                }) {
                     files.push(old.clone());
                 } else if hashed_bytes.saturating_add(metadata.len()) <= MAX_REFRESH_HASH_BYTES {
                     hashed_bytes = hashed_bytes.saturating_add(metadata.len());
@@ -292,6 +298,7 @@ impl SessionLibrary {
                         relative_path: relative,
                         bytes: metadata.len(),
                         modified_ms,
+                        summary: quick_capture_summary(&path),
                     });
                 }
             }
@@ -324,6 +331,42 @@ pub fn capture_id(path: &Path) -> Result<String> {
         digest.update(&buffer[..count]);
     }
     Ok(format!("{:x}", digest.finalize()))
+}
+
+fn quick_capture_summary(path: &Path) -> String {
+    use std::io::BufRead;
+    let Ok(reader) = crate::storage::decoded_reader(path) else {
+        return "continuous".into();
+    };
+    let mut lines = std::io::BufReader::new(reader.take(2 * 1024 * 1024)).lines();
+    let mut manual = false;
+    let mut imported = false;
+    let mut flags = 0u16;
+    for line in lines.by_ref().take(2000).flatten() {
+        if let Ok(record) = serde_json::from_str::<crate::model::Record>(&line) {
+            match record {
+                crate::model::Record::Incident(i) => {
+                    if i.protected || i.triggers.iter().any(|t| t.reason == "manual") {
+                        manual = true;
+                    }
+                    for trigger in &i.triggers {
+                        flags |= crate::assessment::reason_flag(&trigger.reason);
+                    }
+                }
+                crate::model::Record::ExternalLog { .. } => imported = true,
+                _ => {}
+            }
+        }
+    }
+    if manual {
+        "manual".into()
+    } else if flags != 0 {
+        format!("incident:{flags}")
+    } else if imported {
+        "imported".into()
+    } else {
+        "continuous".into()
+    }
 }
 
 pub fn validate_metadata(value: &CaptureMetadata) -> Result<()> {

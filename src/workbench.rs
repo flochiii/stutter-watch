@@ -43,6 +43,7 @@ pub struct Workbench {
     pub end: String,
     pub target_fps: String,
     pub profile: String,
+    pub language: String,
     pub sources: Vec<String>,
     pub metadata: Value,
     pub report: String,
@@ -74,6 +75,7 @@ impl Default for Workbench {
             end: String::new(),
             target_fps: "60".into(),
             profile: "Default".into(),
+            language: "en".into(),
             sources: Vec::new(),
             metadata: json!({}),
             report: String::new(),
@@ -95,8 +97,13 @@ impl Workbench {
         self.pending = Some(rx);
         self.error.clear();
         let operation = operation.to_owned();
+        let mut body = payload;
+        if let Some(obj) = body.as_object_mut() {
+            obj.entry("language")
+                .or_insert_with(|| json!(self.language));
+        }
         std::thread::spawn(move || {
-            let result = crate::workflow::command(&root, &operation, &payload.to_string())
+            let result = crate::workflow::command(&root, &operation, &body.to_string())
                 .map_err(|e| e.to_string());
             let _ = tx.send((operation, result));
         });

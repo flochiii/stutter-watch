@@ -34,14 +34,18 @@ pub fn command(root: &Path, operation: &str, payload: &str) -> Result<Value> {
         }
         "analyze" => {
             let capture_id = id("id")?;
+            let lang = request["language"].as_str().unwrap_or("en");
             let mut selected = options()?;
             selected.metadata = Some(library.load_metadata(capture_id)?);
             let result = analysis::analyze(&library.resolve(capture_id)?, &selected)?;
-            Ok(json!({"schema_version":1,"result":result,"markdown":result.markdown()}))
+            Ok(
+                json!({"schema_version":1,"result":result,"markdown":analysis::render_localized_markdown(&result, lang)}),
+            )
         }
         "compare" => {
             let before_id = id("before")?;
             let after_id = id("after")?;
+            let lang = request["language"].as_str().unwrap_or("en");
             let mut before_options = options()?;
             before_options.metadata = Some(library.load_metadata(before_id)?);
             let mut after_options = options()?;
@@ -50,7 +54,7 @@ pub fn command(root: &Path, operation: &str, payload: &str) -> Result<Value> {
             let after = analysis::analyze(&library.resolve(after_id)?, &after_options)?;
             let result = analysis::compare(&before, &after);
             Ok(
-                json!({"schema_version":1,"result":result,"markdown":result.markdown(),"before":before,"after":after}),
+                json!({"schema_version":1,"result":result,"markdown":analysis::render_localized_comparison_markdown(&result, lang),"before":before,"after":after}),
             )
         }
         "summarize" => {
@@ -123,18 +127,22 @@ pub fn command(root: &Path, operation: &str, payload: &str) -> Result<Value> {
                 ["json", "md", "png"].contains(&format),
                 "Unsupported export format"
             );
+            let lang = request["language"].as_str().unwrap_or("en");
             let (operation, selection) = if request.get("ids").and_then(Value::as_array).is_some() {
                 (
                     "summarize",
-                    json!({"ids":request["ids"],"options":options()?}),
+                    json!({"ids":request["ids"],"options":options()?,"language":lang}),
                 )
             } else if request.get("before").and_then(Value::as_str).is_some() {
                 (
                     "compare",
-                    json!({"before":id("before")?,"after":id("id")?,"options":options()?}),
+                    json!({"before":id("before")?,"after":id("id")?,"options":options()?,"language":lang}),
                 )
             } else {
-                ("analyze", json!({"id":id("id")?,"options":options()?}))
+                (
+                    "analyze",
+                    json!({"id":id("id")?,"options":options()?,"language":lang}),
+                )
             };
             let mut result = command(root, operation, &selection.to_string())?;
             if operation == "analyze" {
@@ -158,7 +166,7 @@ pub fn command(root: &Path, operation: &str, payload: &str) -> Result<Value> {
             let bytes = match format {
                 "json" => serde_json::to_vec_pretty(&result)?,
                 "md" => markdown.as_bytes().to_vec(),
-                _ => crate::analysis_card::render(markdown, &result)?,
+                _ => crate::analysis_card::render_for_language(markdown, &result, lang)?,
             };
             let directory = root.join("exports");
             std::fs::create_dir_all(&directory)?;

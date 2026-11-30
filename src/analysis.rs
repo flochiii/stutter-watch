@@ -1724,6 +1724,301 @@ pub fn render_comparison_markdown(result: &ComparisonResult) -> String {
     text
 }
 
+fn localized_metric_name<'a>(key: &'a str, language: &str) -> &'a str {
+    let uk = language.starts_with("uk");
+    let ru = language.starts_with("ru");
+    match key {
+        "fps" => {
+            if uk {
+                "Середній FPS"
+            } else if ru {
+                "Средний FPS"
+            } else {
+                "Observed FPS"
+            }
+        }
+        "p50_ms" => {
+            if uk {
+                "Медіана кадру p50 (мс)"
+            } else if ru {
+                "Медиана кадра p50 (мс)"
+            } else {
+                "Frame p50 (ms)"
+            }
+        }
+        "p95_ms" => {
+            if uk || ru {
+                "95-й перцентиль p95 (мс)"
+            } else {
+                "Frame p95 (ms)"
+            }
+        }
+        "p99_ms" => {
+            if uk || ru {
+                "99-й перцентиль p99 (мс)"
+            } else {
+                "Frame p99 (ms)"
+            }
+        }
+        "low_1pct_fps" => "1% low (FPS)",
+        "low_01pct_fps" => "0.1% low (FPS)",
+        "max_frame_ms" => {
+            if uk {
+                "Найдовший кадр (мс)"
+            } else if ru {
+                "Макс. кадр (мс)"
+            } else {
+                "Max frame (ms)"
+            }
+        }
+        "budget_breach_pct" => {
+            if uk {
+                "Вихід за бюджет кадру (%)"
+            } else if ru {
+                "Превышение бюджета (%)"
+            } else {
+                "Budget breaches (%)"
+            }
+        }
+        "peak_cpu_pct" => {
+            if uk {
+                "Пік CPU (%)"
+            } else if ru {
+                "Пик CPU (%)"
+            } else {
+                "Peak CPU (%)"
+            }
+        }
+        "peak_ram_used_pct" => {
+            if uk {
+                "Пік RAM (%)"
+            } else if ru {
+                "Пик RAM (%)"
+            } else {
+                "Peak RAM (%)"
+            }
+        }
+        "peak_gpu_pct" => {
+            if uk {
+                "Пік GPU (%)"
+            } else if ru {
+                "Пик GPU (%)"
+            } else {
+                "Peak GPU (%)"
+            }
+        }
+        "peak_collection_ms" => {
+            if uk {
+                "Пік витрат збору (мс)"
+            } else if ru {
+                "Пик затрат сбора (мс)"
+            } else {
+                "Peak collector cost (ms)"
+            }
+        }
+        _ => key,
+    }
+}
+
+pub fn render_localized_markdown(result: &AnalysisResult, language: &str) -> String {
+    use std::fmt::Write;
+    let uk = language.starts_with("uk");
+    let ru = language.starts_with("ru");
+    let title = if uk {
+        "Аналіз запису"
+    } else if ru {
+        "Анализ записи"
+    } else {
+        "Capture analysis"
+    };
+    let mut text = if uk {
+        format!(
+            "# {title}\n\nЦільовий FPS: {:.1} · Вибірок телеметрії: {} · Інтервалів кадрів: {}.\n\n",
+            result.target_fps, result.sample_count, result.frame_count
+        )
+    } else if ru {
+        format!(
+            "# {title}\n\nЦелевой FPS: {:.1} · Выборок телеметрии: {} · Интервалов кадров: {}.\n\n",
+            result.target_fps, result.sample_count, result.frame_count
+        )
+    } else {
+        format!(
+            "# {title}\n\nTarget: {:.1} FPS · Telemetry samples: {} · Observed frame intervals: {}.\n\n",
+            result.target_fps, result.sample_count, result.frame_count
+        )
+    };
+    let metric_hdr = if uk {
+        "Показник"
+    } else if ru {
+        "Показатель"
+    } else {
+        "Metric"
+    };
+    let val_hdr = if uk {
+        "Значення"
+    } else if ru {
+        "Значение"
+    } else {
+        "Value"
+    };
+
+    // System situation & peaks from timeline (matches Incidents summary style)
+    let peak = |key: &str| -> Option<f64> {
+        result
+            .timeline
+            .iter()
+            .filter_map(|p| p.metrics.get(key).copied())
+            .reduce(f64::max)
+    };
+    let mean = |key: &str| -> Option<f64> {
+        let vals: Vec<f64> = result
+            .timeline
+            .iter()
+            .filter_map(|p| p.metrics.get(key).copied())
+            .collect();
+        (!vals.is_empty()).then(|| vals.iter().sum::<f64>() / vals.len() as f64)
+    };
+    let mut sys_rows = Vec::new();
+    if let (Some(avg), Some(mx)) = (mean("cpu_pct"), peak("cpu_pct")) {
+        let lbl = if uk {
+            "CPU (середнє / пік, %)"
+        } else if ru {
+            "CPU (среднее / пик, %)"
+        } else {
+            "CPU (mean / peak, %)"
+        };
+        sys_rows.push((lbl, format!("{avg:.1} / {mx:.1}")));
+    }
+    if let Some(mx) = peak("ram_used_pct") {
+        let lbl = if uk {
+            "Пам’ять RAM (пік, %)"
+        } else if ru {
+            "Память RAM (пик, %)"
+        } else {
+            "Memory RAM (peak, %)"
+        };
+        sys_rows.push((lbl, format!("{mx:.1}")));
+    }
+    if let Some(mx) = peak("gpu_pct") {
+        let lbl = if uk {
+            "GPU (пік, %)"
+        } else if ru {
+            "GPU (пик, %)"
+        } else {
+            "GPU (peak, %)"
+        };
+        sys_rows.push((lbl, format!("{mx:.1}")));
+    }
+    if let Some(mx) = peak("disk_ms") {
+        let lbl = if uk {
+            "Затримка диска (пік, мс)"
+        } else if ru {
+            "Задержка диска (пик, мс)"
+        } else {
+            "Disk latency (peak, ms)"
+        };
+        sys_rows.push((lbl, format!("{mx:.2}")));
+    }
+    if let Some(mx) = peak("dpc_ms") {
+        let lbl = if uk {
+            "DPC/ISR (пік, мс)"
+        } else if ru {
+            "DPC/ISR (пик, мс)"
+        } else {
+            "DPC/ISR (peak, ms)"
+        };
+        sys_rows.push((lbl, format!("{mx:.2}")));
+    }
+    if !sys_rows.is_empty() {
+        let _ = writeln!(text, "| {metric_hdr} | {val_hdr} |\n| --- | ---: |");
+        for (lbl, val) in sys_rows {
+            let _ = writeln!(text, "| {lbl} | {val} |");
+        }
+        text.push('\n');
+    }
+
+    if let Some(stats) = &result.frame_statistics {
+        let _ = writeln!(text, "| {metric_hdr} | {val_hdr} |\n| --- | ---: |");
+        for (key, value) in [
+            ("fps", stats.fps),
+            ("p50_ms", stats.p50_ms),
+            ("p95_ms", stats.p95_ms),
+            ("p99_ms", stats.p99_ms),
+            ("low_1pct_fps", stats.low_1pct_fps),
+            ("low_01pct_fps", stats.low_01pct_fps),
+            ("budget_breach_pct", stats.budget_breach_pct),
+        ] {
+            if let Some(value) = value {
+                let _ = writeln!(
+                    text,
+                    "| {} | {value:.3} |",
+                    localized_metric_name(key, language)
+                );
+            }
+        }
+        text.push('\n');
+    } else if uk {
+        text.push_str(
+            "Покадрових інтервалів у цьому записі немає (лише фонова телеметрія системи).\n\n",
+        );
+    } else if ru {
+        text.push_str(
+            "Покадровых интервалов в этой записи нет (только фоновая телеметрия системы).\n\n",
+        );
+    } else {
+        text.push_str(
+            "Per-frame intervals were not recorded in this capture (system telemetry only).\n\n",
+        );
+    }
+
+    for finding in result.findings.iter().take(20) {
+        let _ = writeln!(
+            text,
+            "- {:.2} s: {}",
+            finding.timestamp_ms / 1000.0,
+            finding.summary
+        );
+    }
+    if !result.findings.is_empty() {
+        text.push('\n');
+    }
+    for warning in result.warnings.iter().chain(result.limitations.iter()) {
+        let _ = writeln!(text, "- {warning}");
+    }
+    text
+}
+
+pub fn render_localized_comparison_markdown(result: &ComparisonResult, language: &str) -> String {
+    use std::fmt::Write;
+    let uk = language.starts_with("uk");
+    let ru = language.starts_with("ru");
+    let mut text = if uk {
+        "# Порівняння записів\n\n| Показник | Базовий | Поточний | Різниця | Зміна (%) |\n| --- | ---: | ---: | ---: | ---: |\n".to_owned()
+    } else if ru {
+        "# Сравнение записей\n\n| Показатель | Базовый | Текущий | Разница | Изменение (%) |\n| --- | ---: | ---: | ---: | ---: |\n".to_owned()
+    } else {
+        "# Capture comparison\n\n| Metric | Baseline | Current | Change | Change (%) |\n| --- | ---: | ---: | ---: | ---: |\n".to_owned()
+    };
+    let na = if uk || ru { "н/д" } else { "n/a" };
+    let number = |v: Option<f64>| v.map_or_else(|| na.into(), |v| format!("{v:.3}"));
+    for (key, change) in &result.metrics {
+        let _ = writeln!(
+            text,
+            "| {} | {} | {} | {} | {} |",
+            localized_metric_name(key, language),
+            number(change.before),
+            number(change.after),
+            number(change.absolute_change),
+            number(change.relative_change_pct)
+        );
+    }
+    text.push('\n');
+    for warning in &result.warnings {
+        let _ = writeln!(text, "- {warning}");
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
