@@ -244,13 +244,19 @@ pub fn curves_for(value: &Value, metric: &str) -> Vec<Vec<(f64, f64, bool)>> {
         let selected = analysis["series"].as_array().and_then(|series| {
             series
                 .iter()
-                .find(|s| {
+                .filter(|s| {
                     matches!(
                         s["kind"].as_str(),
                         Some("present_interval" | "cpu_frame_interval")
                     )
                 })
-                .or_else(|| series.first())
+                .max_by_key(|s| s["points"].as_array().map_or(0, Vec::len))
+                .filter(|s| s["points"].as_array().is_some_and(|p| !p.is_empty()))
+                .or_else(|| {
+                    series
+                        .iter()
+                        .max_by_key(|s| s["points"].as_array().map_or(0, Vec::len))
+                })
         });
         if metric == "histogram" {
             let bins = analysis["frame_statistics"]["histogram"]

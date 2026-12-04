@@ -899,9 +899,17 @@ impl eframe::App for App {
                         .iter()
                         .enumerate()
                     {
+                        let label = text.get(key);
+                        let font = egui::TextStyle::Button.resolve(ui.style());
+                        let text_w = ui
+                            .painter()
+                            .layout_no_wrap(label.to_owned(), font, color(design::FOREGROUND))
+                            .size()
+                            .x;
+                        let nav_w = design::action_width(text_w, design::NAV_WIDTH as f32);
                         let response = ui.add_sized(
-                            [design::NAV_WIDTH as f32, design::NAV_HEIGHT as f32],
-                            egui::Button::new(text.get(key)).fill(if self.page == i {
+                            [nav_w, design::NAV_HEIGHT as f32],
+                            egui::Button::new(label).fill(if self.page == i {
                                 color(design::ACTIVE)
                             } else {
                                 color(design::BUTTON)

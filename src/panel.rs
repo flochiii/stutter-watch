@@ -991,12 +991,28 @@ unsafe fn layout(hwnd: HWND, s: &mut State) {
         let k = s.dpi as f64 / 96.0;
         let width = (r.right as f64 / k) as i32;
         let height = (r.bottom as f64 / k) as i32;
+        let mut nav_widths = [crate::design::NAV_WIDTH; 4];
         let mut action_widths = crate::design::ACTION_MIN_WIDTHS.map(|w| w as i32);
         let mut incident_action_widths = [180, 120, 120];
         let mut label_widths = [108, 64, 110, 74];
         if !s.controls.is_empty() {
             let dc = GetDC(Some(hwnd));
             let old = SelectObject(dc, HGDIOBJ(s.font.0));
+            for (i, w) in nav_widths.iter_mut().enumerate() {
+                if let Some((button, _)) = s
+                    .controls
+                    .iter()
+                    .find(|(c, _)| GetDlgCtrlID(*c) == 10 + i as i32)
+                {
+                    let text: Vec<_> = window_text(*button).encode_utf16().collect();
+                    let mut size = SIZE::default();
+                    let _ = GetTextExtentPoint32W(dc, &text, &mut size);
+                    *w = crate::design::action_width(
+                        size.cx as f32 / k as f32,
+                        crate::design::NAV_WIDTH as f32,
+                    ) as i32;
+                }
+            }
             for (i, w) in action_widths.iter_mut().enumerate() {
                 if let Some((button, _)) = s
                     .controls
@@ -1035,6 +1051,10 @@ unsafe fn layout(hwnd: HWND, s: &mut State) {
             SelectObject(dc, old);
             ReleaseDC(Some(hwnd), dc);
         }
+        let mut nav_x = [crate::design::MARGIN; 4];
+        for i in 1..4 {
+            nav_x[i] = nav_x[i - 1] + nav_widths[i - 1] + crate::design::GAP;
+        }
         let mut action_x = [0; 3];
         let mut right = width - crate::design::MARGIN;
         for i in (0..3).rev() {
@@ -1071,10 +1091,9 @@ unsafe fn layout(hwnd: HWND, s: &mut State) {
             }
             let (x, y, w, h) = match id {
                 10..=13 => (
-                    crate::design::MARGIN
-                        + (id as i32 - 10) * (crate::design::NAV_WIDTH + crate::design::GAP),
+                    nav_x[id - 10],
                     crate::design::MARGIN,
-                    crate::design::NAV_WIDTH,
+                    nav_widths[id - 10],
                     crate::design::NAV_HEIGHT,
                 ),
                 20..=22 => (
