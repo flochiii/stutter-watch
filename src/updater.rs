@@ -1,6 +1,6 @@
 //! GitHub Releases update checker, SHA-256 verifier, and platform-safe installer.
 use crate::config::Updates;
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
@@ -625,7 +625,7 @@ fn find_portable_root(dir: &Path) -> Result<PathBuf> {
             return Ok(path);
         }
     }
-    bail!("Extracted archive does not contain stutter-watch.exe")
+    anyhow::bail!("Extracted archive does not contain stutter-watch.exe")
 }
 
 #[cfg(target_os = "linux")]
