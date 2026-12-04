@@ -11,7 +11,7 @@ Download Debian, RPM, AppImage or portable tar packages from [Releases](https://
 - AppImage: make `stutter-watch-0.3.0-linux-x64.AppImage` (or `-linux-arm64.AppImage`) executable, then open it. Keep it at a stable path if you enable autostart. If FUSE is unavailable, use `./stutter-watch-0.3.0-linux-x64.AppImage --appimage-extract-and-run`.
 - Verify downloads against `SHA256SUMS.txt` (`sha256sum -c --ignore-missing SHA256SUMS.txt`).
 
-Run the desktop entry or `stutter-watch`. Closing the window leaves the recorder running; Quit stops it and flushes pending writes. Open it again to restore the last ten minutes. Desktop packages do not enable autostart automatically. Enable or disable it on the Tray tab.
+Run the desktop entry or `stutter-watch`. Closing the window leaves the recorder running; Quit stops it and flushes pending writes. Open it again to restore the last ten minutes. Desktop packages do not enable autostart automatically. Enable or disable it on the **Settings** tab.
 
 Configuration: `$XDG_CONFIG_HOME/stutter-watch/config.toml` (default `~/.config/stutter-watch/config.toml`). Recordings: `$XDG_STATE_HOME/stutter-watch/logs` (default `~/.local/state/stutter-watch/logs`). An explicit `--config PATH` keeps relative log paths beside that configuration. Removing the package preserves these files.
 

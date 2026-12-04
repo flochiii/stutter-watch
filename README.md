@@ -42,7 +42,11 @@ Stutter Watch runs quietly in the background, keeps a compressed rolling ring bu
 
 ![Incidents](docs/images/windows-incidents.png)
 
-![Settings](docs/images/windows-data.png)
+![Analysis and comparison](docs/images/windows-analysis.png)
+
+![Data](docs/images/windows-data.png)
+
+![Settings](docs/images/windows-settings.png)
 
 ## Android
 

@@ -34,7 +34,7 @@ The latest incident opens automatically. Selecting an older recording is preserv
 
 **Data** controls collection. Hover a source's information icon for its purpose or unavailability reason; **Source details** contains technical status. **Apply** saves and reconfigures the relevant sources without deleting existing recordings.
 
-Chart legend checkboxes control visibility only. **Tray** selects which already-collected measurements appear on hover. Selecting a tray metric does not enable its collector.
+Chart legend checkboxes control visibility only. **Settings** selects which already-collected measurements appear on hover, as well as general startup, language, and update preferences. Selecting a tooltip metric does not enable its collector.
 
 Some ETW sources need elevated privileges or suitable Windows permissions. NVIDIA sensors stay unavailable unless the activity/power guard confirms safe prerequisites. Other sources continue. See [measurement limits](ARCHITECTURE.md#measurement-limits).
 
@@ -65,7 +65,7 @@ Keep the executable at a stable local path. Use the tray's startup option or:
 .\target\release\stutter-watch.exe --config .\config.toml install-autostart --start
 ```
 
-Windows creates a per-user Task Scheduler task. Installing an elevated task needs an elevated terminal and `--elevated`; use this only for additional source access. `remove-autostart` removes the task without deleting logs. On Linux, use the startup controls on **Tray**.
+Windows creates a per-user Task Scheduler task. Installing an elevated task needs an elevated terminal and `--elevated`; use this only for additional source access. `remove-autostart` removes the task without deleting logs. On Linux, use the startup controls on **Settings**.
 
 The application uses the Windows GUI subsystem, so background startup does not allocate a console. Terminal commands still support attached or redirected output. The tray starts before collector setup and retries registration if Explorer is not ready. Slow system counters run on a separate worker; unavailable or late measurements stay missing while other enabled collection continues.
 
