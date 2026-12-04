@@ -102,6 +102,16 @@ pub fn command(root: &Path, operation: &str, payload: &str) -> Result<Value> {
             library.save_regions(id("id")?, &regions)?;
             Ok(json!({"saved":true,"regions":regions}))
         }
+        "delete" => {
+            let capture_id = id("id")?;
+            library.delete(capture_id)?;
+            let filter = LibraryFilter {
+                query: request["query"].as_str().unwrap_or_default().into(),
+                target: request["target"].as_str().map(str::to_owned),
+                scene: request["scene"].as_str().map(str::to_owned),
+            };
+            Ok(json!({"deleted":true,"id":capture_id,"captures":library.list(&filter)?}))
+        }
         "profiles" => Ok(json!({"profiles":library.profiles()?})),
         "save_profile" => {
             let profile: CaptureProfile = serde_json::from_value(request["profile"].clone())?;
@@ -302,5 +312,8 @@ mod tests {
                 .join(saved["filename"].as_str().unwrap())
                 .is_file()
         );
+        let after_delete = command(&root, "delete", &json!({"id":ids[0]}).to_string()).unwrap();
+        assert_eq!(after_delete["deleted"], true);
+        assert_eq!(after_delete["captures"].as_array().unwrap().len(), 1);
     }
 }

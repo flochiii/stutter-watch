@@ -1,5 +1,5 @@
 use crate::{config::Config, model::*, recorder::Status};
-use std::{collections::VecDeque, sync::Arc};
+use std::{collections::VecDeque, path::PathBuf, sync::Arc};
 
 #[derive(Clone, Debug)]
 pub struct Point {
@@ -43,6 +43,8 @@ impl Point {
 #[derive(Clone)]
 pub struct Dashboard {
     pub config: Config,
+    pub config_path: PathBuf,
+    pub autostart: bool,
     pub visible: bool,
     pub paused: bool,
     pub points: VecDeque<Point>,
@@ -57,6 +59,8 @@ impl Dashboard {
     pub fn new(config: &Config) -> Self {
         Self {
             config: config.clone(),
+            config_path: PathBuf::new(),
+            autostart: false,
             visible: false,
             paused: false,
             points: VecDeque::new(),

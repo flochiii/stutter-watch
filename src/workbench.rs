@@ -128,6 +128,26 @@ impl Workbench {
                 if let Some(captures) = value["captures"].as_array() {
                     self.captures = captures.clone();
                 }
+                if operation == "delete" {
+                    let deleted = value["id"].as_str();
+                    if deleted == self.selected.as_deref() {
+                        self.selected = None;
+                        self.name.clear();
+                        self.target.clear();
+                        self.notes.clear();
+                        self.scene.clear();
+                        self.regions.clear();
+                        self.report.clear();
+                        self.result = Value::Null;
+                    }
+                    if deleted == self.baseline.as_deref() {
+                        self.baseline = None;
+                    }
+                    if let Some(id) = deleted {
+                        self.runs.retain(|r| r != id);
+                    }
+                    self.error.clear();
+                }
                 if operation == "load_metadata" {
                     self.metadata = value["metadata"].clone();
                     self.name = value["metadata"]["name"]
@@ -367,6 +387,12 @@ impl Workbench {
                 }
                 self.start(root, "export", payload);
                 return;
+            }
+            "delete" => {
+                let Some(id) = &self.selected else {
+                    return;
+                };
+                json!({"id":id,"query":self.query})
             }
             _ => return,
         };

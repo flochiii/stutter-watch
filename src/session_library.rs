@@ -141,6 +141,30 @@ impl SessionLibrary {
         validate_regions(regions)?;
         atomic_json(&self.annotation_path(id, "regions")?, regions)
     }
+    pub fn delete(&self, id: &str) -> Result<()> {
+        validate_id(id)?;
+        let paths = self.resolve_group(id)?;
+        for path in paths {
+            ensure_no_symlink(&path)?;
+            let resolved = path.canonicalize()?;
+            ensure!(
+                resolved.starts_with(&self.root),
+                "Capture must remain inside its library"
+            );
+            fs::remove_file(&resolved)
+                .with_context(|| format!("Unable to delete capture {}", resolved.display()))?;
+        }
+        for suffix in ["metadata", "regions"] {
+            let sidecar = self.annotation_path(id, suffix)?;
+            match fs::remove_file(&sidecar) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        let _ = self.refresh()?;
+        Ok(())
+    }
     pub fn load_profile(&self, name: &str) -> Result<CaptureProfile> {
         validate_profile_key(name)?;
         let path = self.sidecars.join(format!("profile-{name}.json"));
@@ -708,5 +732,48 @@ mod tests {
                 )
                 .is_err()
         );
+    }
+    #[test]
+    fn deletes_capture_files_and_sidecars_and_rejects_traversal() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = SessionLibrary::new(temp.path()).unwrap();
+        let capture = temp.path().join("protected/manual-test.jsonl");
+        fs::create_dir_all(capture.parent().unwrap()).unwrap();
+        fs::write(
+            &capture,
+            b"{\"Event\":{\"ts_ms\":1,\"name\":\"mark\",\"detail\":\"manual\"}}\n",
+        )
+        .unwrap();
+        let entries = library.list(&LibraryFilter::default()).unwrap();
+        assert_eq!(entries.len(), 1);
+        let id = entries[0].id.clone();
+        library
+            .save_metadata(
+                &id,
+                &CaptureMetadata {
+                    name: "To delete".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        library
+            .save_regions(
+                &id,
+                &[NamedRegion {
+                    name: "Seg".into(),
+                    start_ms: 0.0,
+                    end_ms: 10.0,
+                }],
+            )
+            .unwrap();
+        assert!(library.delete("../secret").is_err());
+        library.delete(&id).unwrap();
+        assert!(!capture.exists());
+        assert!(library.list(&LibraryFilter::default()).unwrap().is_empty());
+        assert_eq!(
+            library.load_metadata(&id).unwrap(),
+            CaptureMetadata::default()
+        );
+        assert!(library.load_regions(&id).unwrap().is_empty());
     }
 }

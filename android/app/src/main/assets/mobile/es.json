@@ -163,5 +163,14 @@
   "remove_run": "Remove run",
   "repeated_runs": "Repeated runs",
   "show_run_spread": "Show run spread",
-  "run_spread_help": "Select 2–16 completed captures. Reports the spread of each run; frame observations and low-percentile values are not pooled."
+  "run_spread_help": "Select 2–16 completed captures. Reports the spread of each run; frame observations and low-percentile values are not pooled.",
+  "delete_capture": "Eliminar",
+  "delete_confirm_title": "¿Eliminar captura?",
+  "delete_confirm_body": "Esta acción eliminará permanentemente la grabación seleccionada y sus detalles.",
+  "cancel": "Cancelar",
+  "deleted_capture": "Captura eliminada",
+  "comparison_delta": "Cambio",
+  "cpu_memory_chart": "CPU y memoria",
+  "thermal_battery_chart": "Temperatura y batería",
+  "comparison_table": "Antes y después"
 }

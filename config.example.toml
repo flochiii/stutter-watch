@@ -63,3 +63,9 @@ gpu = false
 disk_latency = false
 dpc = false
 window_response = false
+
+[updates]
+auto_check = true
+check_interval_hours = 12
+last_checked_epoch_s = 0
+dismissed_version = ""

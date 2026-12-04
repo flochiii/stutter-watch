@@ -206,6 +206,15 @@ unsafe fn setup(hwnd: HWND, s: &mut Window, c: &Config) {
             text.get("analysis_search"),
             WINDOW_STYLE(0),
         );
+        add(
+            hwnd,
+            theme,
+            font,
+            144,
+            w!("BUTTON"),
+            text.get("delete_capture"),
+            WINDOW_STYLE(0),
+        );
         s.list = add(
             hwnd,
             theme,
@@ -400,13 +409,15 @@ unsafe fn layout(hwnd: HWND, s: &mut Window) {
         let save_meta_w = measure_btn(hwnd, s.font, k, 131, 130);
         let apply_src_w = measure_btn(hwnd, s.font, k, 139, 150);
         let analyze_w = measure_btn(hwnd, s.font, k, 130, 140);
+        let delete_w = measure_btn(hwnd, s.font, k, 144, 84).min(126);
 
         for id in (100..=171).filter(|id| GetDlgItem(Some(hwnd), *id).is_ok()) {
             let control = GetDlgItem(Some(hwnd), id).unwrap();
             let (x, y, w, h) = match id {
                 // Left column: Search + Captures list
                 100 => (18, 18, 284, 28),
-                101 => (18, 52, 284, 30),
+                101 => (18, 52, 284 - delete_w - 8, 30),
+                144 => (18 + 284 - delete_w, 52, delete_w, 30),
                 102 => (18, 92, 284, (height - 148).max(120)),
                 // Primary action bar (1. Set baseline | 2. Compare | Details & filters)
                 132 => (320, 18, top_btn, 32),
@@ -813,13 +824,13 @@ unsafe fn update(hwnd: HWND, s: &mut Window) {
         );
         for id in [
             100, 101, 102, 111, 113, 115, 117, 119, 121, 123, 125, 126, 130, 131, 132, 133, 134,
-            135, 136, 137, 138, 139, 140, 142, 143, 161, 163,
+            135, 136, 137, 138, 139, 140, 142, 143, 144, 161, 163,
         ] {
             if let Ok(control) = GetDlgItem(Some(hwnd), id) {
                 let has_selection = s.work.selected.is_some();
                 let ready = !s.work.busy()
                     && match id {
-                        130..=132 => has_selection,
+                        130..=132 | 144 => has_selection,
                         133 => has_selection && s.work.baseline.is_some(),
                         136..=138 => has_selection && !s.work.report.is_empty(),
                         _ => true,
@@ -1417,7 +1428,7 @@ unsafe extern "system" fn proc(hwnd: HWND, message: u32, wp: WPARAM, lp: LPARAM)
                 let code = (wp.0 >> 16) & 0xffff;
                 if !(id == 102 && code == LBN_SELCHANGE as usize
                     || id == 126 && code == CBN_SELCHANGE as usize
-                    || (id == 101 || (130..=143).contains(&id)) && code == BN_CLICKED as usize)
+                    || (id == 101 || (130..=144).contains(&id)) && code == BN_CLICKED as usize)
                 {
                     return DefWindowProcW(hwnd, message, wp, lp);
                 }
@@ -1447,6 +1458,18 @@ unsafe extern "system" fn proc(hwnd: HWND, message: u32, wp: WPARAM, lp: LPARAM)
                     143 => {
                         s.details_open = !s.details_open;
                         layout(hwnd, s);
+                    }
+                    144 => {
+                        if s.work.selected.is_some()
+                            && MessageBoxW(
+                                Some(hwnd),
+                                PCWSTR(wide(s.text.get("delete_confirm_body")).as_ptr()),
+                                PCWSTR(wide(s.text.get("delete_confirm_title")).as_ptr()),
+                                MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+                            ) == IDYES
+                        {
+                            s.work.action(config.logs_dir, "delete");
+                        }
                     }
                     126 => {
                         let index = GetDlgItem(Some(hwnd), 126)

@@ -22,6 +22,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /** File operations and shared Rust analysis always run off the UI thread. */
 @Composable internal fun CaptureWorkbench(tr: Translations, state: ViewState, modifier: Modifier = Modifier) {
@@ -50,6 +53,7 @@ import org.json.JSONObject
     var activeRegion by remember {mutableStateOf<JSONObject?>(null)}
     var processFilter by remember {mutableStateOf("")}
     var streamFilter by remember {mutableStateOf("")}
+    var pendingDeleteId by remember {mutableStateOf<String?>(null)}
     fun options() = JSONObject().put("target_fps",fps.toDoubleOrNull() ?: 60.0).put("selected_sources",JSONArray(sources.toList())).also { opts ->
         activeRegion?.let {opts.put("start_ms",it.getDouble("start_ms")).put("end_ms",it.getDouble("end_ms"))}
         processFilter.toIntOrNull()?.let {opts.put("process_id",it)}
@@ -112,13 +116,21 @@ import org.json.JSONObject
         if(captures.length()==0) item {Text(tr["library_empty"],fontSize=12.sp)}
         items((0 until captures.length()).map {captures.getJSONObject(it)},key={it.getString("id")}) {capture ->
             val id=capture.getString("id");val meta=capture.optJSONObject("metadata") ?: JSONObject()
+            val modMs=capture.optLong("modified_ms",0L)
+            val stamp=if(modMs>0L) SimpleDateFormat("MM-dd HH:mm",Locale.ROOT).format(Date(modMs)) else ""
+            val segs=capture.optInt("segments",1)
+            val bytes=capture.optLong("bytes",0L)
+            val sizeText=if(bytes>=1024*1024) String.format(Locale.ROOT,"%.1f MB",bytes/1048576.0) else "${(bytes+512)/1024} KB"
+            val segText=if(segs>1) "$sizeText ($segs)" else sizeText
+            val prefix=when {before==id->"● ";after==id->"◆ ";else->""}
             Column {
-                Text(meta.optString("name").ifBlank {id},color=MaterialTheme.colorScheme.primary)
-                Text(listOf(meta.optString("target"),meta.optJSONArray("scenes")?.join(", ").orEmpty(),"${capture.optLong("bytes")/1024} KB").filter {it.isNotBlank()}.joinToString(" · "),fontSize=12.sp)
+                Text(prefix+meta.optString("name").ifBlank {id.take(12)},color=MaterialTheme.colorScheme.primary)
+                Text(listOf(stamp,meta.optString("target"),meta.optJSONArray("scenes")?.join(", ").orEmpty(),segText).filter {it.isNotBlank()}.joinToString(" · "),fontSize=12.sp)
                 Row(horizontalArrangement=Arrangement.spacedBy(4.dp)) {
                     TextButton({selected=id;activeRegion=null;result=null;run("load_metadata",JSONObject().put("id",id)) {metadata=it.getJSONObject("metadata");val scenes=metadata.optJSONArray("scenes") ?: JSONArray();scenesText=(0 until scenes.length()).joinToString(", ") {scenes.getString(it)};regions=it.optJSONArray("regions") ?: JSONArray()}},enabled=!busy) {Text(tr["select"])}
                     TextButton({before=id}) {Text(tr[if(before==id) "before_selected" else "set_before"])}
                     TextButton({after=id}) {Text(tr[if(after==id) "after_selected" else "set_after"])}
+                    TextButton({pendingDeleteId=id},enabled=!busy) {Text(tr["delete_capture"],color=Color(0xffff6870))}
                 }
                 TextButton({runs=if(id in runs) runs-id else (runs+id).take(16)}) {Text(tr[if(id in runs) "remove_run" else "add_run"])}
                 HorizontalDivider()
@@ -166,12 +178,110 @@ import org.json.JSONObject
         item {Text("${tr["repeated_runs"]}: ${runs.size}/16",style=MaterialTheme.typography.titleMedium);Text(tr["run_spread_help"],fontSize=12.sp)}
         item {Button({run("summarize",JSONObject().put("ids",JSONArray(runs)).put("options",options())) {result=it;resultSelection=JSONObject().put("ids",JSONArray(runs)).put("options",options())}},enabled=!busy && runs.size>=2) {Text(tr["show_run_spread"])}}
         result?.let {data ->
+            if(data.has("before")) item {ComparisonTable(data,tr)}
             item {AnalysisCharts(data,tr)}
             item {Text(tr["analysis_evidence"],style=MaterialTheme.typography.titleMedium);SelectionContainer {Text(data.optString("markdown"),fontSize=12.sp)}}
             item {Row(horizontalArrangement=Arrangement.spacedBy(4.dp)) {OutlinedButton({saveJson.launch("capture-analysis.json")}) {Text("JSON")};OutlinedButton({saveMarkdown.launch("capture-analysis.md")}) {Text("Markdown")};OutlinedButton({savePng.launch("capture-analysis.png")},enabled=!resultSelection.has("ids")) {Text("PNG")}}}
         }
         item {Text(tr["recorder_health"],style=MaterialTheme.typography.titleMedium)}
         item {val latest=state.snapshot.optJSONObject("latest")?.optJSONObject("metrics") ?: JSONObject();Text("${tr["own_cpu"]}: ${latest.opt("own_cpu_pct") ?: "—"}\n${tr["own_memory"]}: ${latest.opt("own_memory_bytes") ?: "—"}\n${tr["writer_status"]}: ${state.snapshot.optJSONObject("writer") ?: "—"}",fontSize=12.sp);Text(tr["evidence_limits"],fontSize=12.sp)}
+    }
+    pendingDeleteId?.let {deleteId ->
+        AlertDialog(
+            onDismissRequest={pendingDeleteId=null},
+            title={Text(tr["delete_confirm_title"])},
+            text={Text(tr["delete_confirm_body"])},
+            confirmButton={TextButton({
+                pendingDeleteId=null
+                run("delete",JSONObject().put("id",deleteId).put("query",query)) {
+                    library=it
+                    if(selected==deleteId) {selected=null;activeRegion=null;result=null}
+                    if(before==deleteId) before=null
+                    if(after==deleteId) after=null
+                    runs=runs-deleteId
+                    feedback=tr["deleted_capture"]
+                }
+            }) {Text(tr["delete_capture"],color=Color(0xffff6870))}},
+            dismissButton={TextButton({pendingDeleteId=null}) {Text(tr["cancel"])}},
+        )
+    }
+}
+
+@Composable private fun ComparisonTable(data:JSONObject,tr:Translations) {
+    val metrics=data.optJSONObject("result")?.optJSONObject("metrics") ?: return
+    val keys=metrics.keys().asSequence().toList()
+    if(keys.isEmpty()) return
+    val higherIsBetter=setOf("fps","low_1pct_fps","low_01pct_fps")
+    Column(verticalArrangement=Arrangement.spacedBy(4.dp)) {
+        Text(tr["comparison_table"],style=MaterialTheme.typography.titleMedium)
+        Row(Modifier.fillMaxWidth()) {
+            Text("",Modifier.weight(1.4f),fontSize=11.sp)
+            Text(tr["set_before"],Modifier.weight(1f),fontSize=11.sp,color=Color(0xff80b4ff))
+            Text(tr["set_after"],Modifier.weight(1f),fontSize=11.sp,color=Color(0xffefb65c))
+            Text(tr["comparison_delta"],Modifier.weight(1f),fontSize=11.sp)
+        }
+        HorizontalDivider()
+        keys.forEach {key ->
+            val row=metrics.optJSONObject(key) ?: return@forEach
+            val before=if(row.isNull("before")) null else row.optDouble("before")
+            val after=if(row.isNull("after")) null else row.optDouble("after")
+            val delta=if(row.isNull("absolute_change")) null else row.optDouble("absolute_change")
+            val good=when {
+                delta==null || !delta.isFinite() || delta==0.0 -> null
+                key in higherIsBetter -> delta>0.0
+                else -> delta<0.0
+            }
+            val deltaColor=when(good) {
+                true -> Color(0xff72bc96)
+                false -> Color(0xffff6870)
+                null -> Color(0xff9ca7b7)
+            }
+            val fmt={v:Double? -> v?.takeIf {it.isFinite()}?.let {String.format(Locale.ROOT,"%.2f",it)} ?: "—"}
+            val deltaStr=delta?.takeIf {it.isFinite()}?.let {String.format(Locale.ROOT,"%+.2f",it)} ?: "—"
+            Row(Modifier.fillMaxWidth()) {
+                Text(key,Modifier.weight(1.4f),fontSize=11.sp)
+                Text(fmt(before),Modifier.weight(1f),fontSize=11.sp,color=Color(0xff80b4ff))
+                Text(fmt(after),Modifier.weight(1f),fontSize=11.sp,color=Color(0xffefb65c))
+                Text(deltaStr,Modifier.weight(1f),fontSize=11.sp,color=deltaColor)
+            }
+        }
+        HorizontalDivider()
+    }
+}
+
+@Composable private fun TimelineMetricOverlay(title:String,unit:String,reports:List<Pair<String,JSONObject?>>,metric:String) {
+    val curves=reports.mapIndexed {idx,(_,report) ->
+        val tl=report?.optJSONArray("timeline") ?: JSONArray()
+        val pts=mutableListOf<Triple<Double,Double,Boolean>>()
+        for(i in 0 until tl.length()) {
+            val pt=tl.getJSONObject(i)
+            val m=pt.optJSONObject("metrics") ?: continue
+            if(!m.has(metric) || m.isNull(metric)) continue
+            val v=m.optDouble(metric)
+            val t=pt.optDouble("timestamp_ms")/1000.0
+            if(v.isFinite() && t.isFinite()) pts+=Triple(t,v,!pt.isNull("gap_before_ms"))
+        }
+        idx to pts
+    }
+    val all=curves.flatMap {it.second}
+    if(all.isEmpty()) return
+    val maxX=all.maxOf {it.first}.coerceAtLeast(1.0)
+    val maxY=all.maxOf {it.second}.coerceAtLeast(1.0)*1.1
+    Column {
+        Text("$title · 0–${String.format(Locale.ROOT,"%.1f",maxY)}$unit",fontSize=12.sp)
+        Canvas(Modifier.fillMaxWidth().height(110.dp)) {
+            curves.forEach {(idx,pts) ->
+                if(pts.isEmpty()) return@forEach
+                val path=Path();var started=false
+                pts.forEach {(t,v,gap) ->
+                    val x=(t/maxX*size.width).toFloat()
+                    val y=(size.height*(1.0-v/maxY)).toFloat().coerceIn(0f,size.height)
+                    if(gap) started=false
+                    if(!started) {path.moveTo(x,y);started=true} else path.lineTo(x,y)
+                }
+                drawPath(path,if(idx==0) Color(0xff80b4ff) else Color(0xffefb65c),style=Stroke(2f))
+            }
+        }
     }
 }
 
@@ -211,5 +321,8 @@ import org.json.JSONObject
                 } else Text(tr["no_recorded_frames"],fontSize=12.sp)
             }
         }
+        TimelineMetricOverlay(tr["cpu_memory_chart"],"%",reports,"cpu_pct")
+        TimelineMetricOverlay(tr["memory"],"%",reports,"ram_used_pct")
+        TimelineMetricOverlay(tr["thermal_battery_chart"]," °C",reports,"battery_temperature_c")
     }
 }

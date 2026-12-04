@@ -234,6 +234,15 @@ impl App {
                     if ui.button(text.get("analysis_baseline")).clicked() {
                         self.work.baseline = self.work.selected.clone();
                     }
+                    if ui
+                        .add_enabled(
+                            !self.work.busy() && self.work.selected.is_some(),
+                            egui::Button::new(text.get("delete_capture")),
+                        )
+                        .clicked()
+                    {
+                        self.confirm_delete = true;
+                    }
                     for (key, operation) in [
                         ("analysis_export_json", "export_json"),
                         ("analysis_export_md", "export_md"),
@@ -257,6 +266,24 @@ impl App {
                 }));
                 if !self.work.error.is_empty() {
                     ui.colored_label(color(design::AMBER), &self.work.error);
+                }
+                if self.confirm_delete {
+                    egui::Frame::new()
+                        .fill(color(design::DANGER_BG))
+                        .stroke(Stroke::new(1.0, color(design::DANGER)))
+                        .inner_margin(8.0)
+                        .show(ui, |ui| {
+                            ui.label(text.get("delete_confirm_body"));
+                            ui.horizontal(|ui| {
+                                if ui.button(text.get("delete_capture")).clicked() {
+                                    self.confirm_delete = false;
+                                    self.work.action(root.clone(), "delete");
+                                }
+                                if ui.button(text.get("cancel")).clicked() {
+                                    self.confirm_delete = false;
+                                }
+                            });
+                        });
                 }
                 ui.separator();
                 ui.label(text.get("analysis_graph"));

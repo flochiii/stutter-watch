@@ -25,5 +25,7 @@ pub mod session_library;
 pub mod startup;
 pub mod storage;
 pub mod tray_display;
+#[cfg(any(windows, target_os = "linux"))]
+pub mod updater;
 pub mod workbench;
 pub mod workflow;

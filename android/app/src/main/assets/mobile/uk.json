@@ -163,5 +163,14 @@
   "remove_run": "Remove run",
   "repeated_runs": "Repeated runs",
   "show_run_spread": "Show run spread",
-  "run_spread_help": "Select 2–16 completed captures. Reports the spread of each run; frame observations and low-percentile values are not pooled."
+  "run_spread_help": "Select 2–16 completed captures. Reports the spread of each run; frame observations and low-percentile values are not pooled.",
+  "delete_capture": "Видалити",
+  "delete_confirm_title": "Видалити запис?",
+  "delete_confirm_body": "Вибраний запис і його збережені нотатки буде видалено назавжди.",
+  "cancel": "Скасувати",
+  "deleted_capture": "Запис видалено",
+  "comparison_delta": "Зміна",
+  "cpu_memory_chart": "CPU і пам’ять",
+  "thermal_battery_chart": "Температура та батарея",
+  "comparison_table": "До і Після"
 }

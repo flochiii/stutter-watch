@@ -163,5 +163,14 @@
   "remove_run": "Remove run",
   "repeated_runs": "Repeated runs",
   "show_run_spread": "Show run spread",
-  "run_spread_help": "Select 2–16 completed captures. Reports the spread of each run; frame observations and low-percentile values are not pooled."
+  "run_spread_help": "Select 2–16 completed captures. Reports the spread of each run; frame observations and low-percentile values are not pooled.",
+  "delete_capture": "删除",
+  "delete_confirm_title": "删除记录？",
+  "delete_confirm_body": "将永久删除所选记录及其保存的详细信息。",
+  "cancel": "取消",
+  "deleted_capture": "已删除记录",
+  "comparison_delta": "变化",
+  "cpu_memory_chart": "CPU 与内存",
+  "thermal_battery_chart": "温度与电池",
+  "comparison_table": "优化前后对比"
 }

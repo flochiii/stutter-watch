@@ -12,6 +12,7 @@ pub struct Config {
     pub history: History,
     pub privacy: Privacy,
     pub tray_display: TrayDisplay,
+    pub updates: Updates,
     pub language: String,
     pub sample_ms: u64,
     pub ring_seconds: u64,
@@ -53,6 +54,7 @@ impl Default for Config {
             history: History::default(),
             privacy: Privacy::default(),
             tray_display: TrayDisplay::default(),
+            updates: Updates::default(),
             language: "en".into(),
             sample_ms: 500,
             ring_seconds: 35,
@@ -106,6 +108,25 @@ impl Default for Linux {
         Self {
             pressure: true,
             global_shortcut: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Updates {
+    pub auto_check: bool,
+    pub check_interval_hours: u64,
+    pub last_checked_epoch_s: u64,
+    pub dismissed_version: String,
+}
+impl Default for Updates {
+    fn default() -> Self {
+        Self {
+            auto_check: true,
+            check_interval_hours: 12,
+            last_checked_epoch_s: 0,
+            dismissed_version: String::new(),
         }
     }
 }
@@ -285,6 +306,10 @@ impl Config {
         ensure!(
             (100..=10_000).contains(&self.hung_ms),
             "hung_ms must be 100..10000"
+        );
+        ensure!(
+            (1..=720).contains(&self.updates.check_interval_hours),
+            "updates.check_interval_hours must be 1..720"
         );
         crate::hotkey::parse_hotkey(&self.hotkey)?;
         Ok(())
@@ -503,5 +528,16 @@ mod tests {
         let config = Config::load(&path).unwrap();
         assert_eq!(config.logs_dir, path.parent().unwrap().join("logs"));
         assert!(Config::load(&path).is_ok());
+    }
+    #[test]
+    fn old_config_without_updates_loads_defaults_and_rejects_bad_interval() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy.toml");
+        std::fs::write(&path, "schema_version = 2\nlanguage = \"en\"\n").unwrap();
+        let mut config = Config::load(&path).unwrap();
+        assert!(config.updates.auto_check);
+        assert_eq!(config.updates.check_interval_hours, 12);
+        config.updates.check_interval_hours = 0;
+        assert!(config.validate().is_err());
     }
 }

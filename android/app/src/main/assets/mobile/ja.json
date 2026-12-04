@@ -163,5 +163,14 @@
   "remove_run": "Remove run",
   "repeated_runs": "Repeated runs",
   "show_run_spread": "Show run spread",
-  "run_spread_help": "Select 2–16 completed captures. Reports the spread of each run; frame observations and low-percentile values are not pooled."
+  "run_spread_help": "Select 2–16 completed captures. Reports the spread of each run; frame observations and low-percentile values are not pooled.",
+  "delete_capture": "削除",
+  "delete_confirm_title": "記録を削除しますか？",
+  "delete_confirm_body": "選択した記録と保存済みのメモを完全に削除します。",
+  "cancel": "キャンセル",
+  "deleted_capture": "記録を削除しました",
+  "comparison_delta": "変化",
+  "cpu_memory_chart": "CPU とメモリ",
+  "thermal_battery_chart": "温度とバッテリー",
+  "comparison_table": "変更前後の比較"
 }

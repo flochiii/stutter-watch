@@ -166,6 +166,13 @@ struct State {
     details_window: HWND,
     details_edit: HWND,
     analysis_window: HWND,
+    updater: stutter_watch::updater::UpdateController,
+    autostart_check: HWND,
+    auto_update_check: HWND,
+    update_status_label: HWND,
+    banner_label: HWND,
+    banner_action: HWND,
+    banner_dismiss: HWND,
 }
 impl Drop for State {
     fn drop(&mut self) {
@@ -241,6 +248,13 @@ pub fn open(shared: Arc<Mutex<Dashboard>>, sender: SyncSender<Command>) -> Resul
             details_window: HWND::default(),
             analysis_window: HWND::default(),
             details_edit: HWND::default(),
+            updater: stutter_watch::updater::UpdateController::default(),
+            autostart_check: HWND::default(),
+            auto_update_check: HWND::default(),
+            update_status_label: HWND::default(),
+            banner_label: HWND::default(),
+            banner_action: HWND::default(),
+            banner_dismiss: HWND::default(),
         });
         let raw = Box::into_raw(state);
         let result = CreateWindowExW(
@@ -306,6 +320,8 @@ pub fn open(shared: Arc<Mutex<Dashboard>>, sender: SyncSender<Command>) -> Resul
                 .fonts
                 .font(crate::design::SMALL_SIZE, (*raw).dpi, &config.language);
         setup(hwnd, &mut *raw);
+        (*raw).updater.maybe_auto_check(&config.updates);
+        update_banner_ui(hwnd, &mut *raw);
         layout(hwnd, &mut *raw);
         refresh(&mut *raw);
         (*raw)
@@ -384,10 +400,7 @@ unsafe fn setup(hwnd: HWND, s: &mut State) {
             .language
             .clone();
         let labels = Text::new(&language);
-        for (i, key) in ["live", "data", "incidents", "tray_settings"]
-            .iter()
-            .enumerate()
-        {
+        for (i, key) in ["live", "data", "incidents", "settings"].iter().enumerate() {
             control(
                 hwnd,
                 s,
@@ -611,7 +624,7 @@ unsafe fn setup(hwnd: HWND, s: &mut State) {
             labels.get("language"),
             47,
             WINDOW_STYLE(0),
-            1,
+            3,
         );
         s.language = control(
             hwnd,
@@ -624,7 +637,7 @@ unsafe fn setup(hwnd: HWND, s: &mut State) {
                     as u32,
             ) | WS_TABSTOP
                 | WS_VSCROLL,
-            1,
+            3,
         );
         for name in LANGUAGE_NAMES {
             let text = wide(name);
@@ -791,15 +804,122 @@ unsafe fn setup(hwnd: HWND, s: &mut State) {
         );
         s.tray_preview = control(hwnd, s, w!("STATIC"), "", 614, WINDOW_STYLE(0), 3);
         s.theme.attach(s.tray_preview, Kind::Preview, s.font);
+        control(
+            hwnd,
+            s,
+            w!("STATIC"),
+            labels.get("settings_general"),
+            620,
+            WINDOW_STYLE(0),
+            3,
+        );
+        let autostart_on = s.shared.lock().unwrap_or_else(|p| p.into_inner()).autostart;
+        s.autostart_check = control(
+            hwnd,
+            s,
+            w!("BUTTON"),
+            labels.get("autostart"),
+            621,
+            WINDOW_STYLE(BS_AUTOCHECKBOX as u32) | WS_TABSTOP,
+            3,
+        );
+        send(
+            s.autostart_check,
+            BM_SETCHECK,
+            WPARAM(usize::from(autostart_on)),
+            LPARAM(0),
+        );
+        control(
+            hwnd,
+            s,
+            w!("BUTTON"),
+            labels.get("logs"),
+            622,
+            WS_TABSTOP,
+            3,
+        );
+        control(
+            hwnd,
+            s,
+            w!("BUTTON"),
+            labels.get("report"),
+            623,
+            WS_TABSTOP,
+            3,
+        );
+        control(
+            hwnd,
+            s,
+            w!("STATIC"),
+            labels.get("settings_updates"),
+            624,
+            WINDOW_STYLE(0),
+            3,
+        );
+        s.auto_update_check = control(
+            hwnd,
+            s,
+            w!("BUTTON"),
+            labels.get("updates_auto_check"),
+            625,
+            WINDOW_STYLE(BS_AUTOCHECKBOX as u32) | WS_TABSTOP,
+            3,
+        );
+        send(
+            s.auto_update_check,
+            BM_SETCHECK,
+            WPARAM(usize::from(config.updates.auto_check)),
+            LPARAM(0),
+        );
+        control(
+            hwnd,
+            s,
+            w!("BUTTON"),
+            labels.get("updates_check_now"),
+            626,
+            WS_TABSTOP,
+            3,
+        );
+        s.update_status_label = control(
+            hwnd,
+            s,
+            w!("STATIC"),
+            &format!("v{}", env!("CARGO_PKG_VERSION")),
+            627,
+            WINDOW_STYLE(0),
+            3,
+        );
+        s.banner_label = control(hwnd, s, w!("STATIC"), "", 700, WINDOW_STYLE(0), usize::MAX);
+        s.banner_action = control(
+            hwnd,
+            s,
+            w!("BUTTON"),
+            labels.get("updates_install"),
+            701,
+            WS_TABSTOP,
+            usize::MAX,
+        );
+        s.banner_dismiss = control(
+            hwnd,
+            s,
+            w!("BUTTON"),
+            labels.get("updates_dismiss"),
+            702,
+            WS_TABSTOP,
+            usize::MAX,
+        );
         load_incidents(s);
     }
 }
+fn banner_offset(s: &State) -> i32 {
+    if s.updater.banner_visible() { 40 } else { 0 }
+}
 fn plot_geometry(s: &State, width: i32, height: i32) -> (f32, f32, f32) {
-    let top = if s.page == 2 {
-        330.0
+    let top = (if s.page == 2 {
+        330
     } else {
-        crate::design::LIVE_TOP as f32
-    };
+        crate::design::LIVE_TOP
+    } + banner_offset(s)) as f32;
     let (w, h) = crate::design::chart_size(
         (width - 2 * crate::design::MARGIN) as f32,
         height as f32 - top,
@@ -923,10 +1043,13 @@ unsafe fn layout(hwnd: HWND, s: &mut State) {
             right -= crate::design::GAP;
         }
         let mode_x = crate::design::MARGIN + label_widths[0] + crate::design::GAP;
-        let language_x = crate::design::MARGIN + label_widths[1] + crate::design::GAP;
+        let settings_x = 468;
+        let language_x = settings_x + label_widths[1] + crate::design::GAP;
         let budget_x = crate::design::MARGIN + label_widths[2] + crate::design::GAP;
         let retention_label_x = budget_x + 60 + 14;
         let retention_x = retention_label_x + label_widths[3] + crate::design::GAP;
+        let b = banner_offset(s);
+        let banner_visible = s.updater.banner_visible();
         let apply_w = {
             let mut w = 90;
             if let Some((btn, _)) = s.controls.iter().find(|(c, _)| GetDlgCtrlID(*c) == 204) {
@@ -961,12 +1084,15 @@ unsafe fn layout(hwnd: HWND, s: &mut State) {
                     crate::design::NAV_HEIGHT,
                 ),
                 31 => (18, height - 38, width - 36, 24),
-                40 => (18, 122, width - 36, 24),
+                700 => (18, 64, (width - 296).max(160), 24),
+                701 => (width - 266, 58, 126, 30),
+                702 => (width - 132, 58, 114, 30),
+                40 => (18, 76 + b, width - 36, 24),
                 100..=113 => {
                     let i = id - 100;
                     (
                         18 + (i / 7) as i32 * 210,
-                        150 + (i % 7) as i32 * 30,
+                        104 + b + (i % 7) as i32 * 30,
                         if i < 7 { 170 } else { 195 },
                         26,
                     )
@@ -975,27 +1101,27 @@ unsafe fn layout(hwnd: HWND, s: &mut State) {
                     let i = id - 500;
                     (
                         if i < 7 { 196 } else { 431 },
-                        150 + (i % 7) as i32 * 30,
+                        104 + b + (i % 7) as i32 * 30,
                         24,
                         26,
                     )
                 }
-                46 => (18, 414, label_widths[0], 22),
-                47 => (18, 76, label_widths[1], 24),
-                200 => (mode_x, 410, 230, 100),
-                42 => (18, 448, label_widths[2], 22),
-                201 => (budget_x, 444, 60, 30),
-                43 => (retention_label_x, 448, label_widths[3], 22),
-                202 => (retention_x, 444, 60, 30),
-                203 => (language_x, 72, 170, 202),
-                204 => (18, 490, apply_w, 30),
-                205 => (18, 532, 170, 28),
-                44 => (18, 546, width - 36, (height - 632).max(35)),
-                45 => (18, 242, width - 36, 80),
-                301 => (18, 72, incident_action_widths[0], 30),
+                46 => (18, 368 + b, label_widths[0], 22),
+                47 => (settings_x, 108 + b, label_widths[1], 24),
+                200 => (mode_x, 364 + b, 230, 100),
+                42 => (18, 402 + b, label_widths[2], 22),
+                201 => (budget_x, 398 + b, 60, 30),
+                43 => (retention_label_x, 402 + b, label_widths[3], 22),
+                202 => (retention_x, 398 + b, 60, 30),
+                203 => (language_x, 104 + b, 170, 202),
+                204 => (18, 444 + b, apply_w, 30),
+                205 => (18, 486 + b, 170, 28),
+                44 => (18, 500 + b, width - 36, (height - 586 - b).max(35)),
+                45 => (18, 242 + b, width - 36, 80),
+                301 => (18, 72 + b, incident_action_widths[0], 30),
                 302 => (
                     18 + incident_action_widths[0] + crate::design::GAP,
-                    72,
+                    72 + b,
                     incident_action_widths[1],
                     30,
                 ),
@@ -1004,7 +1130,7 @@ unsafe fn layout(hwnd: HWND, s: &mut State) {
                         + crate::design::GAP
                         + incident_action_widths[1]
                         + crate::design::GAP,
-                    72,
+                    72 + b,
                     incident_action_widths[2],
                     30,
                 ),
@@ -1016,27 +1142,40 @@ unsafe fn layout(hwnd: HWND, s: &mut State) {
                         + crate::design::GAP
                         + incident_action_widths[2]
                         + 14;
-                    (left, 76, (width - 18 - left).max(80), 24)
+                    (left, 76 + b, (width - 18 - left).max(80), 24)
                 }
-                305 => (width - 230, 72, 212, 30),
-                300 => (18, 112, width - 36, 120),
-                610 => (18, 76, width - 36, 24),
+                305 => (width - 230, 72 + b, 212, 30),
+                300 => (18, 112 + b, width - 36, 120),
+                610 => (18, 76 + b, 420, 24),
                 600..=606 => {
                     let i = id - 600;
-                    (18, 112 + i as i32 * 30, 420, 26)
+                    (18, 106 + b + i as i32 * 28, 420, 24)
                 }
+                613 => (18, 314 + b, 420, 20),
+                614 => (
+                    18,
+                    336 + b,
+                    420.min(s.preview_width),
+                    theme::preview_height(&window_text(c)),
+                ),
                 612 => (
                     18,
-                    372 + theme::preview_height(&window_text(s.tray_preview)),
+                    350 + b + theme::preview_height(&window_text(s.tray_preview)),
                     apply_w,
                     30,
                 ),
-                613 => (18, 336, width - 36, 20),
-                614 => (
-                    18,
-                    358,
-                    (width - 36).min(s.preview_width),
-                    theme::preview_height(&window_text(c)),
+                620 => (settings_x, 76 + b, (width - settings_x - 18).max(200), 22),
+                621 => (settings_x, 148 + b, (width - settings_x - 18).max(200), 26),
+                622 => (settings_x, 184 + b, 175, 30),
+                623 => (settings_x + 185, 184 + b, 210, 30),
+                624 => (settings_x, 242 + b, (width - settings_x - 18).max(200), 22),
+                625 => (settings_x, 272 + b, (width - settings_x - 18).max(200), 26),
+                626 => (settings_x, 308 + b, 155, 30),
+                627 => (
+                    settings_x + 165,
+                    314 + b,
+                    (width - settings_x - 183).max(120),
+                    24,
                 ),
                 400..=407 => legend_geometry(s, id - 400, width, height),
                 _ => (0, 0, 0, 0),
@@ -1052,6 +1191,7 @@ unsafe fn layout(hwnd: HWND, s: &mut State) {
             let _ = ShowWindow(
                 c,
                 if (page == usize::MAX || page == s.page || (page == 4 && matches!(s.page, 0 | 2)))
+                    && !((700..=702).contains(&id) && !banner_visible)
                     && !(s.page == 2 && s.mango_view && (400..=407).contains(&id))
                     && !(s.page == 2 && id == 304 && s.copied_until.is_none())
                     && !(s.page == 2 && s.card_preview.is_some() && page != usize::MAX)
@@ -1371,6 +1511,15 @@ fn refresh(s: &mut State) {
     }
     set_text(s.footer, &bottom);
     if s.page == 3 {
+        let autostart_on = s.shared.lock().unwrap_or_else(|p| p.into_inner()).autostart;
+        unsafe {
+            let _ = send(
+                s.autostart_check,
+                BM_SETCHECK,
+                WPARAM(usize::from(autostart_on)),
+                LPARAM(0),
+            );
+        }
         let mut preview_config = d.config.clone();
         preview_config.tray_display = unsafe { draft_tray(s) };
         let preview = crate::tray_display::tooltip(
@@ -1527,6 +1676,95 @@ unsafe fn update_help(s: &mut State, index: usize, text: &str) {
         }
     }
 }
+fn update_banner_ui(hwnd: HWND, s: &mut State) {
+    use stutter_watch::updater::{InstallKind, UpdatePhase};
+    let was_visible = unsafe { IsWindowVisible(s.banner_label).as_bool() };
+    let now_visible = s.updater.banner_visible();
+    let status_text = match &s.updater.phase {
+        UpdatePhase::Idle => format!("v{}", env!("CARGO_PKG_VERSION")),
+        UpdatePhase::Checking => s.text.get("updates_checking").to_owned(),
+        UpdatePhase::UpToDate => format!(
+            "v{} · {}",
+            env!("CARGO_PKG_VERSION"),
+            s.text.get("updates_up_to_date")
+        ),
+        UpdatePhase::Available(info) => s
+            .text
+            .format("updates_available", &[("version", info.version.clone())]),
+        UpdatePhase::Downloading(_) => s.text.format(
+            "updates_downloading",
+            &[("percent", s.updater.progress_pct().to_string())],
+        ),
+        UpdatePhase::Installing(_) => s.text.get("updates_installing").to_owned(),
+        UpdatePhase::Error(err) => format!("{}: {err}", s.text.get("updates_failed")),
+    };
+    set_text(s.update_status_label, &status_text);
+    set_text(s.banner_label, &status_text);
+    if let UpdatePhase::Available(info) = &s.updater.phase {
+        let action_key = if info.install_kind == InstallKind::ManualOnly || info.asset_url.is_none()
+        {
+            "updates_open_release"
+        } else {
+            "updates_install"
+        };
+        set_text(s.banner_action, s.text.get(action_key));
+    }
+    unsafe {
+        let _ = EnableWindow(
+            s.banner_action,
+            matches!(s.updater.phase, UpdatePhase::Available(_)),
+        );
+        let _ = EnableWindow(
+            s.banner_dismiss,
+            matches!(
+                s.updater.phase,
+                UpdatePhase::Available(_) | UpdatePhase::Error(_)
+            ),
+        );
+        if let Ok(btn) = GetDlgItem(Some(hwnd), 626) {
+            let _ = EnableWindow(btn, !s.updater.is_busy());
+        }
+    }
+    if was_visible != now_visible {
+        unsafe {
+            layout(hwnd, s);
+        }
+    }
+}
+
+fn poll_updates(hwnd: HWND, s: &mut State) {
+    use stutter_watch::updater::{InstallOutcome, UpdateEvent};
+    let (dismissed, mut updates_cfg) = {
+        let d = s.shared.lock().unwrap_or_else(|p| p.into_inner());
+        (
+            d.config.updates.dismissed_version.clone(),
+            d.config.updates.clone(),
+        )
+    };
+    if let Some(event) = s.updater.poll(&dismissed) {
+        match event {
+            UpdateEvent::Checked(ts) => {
+                updates_cfg.last_checked_epoch_s = ts;
+                let _ = s.sender.try_send(Command::SaveUpdates(updates_cfg));
+            }
+            UpdateEvent::InstallSucceeded(outcome) => {
+                if matches!(
+                    outcome,
+                    InstallOutcome::LaunchedInstaller | InstallOutcome::RelaunchedSelf
+                ) {
+                    let _ = s.sender.try_send(Command::Quit);
+                    unsafe {
+                        let _ = DestroyWindow(hwnd);
+                    }
+                    return;
+                }
+            }
+            UpdateEvent::Changed => {}
+        }
+    }
+    update_banner_ui(hwnd, s);
+}
+
 unsafe fn draft_tray(s: &State) -> crate::config::TrayDisplay {
     let mut flags = [false; 7];
     for (i, &c) in s.tray_checks.iter().enumerate() {
@@ -1605,10 +1843,18 @@ unsafe fn config_changed(hwnd: HWND, s: &mut State) {
                 10 => Some("live"),
                 11 => Some("data"),
                 12 => Some("incidents"),
-                13 => Some("tray_settings"),
+                13 => Some("settings"),
                 610 => Some("tray_choose"),
                 612 => Some("apply"),
                 613 => Some("tray_preview"),
+                620 => Some("settings_general"),
+                621 => Some("autostart"),
+                622 => Some("logs"),
+                623 => Some("report"),
+                624 => Some("settings_updates"),
+                625 => Some("updates_auto_check"),
+                626 => Some("updates_check_now"),
+                702 => Some("updates_dismiss"),
                 600..=606 => Some(TRAY_KEYS[id - 600]),
                 20 => Some("mark"),
                 21 => Some("pause"),
@@ -1685,7 +1931,14 @@ unsafe fn config_changed(hwnd: HWND, s: &mut State) {
             ),
             LPARAM(0),
         );
+        send(
+            s.auto_update_check,
+            BM_SETCHECK,
+            WPARAM(usize::from(config.updates.auto_check)),
+            LPARAM(0),
+        );
         refresh(s);
+        update_banner_ui(hwnd, s);
         update_incident_caption(s);
         for &control in &visible {
             send(control, WM_SETREDRAW, WPARAM(1), LPARAM(0));
@@ -3066,6 +3319,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                         }
                     }
                     poll_save_png_and_timers(hwnd, s);
+                    poll_updates(hwnd, s);
                     refresh(s);
                     if s.page == 2
                         && s.last_incident_refresh.elapsed() >= std::time::Duration::from_secs(5)
@@ -3084,10 +3338,18 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                     SetBkMode(dc, TRANSPARENT);
                     SetTextColor(
                         dc,
-                        if id == 304 {
-                            theme::GREEN
-                        } else {
-                            theme::FOREGROUND
+                        match id {
+                            304 => theme::GREEN,
+                            620 | 624 => theme::BLUE,
+                            700 if matches!(
+                                s.updater.phase,
+                                stutter_watch::updater::UpdatePhase::Error(_)
+                            ) =>
+                            {
+                                theme::DANGER
+                            }
+                            700 => theme::AMBER,
+                            _ => theme::FOREGROUND,
                         },
                     );
                     let field = message == WM_CTLCOLOREDIT || message == WM_CTLCOLORLISTBOX;
@@ -3309,7 +3571,78 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                         }
                         612 => {
                             let display = draft_tray(s);
-                            let _ = s.sender.try_send(Command::ApplyTray(display));
+                            let selected_lang =
+                                send(s.language, CB_GETCURSEL, WPARAM(0), LPARAM(0)).0 as usize;
+                            let next_lang = LANGUAGES.get(selected_lang).copied().unwrap_or("en");
+                            let auto_check =
+                                send(s.auto_update_check, BM_GETCHECK, WPARAM(0), LPARAM(0)).0 == 1;
+                            let mut cfg = s
+                                .shared
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .config
+                                .clone();
+                            let lang_changed = cfg.language != next_lang;
+                            cfg.tray_display = display.clone();
+                            cfg.language = next_lang.to_owned();
+                            cfg.updates.auto_check = auto_check;
+                            if lang_changed {
+                                let _ = s.sender.try_send(Command::Apply(Box::new(cfg)));
+                            } else {
+                                let _ = s.sender.try_send(Command::ApplyTray(display));
+                                let _ = s.sender.try_send(Command::SaveUpdates(cfg.updates));
+                            }
+                        }
+                        621 => {
+                            let _ = s.sender.try_send(Command::Autostart);
+                        }
+                        622 => {
+                            let _ = s.sender.try_send(Command::OpenLogs);
+                        }
+                        623 => {
+                            let _ = s.sender.try_send(Command::Report);
+                        }
+                        625 => {
+                            let auto_check =
+                                send(s.auto_update_check, BM_GETCHECK, WPARAM(0), LPARAM(0)).0 == 1;
+                            let mut updates_cfg = s
+                                .shared
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .config
+                                .updates
+                                .clone();
+                            updates_cfg.auto_check = auto_check;
+                            let _ = s.sender.try_send(Command::SaveUpdates(updates_cfg));
+                        }
+                        626 => {
+                            s.updater.check_now();
+                            update_banner_ui(hwnd, s);
+                        }
+                        701 => {
+                            let config_path = s
+                                .shared
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .config_path
+                                .clone();
+                            s.updater.start_install(config_path);
+                            update_banner_ui(hwnd, s);
+                        }
+                        702 => {
+                            if let Some(version) = s.updater.dismiss() {
+                                let mut updates_cfg = s
+                                    .shared
+                                    .lock()
+                                    .unwrap_or_else(|p| p.into_inner())
+                                    .config
+                                    .updates
+                                    .clone();
+                                updates_cfg.dismissed_version = version;
+                                let _ = s.sender.try_send(Command::SaveUpdates(updates_cfg));
+                            }
+                            update_banner_ui(hwnd, s);
+                            layout(hwnd, s);
                         }
                         205 => {
                             open_details(hwnd, s);

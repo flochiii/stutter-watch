@@ -178,6 +178,8 @@ pub fn run(path: &Path) -> Result<()> {
                     std::thread::sleep(Duration::from_millis(100));
                 }
             });
+            let mut updater = stutter_watch::updater::UpdateController::default();
+            updater.maybe_auto_check(&config.updates);
             Ok(Box::new(App {
                 path: file,
                 config,
@@ -204,6 +206,8 @@ pub fn run(path: &Path) -> Result<()> {
                 mango_view: false,
                 selected_modified: None,
                 analysis_open: false,
+                confirm_delete: false,
+                updater,
                 work: stutter_watch::workbench::Workbench::default(),
             }))
         }),
@@ -244,6 +248,8 @@ struct App {
     mango_view: bool,
     selected_modified: Option<std::time::SystemTime>,
     analysis_open: bool,
+    confirm_delete: bool,
+    updater: stutter_watch::updater::UpdateController,
     work: stutter_watch::workbench::Workbench,
 }
 impl Drop for App {
@@ -404,6 +410,14 @@ impl App {
             Err(e) => *self.error.lock().unwrap_or_else(|p| p.into_inner()) = e.to_string(),
         }
     }
+    fn save_updates(&mut self) {
+        if let Err(e) = Config::load(&self.path).and_then(|mut c| {
+            c.updates = self.config.updates.clone();
+            c.save(&self.path)
+        }) {
+            *self.error.lock().unwrap_or_else(|p| p.into_inner()) = e.to_string();
+        }
+    }
     fn import_mangohud(&mut self) {
         let (tx, rx) = std::sync::mpsc::channel();
         self.importing = Some(rx);
@@ -470,23 +484,6 @@ impl App {
         });
     }
     fn data_page(&mut self, ui: &mut egui::Ui, t: &Text, snapshot: Option<&Snapshot>) {
-        ui.horizontal(|ui| {
-            ui.label(t.get("language"));
-            egui::ComboBox::from_id_salt("language")
-                .selected_text(
-                    LANGUAGE_NAMES[LANGUAGES
-                        .iter()
-                        .position(|l| *l == self.config.language)
-                        .unwrap_or(1)],
-                )
-                .height(170.0)
-                .show_ui(ui, |ui| {
-                    for (code, name) in LANGUAGES.iter().zip(LANGUAGE_NAMES) {
-                        ui.selectable_value(&mut self.config.language, code.to_string(), name);
-                    }
-                });
-        });
-        ui.add_space(12.0);
         ui.label(t.get("collect_hint"));
         let mut flags = self.config.collection.flags();
         let keys = [
@@ -611,68 +608,156 @@ impl App {
             }
         });
     }
-    fn tray_page(&mut self, ui: &mut egui::Ui, t: &Text, snapshot: Option<&Snapshot>) {
-        ui.label(t.get("tray_choose"));
-        ui.add_space(8.0);
-        for (key, selected) in [
-            ("tray_status", &mut self.config.tray_display.status),
-            ("cpu_total", &mut self.config.tray_display.cpu),
-            ("memory", &mut self.config.tray_display.memory),
-            ("gpu", &mut self.config.tray_display.gpu),
-            ("disks", &mut self.config.tray_display.disk_latency),
-            ("dpc", &mut self.config.tray_display.dpc),
-            (
-                "window_response",
-                &mut self.config.tray_display.window_response,
-            ),
-        ] {
-            ui.add_enabled_ui(!matches!(key, "dpc" | "window_response"), |ui| {
-                check_row(ui, selected, t.get(key), 420.0, 22.0);
-            })
-            .response
-            .on_hover_text(if matches!(key, "dpc" | "window_response") {
-                t.get("linux_platform_source")
-            } else {
-                ""
+    fn settings_page(&mut self, ui: &mut egui::Ui, t: &Text, snapshot: Option<&Snapshot>) {
+        ui.columns(2, |columns| {
+            let left = &mut columns[0];
+            left.label(t.get("tray_choose"));
+            left.add_space(8.0);
+            for (key, selected) in [
+                ("tray_status", &mut self.config.tray_display.status),
+                ("cpu_total", &mut self.config.tray_display.cpu),
+                ("memory", &mut self.config.tray_display.memory),
+                ("gpu", &mut self.config.tray_display.gpu),
+                ("disks", &mut self.config.tray_display.disk_latency),
+                ("dpc", &mut self.config.tray_display.dpc),
+                (
+                    "window_response",
+                    &mut self.config.tray_display.window_response,
+                ),
+            ] {
+                left.add_enabled_ui(!matches!(key, "dpc" | "window_response"), |ui| {
+                    check_row(ui, selected, t.get(key), 420.0, 22.0);
+                })
+                .response
+                .on_hover_text(if matches!(key, "dpc" | "window_response") {
+                    t.get("linux_platform_source")
+                } else {
+                    ""
+                });
+            }
+            let preview = stutter_watch::tray_display::tooltip(
+                &self.config,
+                t,
+                snapshot.and_then(|s| s.latest.as_ref()),
+                snapshot.is_some_and(|s| s.paused),
+                snapshot.is_some_and(|s| !s.recording.error.is_empty()),
+            );
+            left.label(t.get("tray_preview"));
+            tray_preview(left, &preview);
+
+            let right = &mut columns[1];
+            right.colored_label(color(design::BLUE), t.get("settings_general"));
+            right.add_space(6.0);
+            right.horizontal(|ui| {
+                ui.label(t.get("language"));
+                egui::ComboBox::from_id_salt("language")
+                    .selected_text(
+                        LANGUAGE_NAMES[LANGUAGES
+                            .iter()
+                            .position(|l| *l == self.config.language)
+                            .unwrap_or(1)],
+                    )
+                    .height(170.0)
+                    .show_ui(ui, |ui| {
+                        for (code, name) in LANGUAGES.iter().zip(LANGUAGE_NAMES) {
+                            ui.selectable_value(&mut self.config.language, code.to_string(), name);
+                        }
+                    });
             });
-        }
-        let preview = stutter_watch::tray_display::tooltip(
-            &self.config,
-            t,
-            snapshot.and_then(|s| s.latest.as_ref()),
-            snapshot.is_some_and(|s| s.paused),
-            snapshot.is_some_and(|s| !s.recording.error.is_empty()),
-        );
-        ui.label(t.get("tray_preview"));
-        tray_preview(ui, &preview);
+            right.add_space(6.0);
+            right.horizontal(|ui| {
+                if ui.button(t.get("linux_enable_autostart")).clicked()
+                    && let Err(e) = autostart(&self.path, true)
+                {
+                    *self.error.lock().unwrap_or_else(|p| p.into_inner()) = e.to_string();
+                }
+                if ui.button(t.get("linux_disable_autostart")).clicked() {
+                    let _ = autostart(&self.path, false);
+                }
+            });
+            if let Some(s) = snapshot
+                && let Some(status) = s.integrations.get("tray")
+            {
+                right.label(t.get(status));
+            }
+            right.add_space(6.0);
+            right.horizontal(|ui| {
+                if ui.button(t.get("logs")).clicked() {
+                    let _ = std::process::Command::new("xdg-open")
+                        .arg(&self.config.logs_dir)
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .spawn();
+                }
+                if ui.button(t.get("report")).clicked() {
+                    let path = self.path.clone();
+                    let errors = self.error.clone();
+                    std::thread::spawn(move || {
+                        if let Err(e) = open_report(&path) {
+                            *errors.lock().unwrap_or_else(|p| p.into_inner()) = e.to_string();
+                        }
+                    });
+                }
+            });
+            right.add_space(16.0);
+            right.colored_label(color(design::BLUE), t.get("settings_updates"));
+            right.add_space(6.0);
+            if check_row(
+                right,
+                &mut self.config.updates.auto_check,
+                t.get("updates_auto_check"),
+                360.0,
+                22.0,
+            )
+            .changed()
+            {
+                self.save_updates();
+            }
+            right.add_space(6.0);
+            right.horizontal(|ui| {
+                if ui
+                    .add_enabled(
+                        !self.updater.is_busy(),
+                        egui::Button::new(t.get("updates_check_now")),
+                    )
+                    .clicked()
+                {
+                    self.updater.check_now();
+                }
+                ui.label(self.update_status_text(t));
+            });
+        });
+        ui.add_space(10.0);
         if ui
             .add_sized([90.0, 30.0], egui::Button::new(t.get("apply")))
             .clicked()
         {
             self.apply_tray();
+            self.apply();
         }
-        ui.add_space(16.0);
-        if ui.button(t.get("linux_enable_autostart")).clicked()
-            && let Err(e) = autostart(&self.path, true)
-        {
-            *self.error.lock().unwrap_or_else(|p| p.into_inner()) = e.to_string();
-        }
-        if ui.button(t.get("linux_disable_autostart")).clicked() {
-            let _ = autostart(&self.path, false);
-        }
-        if let Some(s) = snapshot
-            && let Some(status) = s.integrations.get("tray")
-        {
-            ui.label(t.get(status));
-        }
-        if ui.button(t.get("report")).clicked() {
-            let path = self.path.clone();
-            let errors = self.error.clone();
-            std::thread::spawn(move || {
-                if let Err(e) = open_report(&path) {
-                    *errors.lock().unwrap_or_else(|p| p.into_inner()) = e.to_string();
-                }
-            });
+    }
+    fn update_status_text(&self, t: &Text) -> String {
+        use stutter_watch::updater::UpdatePhase;
+        match &self.updater.phase {
+            UpdatePhase::Idle => format!("v{}", env!("CARGO_PKG_VERSION")),
+            UpdatePhase::Checking => t.get("updates_checking").to_owned(),
+            UpdatePhase::UpToDate => {
+                format!(
+                    "v{} · {}",
+                    env!("CARGO_PKG_VERSION"),
+                    t.get("updates_up_to_date")
+                )
+            }
+            UpdatePhase::Available(info) => {
+                t.format("updates_available", &[("version", info.version.clone())])
+            }
+            UpdatePhase::Downloading(_) => t.format(
+                "updates_downloading",
+                &[("percent", self.updater.progress_pct().to_string())],
+            ),
+            UpdatePhase::Installing(_) => t.get("updates_installing").to_owned(),
+            UpdatePhase::Error(err) => format!("{}: {err}", t.get("updates_failed")),
         }
     }
 }
@@ -681,6 +766,26 @@ impl eframe::App for App {
         let snapshot = self.data.lock().unwrap_or_else(|p| p.into_inner()).clone();
         let text = Text::new(&self.config.language);
         if self.work.poll() {
+            root.request_repaint();
+        }
+        if let Some(event) = self.updater.poll(&self.config.updates.dismissed_version) {
+            match event {
+                stutter_watch::updater::UpdateEvent::Checked(ts) => {
+                    self.config.updates.last_checked_epoch_s = ts;
+                    self.save_updates();
+                }
+                stutter_watch::updater::UpdateEvent::InstallSucceeded(outcome) => {
+                    if matches!(
+                        outcome,
+                        stutter_watch::updater::InstallOutcome::LaunchedInstaller
+                            | stutter_watch::updater::InstallOutcome::RelaunchedSelf
+                    ) {
+                        self.action("shutdown");
+                        root.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                }
+                stutter_watch::updater::UpdateEvent::Changed => {}
+            }
             root.request_repaint();
         }
         if self.analysis_open {
@@ -790,7 +895,7 @@ impl eframe::App for App {
             )
             .show(root, |ui| {
                 ui.horizontal(|ui| {
-                    for (i, key) in ["live", "data", "incidents", "tray_settings"]
+                    for (i, key) in ["live", "data", "incidents", "settings"]
                         .iter()
                         .enumerate()
                     {
@@ -853,10 +958,71 @@ impl eframe::App for App {
                         ui.label(error);
                     });
                 }
+                if self.updater.banner_visible() {
+                    let banner_text = self.update_status_text(&text);
+                    egui::Frame::new()
+                        .fill(color(design::FIELD))
+                        .stroke(Stroke::new(1.0, color(design::BORDER)))
+                        .inner_margin(egui::Margin::symmetric(10, 6))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.colored_label(
+                                    color(
+                                        if matches!(
+                                            self.updater.phase,
+                                            stutter_watch::updater::UpdatePhase::Error(_)
+                                        ) {
+                                            design::DANGER
+                                        } else {
+                                            design::AMBER
+                                        },
+                                    ),
+                                    banner_text,
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui
+                                            .add_enabled(
+                                                matches!(
+                                                    self.updater.phase,
+                                                    stutter_watch::updater::UpdatePhase::Available(_)
+                                                        | stutter_watch::updater::UpdatePhase::Error(_)
+                                                ),
+                                                egui::Button::new(text.get("updates_dismiss")),
+                                            )
+                                            .clicked()
+                                            && let Some(ver) = self.updater.dismiss()
+                                        {
+                                            self.config.updates.dismissed_version = ver;
+                                            self.save_updates();
+                                        }
+                                        if let stutter_watch::updater::UpdatePhase::Available(
+                                            info,
+                                        ) = &self.updater.phase
+                                        {
+                                            let key = if info.install_kind
+                                                == stutter_watch::updater::InstallKind::ManualOnly
+                                                || info.asset_url.is_none()
+                                            {
+                                                "updates_open_release"
+                                            } else {
+                                                "updates_install"
+                                            };
+                                            if ui.button(text.get(key)).clicked() {
+                                                self.updater.start_install(self.path.clone());
+                                            }
+                                        }
+                                    },
+                                );
+                            });
+                        });
+                    ui.add_space(4.0);
+                }
                 if self.page == 1 {
                     self.data_page(ui, &text, snapshot.as_ref());
                 } else if self.page == 3 {
-                    self.tray_page(ui, &text, snapshot.as_ref());
+                    self.settings_page(ui, &text, snapshot.as_ref());
                 } else {
                     let mut summary_rect: Option<egui::Rect> = None;
                     if self.page == 2 {

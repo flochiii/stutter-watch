@@ -344,7 +344,10 @@ fn run(
             SetConsoleCtrlHandler(Some(console_control), true)?;
         }
     }
-    let dashboard = Arc::new(Mutex::new(panel::Dashboard::new(&config)));
+    let mut initial_dashboard = panel::Dashboard::new(&config);
+    initial_dashboard.config_path =
+        std::path::absolute(config_path).unwrap_or_else(|_| config_path.to_path_buf());
+    let dashboard = Arc::new(Mutex::new(initial_dashboard));
     // Show a usable tray and publish show/shutdown before initializing providers.
     let (mut ui, receiver) = tray::Ui::start(
         Arc::clone(&dashboard),
@@ -359,8 +362,12 @@ fn run(
         ui.open_panel();
     }
     startup::phase("autostart.query");
-    ui.autostart
-        .store(seconds.is_none() && autostart::enabled(), Ordering::Relaxed);
+    let autostart_on = seconds.is_none() && autostart::enabled();
+    ui.autostart.store(autostart_on, Ordering::Relaxed);
+    dashboard
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .autostart = autostart_on;
     let mut sources = sources::Sources::new(&config, boot_trace)?;
     startup::phase("writer.initializing");
     let store = recorder::Recorder::new(&config)?;
@@ -463,6 +470,20 @@ fn run(
                                 .tray_display = config.tray_display.clone();
                             ui.notify(text.get("changed"));
                         }
+                        tray::Command::SaveUpdates(updates) => {
+                            let mut updated = config.clone();
+                            updated.updates = updates;
+                            if let Err(e) = updated.save(config_path) {
+                                notify_error(&ui, &store, &text, &format!("{e:#}"));
+                                continue;
+                            }
+                            config = updated;
+                            dashboard
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .config
+                                .updates = config.updates.clone();
+                        }
                         tray::Command::Apply(new_config) => {
                             new_config.validate()?;
                             // Finish the old policy explicitly before starting the new sources.
@@ -559,6 +580,10 @@ fn run(
                             } {
                                 Ok(()) => {
                                     ui.autostart.store(!enabled, Ordering::Relaxed);
+                                    dashboard
+                                        .lock()
+                                        .unwrap_or_else(|p| p.into_inner())
+                                        .autostart = !enabled;
                                     ui.notify(text.get("autostart"));
                                 }
                                 Err(e) => notify_error(&ui, &store, &text, &format!("{e:#}")),

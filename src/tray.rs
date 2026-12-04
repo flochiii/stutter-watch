@@ -67,6 +67,7 @@ pub fn signal(config: &Path, shutdown: bool) -> Result<()> {
 pub enum Command {
     Apply(Box<crate::config::Config>),
     ApplyTray(crate::config::TrayDisplay),
+    SaveUpdates(crate::config::Updates),
     Pause,
     Mark,
     Report,
@@ -83,7 +84,6 @@ struct Context {
     panel: HWND,
     sender: SyncSender<Command>,
     paused: Arc<AtomicBool>,
-    autostart: Arc<AtomicBool>,
     notification: Arc<Mutex<String>>,
     warning: Arc<AtomicBool>,
     icons: Icons,
@@ -123,7 +123,7 @@ impl Ui {
         let warning = Arc::new(AtomicBool::new(warning));
         let (thread_notification, thread_warning) =
             (Arc::clone(&notification), Arc::clone(&warning));
-        let (thread_paused, thread_auto) = (Arc::clone(&paused), Arc::clone(&autostart));
+        let thread_paused = Arc::clone(&paused);
         let thread = thread::Builder::new()
             .name("tray".into())
             .stack_size(256 * 1024)
@@ -148,7 +148,6 @@ impl Ui {
                             panel: HWND::default(),
                             sender,
                             paused: thread_paused,
-                            autostart: thread_auto,
                             notification: thread_notification,
                             warning: thread_warning,
                             icons,
@@ -444,17 +443,7 @@ fn menu(hwnd: HWND, context: &Context) {
                 MF_STRING,
             ),
             (2, text.get("mark"), MF_STRING),
-            (3, text.get("report"), MF_STRING),
-            (4, text.get("logs"), MF_STRING),
-            (
-                5,
-                text.get("autostart"),
-                if context.autostart.load(Ordering::Relaxed) {
-                    MF_STRING | MF_CHECKED
-                } else {
-                    MF_STRING
-                },
-            ),
+            (8, text.get("settings"), MF_STRING),
             (6, text.get("quit"), MF_STRING),
         ] {
             let text = wide(label);
@@ -532,6 +521,10 @@ unsafe extern "system" fn window_proc(
                 WM_COMMAND => {
                     if wparam.0 & 0xffff == 7 {
                         let _ = PostMessageW(Some(hwnd), OPEN_PANEL, WPARAM(0), LPARAM(0));
+                        return LRESULT(0);
+                    }
+                    if wparam.0 & 0xffff == 8 {
+                        let _ = PostMessageW(Some(hwnd), OPEN_PANEL, WPARAM(3), LPARAM(0));
                         return LRESULT(0);
                     }
                     let command = match wparam.0 & 0xffff {
@@ -631,12 +624,30 @@ unsafe extern "system" fn window_proc(
                     if IsWindow(Some(context.panel)).as_bool() {
                         let _ = ShowWindow(context.panel, SW_RESTORE);
                         let _ = SetForegroundWindow(context.panel);
+                        if wparam.0 == 3 {
+                            let _ = PostMessageW(
+                                Some(context.panel),
+                                WM_COMMAND,
+                                WPARAM(13),
+                                LPARAM(0),
+                            );
+                        }
                     } else {
                         match crate::panel::open(
                             Arc::clone(&context.dashboard),
                             context.sender.clone(),
                         ) {
-                            Ok(panel) => context.panel = panel,
+                            Ok(panel) => {
+                                context.panel = panel;
+                                if wparam.0 == 3 {
+                                    let _ = PostMessageW(
+                                        Some(panel),
+                                        WM_COMMAND,
+                                        WPARAM(13),
+                                        LPARAM(0),
+                                    );
+                                }
+                            }
                             Err(e) => {
                                 let _ = context
                                     .sender
