@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 use windows::Win32::{
-    Foundation::STILL_ACTIVE,
+    Foundation::{ERROR_INVALID_PARAMETER, STILL_ACTIVE},
     System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
 };
 
@@ -31,8 +31,15 @@ fn stop(config: &Path) -> Result<bool> {
     else {
         return Ok(false);
     };
-    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid as u32) }
-        .context("Wait for the existing recorder")?;
+    let handle = match unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid as u32) }
+    {
+        Ok(handle) => handle,
+        Err(err) if err.code() == ERROR_INVALID_PARAMETER.to_hresult() => {
+            let _ = std::fs::remove_file(&endpoint);
+            return Ok(false);
+        }
+        Err(err) => return Err(err).context("Wait for the existing recorder"),
+    };
     let deadline = Instant::now() + Duration::from_secs(30);
     let result = (|| {
         // Hold the process handle before signaling: a quick clean exit must not
@@ -156,4 +163,24 @@ pub fn execute(operation: &str, directory: &Path, receipt_path: &Path) -> Result
         _ => anyhow::bail!("Unknown maintenance operation"),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stale_instance_file_is_ignored_and_removed() {
+        let root =
+            std::env::temp_dir().join(format!("stutter-watch-maint-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let config = root.join("config.toml");
+        let endpoint = root.join("config.toml.instance.json");
+        // PID u32::MAX - 1 cannot refer to an active Windows process.
+        std::fs::write(&endpoint, br#"{"pid":4294967292,"hwnd":1}"#).unwrap();
+        assert!(!stop(&config).unwrap());
+        assert!(!endpoint.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
