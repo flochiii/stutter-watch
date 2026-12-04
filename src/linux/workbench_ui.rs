@@ -268,7 +268,7 @@ impl App {
                     ui.colored_label(color(design::AMBER), &self.work.error);
                 }
                 if self.confirm_delete {
-                    egui::Frame::new()
+                    egui::Frame::default()
                         .fill(color(design::DANGER_BG))
                         .stroke(Stroke::new(1.0, color(design::DANGER)))
                         .inner_margin(8.0)

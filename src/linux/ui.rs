@@ -960,10 +960,10 @@ impl eframe::App for App {
                 }
                 if self.updater.banner_visible() {
                     let banner_text = self.update_status_text(&text);
-                    egui::Frame::new()
+                    egui::Frame::default()
                         .fill(color(design::FIELD))
                         .stroke(Stroke::new(1.0, color(design::BORDER)))
-                        .inner_margin(egui::Margin::symmetric(10, 6))
+                        .inner_margin(8.0)
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.colored_label(
@@ -1408,7 +1408,13 @@ const COLORS: [Color32; 3] = [
     color(design::AMBER),
     color(design::GREEN),
 ];
-fn check_row(ui: &mut egui::Ui, checked: &mut bool, label: &str, width: f32, height: f32) {
+fn check_row(
+    ui: &mut egui::Ui,
+    checked: &mut bool,
+    label: &str,
+    width: f32,
+    height: f32,
+) -> egui::Response {
     let size = Vec2::new(width, height);
     ui.allocate_ui_with_layout(
         size,
@@ -1416,9 +1422,10 @@ fn check_row(ui: &mut egui::Ui, checked: &mut bool, label: &str, width: f32, hei
         |ui| {
             ui.set_min_size(size);
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-            ui.checkbox(checked, label);
+            ui.checkbox(checked, label)
         },
-    );
+    )
+    .inner
 }
 fn tray_preview(ui: &mut egui::Ui, text: &str) {
     let height = 64.0 + text.lines().count().saturating_sub(1) as f32 * 22.0;
