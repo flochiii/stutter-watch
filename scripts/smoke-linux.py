@@ -36,7 +36,14 @@ def main():
                 raise RuntimeError("Linux GUI exited before showing a window")
             time.sleep(.5)
         assert window, "No Linux app window appeared"
-        run("xdotool", "windowactivate", "--sync", window)
+        activate_deadline = time.monotonic() + 15
+        while True:
+            act = subprocess.run(["xdotool", "windowactivate", "--sync", window], capture_output=True, text=True)
+            if act.returncode == 0:
+                break
+            if time.monotonic() >= activate_deadline:
+                raise RuntimeError(f"Failed to activate Linux app window: {act.stderr.strip()}")
+            time.sleep(.5)
         time.sleep(75)
         def click(x, y):
             run("xdotool", "mousemove", "--window", window, x, y, "click", "1")
