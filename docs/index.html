@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Stutter Watch — Local Flight Recorder for PC &amp; Android Freezes</title>
-  <meta name="description" content="Record CPU, RAM, disk, GPU, frame-time, and DPC/ISR activity locally. Press Ctrl+Shift+F12 after a freeze to preserve context, see suspects, and copy a clean summary.">
+  <meta name="description" content="Record CPU, RAM, disk, GPU, frame-time, and DPC/ISR activity locally. Capture freezes in the background, inspect culprits, and compare frame pacing runs across Windows, Linux, and Android.">
   <meta property="og:title" content="Stutter Watch — Local Flight Recorder for PC &amp; Android Freezes">
-  <meta property="og:description" content="Native Rust performance recorder for Windows, Linux, and Android. Zero telemetry, compressed local history, protected incident bookmarks.">
+  <meta property="og:description" content="Native Rust performance recorder for Windows, Linux, and Android. Zero telemetry, compressed local history, and before/after frame comparison.">
   <meta property="og:type" content="website">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='4' y='18' width='6' height='10' fill='%236a9ed8'/%3E%3Crect x='13' y='11' width='6' height='17' fill='%236a9ed8'/%3E%3Crect x='22' y='4' width='6' height='24' fill='%236a9ed8'/%3E%3C/svg%3E">
   <style>
@@ -21,8 +21,6 @@
       --blue: #7dadf5;
       --amber: #dfb069;
       --green: #72bc96;
-      --danger: #f4737a;
-      --danger-bg: #3a1e24;
     }
     * { box-sizing: border-box; }
     html, body {
@@ -37,12 +35,12 @@
     }
     a { color: var(--blue); text-decoration: none; }
     a:hover { text-decoration: underline; }
-    code, pre {
+    code {
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       font-size: 0.9rem;
     }
     .wrap {
-      max-width: 1040px;
+      max-width: 1080px;
       margin: 0 auto;
       padding: 28px 20px 64px;
     }
@@ -71,14 +69,14 @@
     .nav a { color: var(--muted); }
     .nav a:hover { color: var(--text); text-decoration: none; }
     .hero {
-      padding: 44px 0 32px;
+      padding: 40px 0 28px;
       display: grid;
-      grid-template-columns: 1.15fr 0.85fr;
+      grid-template-columns: 0.95fr 1.05fr;
       gap: 28px;
-      align-items: start;
+      align-items: center;
     }
-    .hero > *, .grid-3 > * { min-width: 0; }
-    @media (max-width: 840px) {
+    .hero > *, .grid-3 > *, .shot-grid > * { min-width: 0; }
+    @media (max-width: 880px) {
       .hero { grid-template-columns: 1fr; }
     }
     .pill {
@@ -94,14 +92,14 @@
     }
     h1 {
       margin: 0 0 14px;
-      font-size: clamp(1.7rem, 4.5vw, 2.65rem);
-      line-height: 1.18;
+      font-size: clamp(1.7rem, 4.2vw, 2.55rem);
+      line-height: 1.16;
       letter-spacing: -0.02em;
     }
     .lead {
       margin: 0 0 22px;
       color: var(--muted);
-      font-size: 1.05rem;
+      font-size: 1.02rem;
     }
     .cta-row {
       display: flex;
@@ -139,37 +137,18 @@
       padding: 18px;
       max-width: 100%;
     }
-    .incident-head {
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: space-between;
-      align-items: center;
-      gap: 8px;
-      margin-bottom: 12px;
-      font-size: 0.86rem;
-      color: var(--muted);
-    }
-    .badge-danger {
-      background: var(--danger-bg);
-      color: var(--danger);
-      border: 1px solid var(--danger);
-      padding: 2px 8px;
-      font-size: 0.78rem;
-      font-weight: 600;
-    }
-    .summary-pre {
-      background: #0e1218;
+    .preview-frame {
+      background: var(--surface);
       border: 1px solid var(--border);
-      padding: 12px;
-      margin: 12px 0;
-      white-space: pre-wrap;
-      overflow-wrap: anywhere;
-      word-break: break-word;
-      font-size: 0.84rem;
-      color: var(--text);
+      padding: 8px;
+    }
+    .preview-frame img {
+      display: block;
+      width: 100%;
+      height: auto;
     }
     .section {
-      margin-top: 44px;
+      margin-top: 46px;
     }
     h2 {
       margin: 0 0 14px;
@@ -181,8 +160,13 @@
       grid-template-columns: repeat(3, 1fr);
       gap: 14px;
     }
+    .shot-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 14px;
+    }
     @media (max-width: 820px) {
-      .grid-3 { grid-template-columns: 1fr; }
+      .grid-3, .shot-grid { grid-template-columns: 1fr; }
     }
     .card h3 {
       margin: 0 0 6px;
@@ -193,6 +177,21 @@
       margin: 0;
       color: var(--muted);
       font-size: 0.92rem;
+    }
+    .shot-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      padding: 10px;
+    }
+    .shot-card img {
+      display: block;
+      width: 100%;
+      height: auto;
+    }
+    .shot-title {
+      margin: 8px 2px 2px;
+      font-size: 0.88rem;
+      color: var(--muted);
     }
     .dl-list {
       margin: 12px 0 0;
@@ -276,10 +275,9 @@
       }
       .lead { font-size: 0.97rem; }
       .cta-row { flex-direction: column; }
-      .cta-row .btn, #copy-demo { width: 100%; min-height: 44px; }
+      .cta-row .btn { width: 100%; min-height: 44px; }
       .card { padding: 14px; }
       .section { margin-top: 34px; }
-      .summary-pre { font-size: 0.78rem; padding: 10px; }
       th, td { padding: 9px 10px; font-size: 0.84rem; }
       .verify-box code { white-space: pre-wrap; overflow-wrap: anywhere; word-break: normal; font-size: 0.82rem; }
       footer { margin-top: 40px; flex-direction: column; gap: 10px; }
@@ -332,6 +330,7 @@
       </div>
       <nav class="nav">
         <a href="#downloads">Downloads</a>
+        <a href="#features">Features</a>
         <a href="#comparison">Comparison</a>
         <a href="#verify">Verify</a>
         <a href="https://github.com/flochiii/stutter-watch">GitHub</a>
@@ -341,33 +340,21 @@
     <section class="hero">
       <div>
         <span class="pill" id="release-pill">Native Rust · GPL-3.0-only · Windows / Linux / Android</span>
-        <h1>ShadowPlay for PC &amp; Android freezes.</h1>
+        <h1>Flight recorder &amp; analyzer for PC and Android stutters.</h1>
         <p class="lead">
-          Stutter Watch runs quietly in the background, keeps a compressed rolling buffer, and protects 30 seconds before and 10 seconds after a hitch when you press <strong>Ctrl+Shift+F12</strong>. Inspect the coinciding drivers, processes, and frame-time spikes without accounts or uploads.
+          Stutter Watch runs quietly in the background, keeps a compressed rolling buffer, and lets you inspect freezes, drivers, processes, and frame-time comparisons when you press <strong>Ctrl+Shift+F12</strong> or analyze saved captures.
         </p>
         <div class="cta-row">
           <a class="btn primary" href="https://github.com/flochiii/stutter-watch/releases/latest">Download Latest Release</a>
           <a class="btn" href="https://github.com/flochiii/stutter-watch">View Source on GitHub</a>
         </div>
         <div class="submeta">
-          No Electron or WebView2 · Zero network telemetry · 10 UI languages
+          No Electron or WebView2 · Zero telemetry · 10 UI languages
         </div>
       </div>
 
-      <div class="card">
-        <div class="incident-head">
-          <span>Incident Summary Preview</span>
-          <span class="badge-danger">Delay measured</span>
-        </div>
-        <div class="summary-pre" id="sample-summary">**Stutter Watch — Incident Summary** (Protected)
-- **Delay:** A delay was measured.
-- **Events:** Present delay, Long driver event
-- **Suspects:** DPC/ISR: nvlddmkm.sys (14.2 ms) · I/O: shader_worker.exe (42.5 MB/s)
-- **Foreground:** game.exe
-- **Peaks:** CPU: 78.5% · RAM: 62.5% · I/O: 88.4 ms · Present: 145 ms · DPC: 18.5%
-
-Recorded with Stutter Watch — https://github.com/flochiii/stutter-watch</div>
-        <button class="btn" id="copy-demo" type="button">Copy sample summary</button>
+      <div class="preview-frame">
+        <img src="images/demo.gif" alt="Stutter Watch workflow preview">
       </div>
     </section>
 
@@ -376,7 +363,7 @@ Recorded with Stutter Watch — https://github.com/flochiii/stutter-watch</div>
       <div class="grid-3">
         <div class="card">
           <h3>Windows (x64 &amp; ARM64)</h3>
-          <p>Native Win32 + GDI panel, PDH/ETW telemetry, NVML guard, and tray controls.</p>
+          <p>Native Win32 + GDI panel, PDH/ETW telemetry, frame analysis, PresentMon import, and optional update checks.</p>
           <div class="dl-list">
             <a href="https://github.com/flochiii/stutter-watch/releases/latest" data-asset-suffix="-windows-x64-setup.exe">
               <span>Windows x64 Installer</span><span class="dl-tag">.exe</span>
@@ -391,7 +378,7 @@ Recorded with Stutter Watch — https://github.com/flochiii/stutter-watch</div>
         </div>
         <div class="card">
           <h3>Linux (x64 &amp; ARM64)</h3>
-          <p>Background daemon + egui desktop for X11 and Wayland, PSI pressure, and MangoHud import.</p>
+          <p>Background daemon + egui desktop for X11 and Wayland, PSI &amp; task-delay pressure, and MangoHud / PresentMon import.</p>
           <div class="dl-list">
             <a href="https://github.com/flochiii/stutter-watch/releases/latest" data-asset-suffix="_amd64.deb">
               <span>Debian / Ubuntu x64</span><span class="dl-tag">.deb</span>
@@ -406,7 +393,7 @@ Recorded with Stutter Watch — https://github.com/flochiii/stutter-watch</div>
         </div>
         <div class="card">
           <h3>Android 10+</h3>
-          <p>Standard, Shizuku, or optional Root modes, Quick Settings tile, and local Perfetto trace analysis.</p>
+          <p>Standard, Shizuku, or optional Root modes, FrameTimeline analysis, capture comparison, and Quick Settings tile.</p>
           <div class="dl-list">
             <a href="https://github.com/flochiii/stutter-watch/releases/latest" data-asset-suffix="-arm64.apk">
               <span>Android ARM64</span><span class="dl-tag">.apk</span>
@@ -419,8 +406,30 @@ Recorded with Stutter Watch — https://github.com/flochiii/stutter-watch</div>
       </div>
     </section>
 
+    <section class="section" id="features">
+      <h2>Inside the app</h2>
+      <div class="shot-grid">
+        <div class="shot-card">
+          <img src="images/windows-monitor.png" alt="Live monitor charts">
+          <div class="shot-title">Live system, disk, presentation &amp; DPC/ISR telemetry</div>
+        </div>
+        <div class="shot-card">
+          <img src="images/windows-analysis.png" alt="Capture comparison and frame analysis">
+          <div class="shot-title">Capture library, 4-chart view &amp; before/after frame comparison</div>
+        </div>
+        <div class="shot-card">
+          <img src="images/windows-data.png" alt="Configurable collection sources">
+          <div class="shot-title">Per-source collection control &amp; hardware telemetry options</div>
+        </div>
+        <div class="shot-card">
+          <img src="images/windows-settings.png" alt="Settings and tray preview">
+          <div class="shot-title">Settings, tray tooltip preview, language &amp; optional update checks</div>
+        </div>
+      </div>
+    </section>
+
     <section class="section" id="comparison">
-      <h2>How it differs</h2>
+      <h2>How tools compare</h2>
       <div class="table-wrap">
         <table>
         <thead>
@@ -434,32 +443,46 @@ Recorded with Stutter Watch — https://github.com/flochiii/stutter-watch</div>
         </thead>
         <tbody>
           <tr>
-            <td>24/7 background rolling capture</td>
-            <td class="no" data-label="Task Manager">No</td>
-            <td class="no" data-label="LatencyMon">Manual session</td>
-            <td class="no" data-label="CapFrameX">Benchmark run</td>
-            <td class="yes" data-label="Stutter Watch">Yes (LZ4 ring)</td>
+            <td>Primary focus</td>
+            <td class="no" data-label="Task Manager">Live resource usage</td>
+            <td class="no" data-label="LatencyMon">Kernel DPC/ISR latency</td>
+            <td class="no" data-label="CapFrameX">Game frame benchmarking</td>
+            <td class="yes" data-label="Stutter Watch">Continuous stutter capture</td>
           </tr>
           <tr>
-            <td>Bookmark 30s before + 10s after hitch</td>
+            <td>Recording model</td>
+            <td class="no" data-label="Task Manager">Live view only</td>
+            <td class="no" data-label="LatencyMon">Manual trace session</td>
+            <td class="no" data-label="CapFrameX">Timed capture run</td>
+            <td class="yes" data-label="Stutter Watch">Rolling ring + manual</td>
+          </tr>
+          <tr>
+            <td>System &amp; driver timing</td>
+            <td class="no" data-label="Task Manager">Basic counters</td>
+            <td class="yes" data-label="LatencyMon">Detailed DPC/ISR stats</td>
+            <td class="no" data-label="CapFrameX">Hardware sensors</td>
+            <td class="yes" data-label="Stutter Watch">System, DPC/ISR &amp; GPU</td>
+          </tr>
+          <tr>
+            <td>Frame pacing &amp; overlay</td>
             <td class="no" data-label="Task Manager">No</td>
             <td class="no" data-label="LatencyMon">No</td>
-            <td class="no" data-label="CapFrameX">No</td>
-            <td class="yes" data-label="Stutter Watch">Ctrl+Shift+F12</td>
+            <td class="yes" data-label="CapFrameX">Full overlay &amp; analysis</td>
+            <td class="no" data-label="Stutter Watch">Frame graphs &amp; imports</td>
           </tr>
           <tr>
-            <td>Cross-platform (Windows, Linux, Android)</td>
-            <td class="no" data-label="Task Manager">Windows only</td>
-            <td class="no" data-label="LatencyMon">Windows only</td>
-            <td class="no" data-label="CapFrameX">Windows only</td>
-            <td class="yes" data-label="Stutter Watch">Yes</td>
-          </tr>
-          <tr>
-            <td>One-click Discord/Reddit summary &amp; PNG</td>
+            <td>Before/after comparison</td>
             <td class="no" data-label="Task Manager">No</td>
-            <td class="no" data-label="LatencyMon">Text report</td>
-            <td class="yes" data-label="CapFrameX">Charts</td>
-            <td class="yes" data-label="Stutter Watch">Markdown + PNG</td>
+            <td class="no" data-label="LatencyMon">Session reports</td>
+            <td class="yes" data-label="CapFrameX">Run comparison &amp; stats</td>
+            <td class="yes" data-label="Stutter Watch">Run comparison &amp; stats</td>
+          </tr>
+          <tr>
+            <td>Platforms</td>
+            <td class="no" data-label="Task Manager">Windows</td>
+            <td class="no" data-label="LatencyMon">Windows</td>
+            <td class="no" data-label="CapFrameX">Windows</td>
+            <td class="yes" data-label="Stutter Watch">Windows, Linux &amp; Android</td>
           </tr>
           <tr>
             <td>License</td>
@@ -476,7 +499,7 @@ Recorded with Stutter Watch — https://github.com/flochiii/stutter-watch</div>
     <section class="section" id="verify">
       <h2>Local-only privacy &amp; verification</h2>
       <p class="lead" style="margin-bottom: 12px;">
-        Stutter Watch never opens network sockets, never requires an account, and includes GitHub build provenance on official desktop releases.
+        Recordings stay strictly local with no accounts or uploads (optional update checks only query public GitHub Releases metadata when enabled). Official desktop builds include GitHub provenance attestations:
       </p>
       <div class="verify-box">
         <code>gh attestation verify stutter-watch-windows-x64.zip --repo flochiii/stutter-watch</code>
@@ -494,16 +517,6 @@ Recorded with Stutter Watch — https://github.com/flochiii/stutter-watch</div>
   </div>
 
   <script>
-    document.getElementById('copy-demo').addEventListener('click', async function () {
-      const btn = this;
-      const text = document.getElementById('sample-summary').textContent;
-      try {
-        await navigator.clipboard.writeText(text);
-        btn.textContent = 'Copied!';
-        setTimeout(() => { btn.textContent = 'Copy sample summary'; }, 1800);
-      } catch (_) {}
-    });
-
     fetch('https://api.github.com/repos/flochiii/stutter-watch/releases/latest')
       .then((res) => (res.ok ? res.json() : null))
       .then((release) => {
