@@ -23,10 +23,12 @@ Stutter Watch runs quietly in the background, keeps a compressed rolling ring bu
 
 | Capability | Task Manager | LatencyMon | CapFrameX | Stutter Watch |
 | --- | --- | --- | --- | --- |
-| 24/7 rolling background buffer | No | Manual session | Benchmark run | Yes (LZ4 ring) |
-| Save 30s before + 10s after hitch | No | No | No | `Ctrl+Shift+F12` |
-| Windows, Linux &amp; Android | Windows only | Windows only | Windows only | Yes |
-| Incident suspects, Markdown &amp; PNG | No | Text report | Charts | Built-in |
+| Primary focus | Live resource usage | Kernel DPC/ISR latency | Game frame benchmarking | Continuous stutter capture |
+| Recording model | Live view only | Manual trace session | Timed capture run | Rolling ring + manual |
+| System &amp; driver timing | Basic counters | Detailed DPC/ISR stats | Hardware sensors | System, DPC/ISR &amp; GPU |
+| Frame pacing &amp; overlay | No | No | Full overlay &amp; analysis | Frame graphs &amp; imports |
+| Before/after comparison | No | Session reports | Run comparison &amp; stats | Run comparison &amp; stats |
+| Platforms | Windows | Windows | Windows | Windows, Linux &amp; Android |
 | License | Proprietary | Freeware | MIT | GPL-3.0-only |
 
 ![Monitor](docs/images/windows-monitor.png)
