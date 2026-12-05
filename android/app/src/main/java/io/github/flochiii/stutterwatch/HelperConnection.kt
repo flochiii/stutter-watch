@@ -25,12 +25,36 @@ class HelperConnection(private val context: Context) {
     @Volatile private var binding = false
     @Volatile private var closed = false
 
+    private val binderReceived = Shizuku.OnBinderReceivedListener {
+        if (!closed && current == Access.Shizuku && remote == null && !binding) {
+            scope.launch { connect(Access.Shizuku, false) }
+        }
+    }
+    private val binderDead = Shizuku.OnBinderDeadListener {
+        if (!closed && current == Access.Shizuku) {
+            scope.launch { mutex.withLock { failure("access_lost", null, immediateRetry = true) } }
+        }
+    }
+
+    init {
+        runCatching {
+            Shizuku.addBinderReceivedListenerSticky(binderReceived)
+            Shizuku.addBinderDeadListener(binderDead)
+        }
+    }
+
     /** Remote initialization and cleanup never run on the UI thread. */
     suspend fun connect(access: Access, prompt: Boolean) = mutex.withLock {
         if (closed) return@withLock
-        detach()
+        if (!prompt && current == access && remote?.asBinder()?.isBinderAlive == true) {
+            MonitorRuntime.update { it.copy(helper = if (access == Access.Root) "root" else if (access == Access.Shizuku) "shizuku" else "standard", detail = "") }
+            return@withLock
+        }
+        val hadConnection = connection != null
+        detach(removeService = current != access)
+        if (hadConnection && access == Access.Shizuku) delay(200)
         current = access
-        retryAt = SystemClock.elapsedRealtime() + 60_000
+        retryAt = SystemClock.elapsedRealtime() + 10_000
         if (access == Access.Standard) {
             MonitorRuntime.update { it.copy(helper = "standard") }
             return@withLock
@@ -61,7 +85,7 @@ class HelperConnection(private val context: Context) {
                             client.attach(token)
                             service.linkToDeath({ lost(service) }, 0)
                             remote = client
-                            if(access == Access.Root) PreferenceStore(context).rememberRootAuthorization(true)
+                            if (access == Access.Root) PreferenceStore(context).rememberRootAuthorization(true)
                             binding = false
                             timeout?.cancel(); timeout = null
                             MonitorRuntime.update { it.copy(helper = if (access == Access.Root) "root" else "shizuku", detail = "") }
@@ -76,7 +100,7 @@ class HelperConnection(private val context: Context) {
                 val callback = this
                 scope.launch {
                     mutex.withLock {
-                        if (connection === callback && (service == null || remote?.asBinder() === service)) failure("access_lost", null)
+                        if (connection === callback && (service == null || remote?.asBinder() === service)) failure("access_lost", null, immediateRetry = true)
                     }
                 }
             }
@@ -89,26 +113,30 @@ class HelperConnection(private val context: Context) {
             }
         }.onFailure { failure("helper_start_failed", it) }
         if (binding) timeout = scope.launch {
-            delay(35_000)
+            delay(20_000)
             mutex.withLock { if (connection === next && binding) failure("helper_start_failed", null) }
         }
     }
 
     /** Retry only previously authorized access; never reopen a root prompt in the background. */
     fun maintain(access: Access) {
-        if (!closed && access != Access.Standard && remote == null && !binding && SystemClock.elapsedRealtime() >= retryAt) {
-            retryAt = SystemClock.elapsedRealtime() + 60_000
+        if (!closed && access != Access.Standard && (remote == null || remote?.asBinder()?.isBinderAlive == false) && !binding && SystemClock.elapsedRealtime() >= retryAt) {
+            retryAt = SystemClock.elapsedRealtime() + 10_000
             scope.launch { connect(access, false) }
         }
     }
-    fun accessLost(error: Throwable) { scope.launch { mutex.withLock { failure("access_lost", error) } } }
-    private suspend fun failure(reason: String, error: Throwable?) {
-        detach()
+
+    fun accessLost(error: Throwable) { scope.launch { mutex.withLock { failure("access_lost", error, immediateRetry = true) } } }
+
+    private suspend fun failure(reason: String, error: Throwable?, immediateRetry: Boolean = false) {
+        detach(removeService = false)
         val denied = current == Access.Root && Shell.isAppGrantedRoot() == false
-        if(denied) PreferenceStore(context).rememberRootAuthorization(false)
-        MonitorRuntime.update { it.copy(helper = if(denied) "root_required" else reason, detail = error?.javaClass?.simpleName.orEmpty()) }
+        if (denied) PreferenceStore(context).rememberRootAuthorization(false)
+        if (immediateRetry && !denied) retryAt = SystemClock.elapsedRealtime() + 2_000
+        MonitorRuntime.update { it.copy(helper = if (denied) "root_required" else reason, detail = error?.javaClass?.simpleName.orEmpty()) }
     }
-    private suspend fun detach() {
+
+    private suspend fun detach(removeService: Boolean = false) {
         val timer = timeout; timeout = null
         if (timer !== currentCoroutineContext()[Job]) timer?.cancel()
         remote = null
@@ -116,16 +144,19 @@ class HelperConnection(private val context: Context) {
         binding = false
         if (oldConnection != null) withContext(Dispatchers.Main) {
             when (current) {
-                Access.Shizuku -> runCatching { Shizuku.unbindUserService(args, oldConnection, true) }
+                Access.Shizuku -> runCatching { Shizuku.unbindUserService(args, oldConnection, removeService) }
                 Access.Root -> runCatching { RootService.unbind(oldConnection) }
                 else -> Unit
             }
         }
-        // The binding owner destroys the service. A late destroy RPC could close
-        // a backend already reused by a newer binding in the root process.
     }
+
     suspend fun close() {
-        mutex.withLock { closed = true; detach() }
+        runCatching {
+            Shizuku.removeBinderReceivedListener(binderReceived)
+            Shizuku.removeBinderDeadListener(binderDead)
+        }
+        mutex.withLock { closed = true; detach(removeService = true) }
         scope.cancel()
     }
 }

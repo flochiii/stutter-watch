@@ -172,5 +172,7 @@
   "comparison_delta": "Change",
   "cpu_memory_chart": "CPU & Memory",
   "thermal_battery_chart": "Temperature & Battery",
-  "comparison_table": "Before vs After"
+  "comparison_table": "Before vs After",
+  "details_filters": "Conditions & filters",
+  "analysis_hint_mobile": "Tap a capture to analyze, or mark Before & After to compare."
 }

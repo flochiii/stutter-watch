@@ -38,6 +38,9 @@ data class Preferences(
     val target: String = "",
     val budgetMb: Int = 500,
     val retentionHours: Int = 24,
+    val autoCheckUpdates: Boolean = true,
+    val lastUpdateCheckMs: Long = 0L,
+    val dismissedVersion: String = "",
 )
 
 class PreferenceStore(private val context: Context) {
@@ -53,6 +56,9 @@ class PreferenceStore(private val context: Context) {
         memory = prefs.getBoolean("memory", true), battery = prefs.getBoolean("battery", true), thermal = prefs.getBoolean("thermal", true),
         cpu = prefs.getBoolean("cpu", true), gpu = prefs.getBoolean("gpu", false), frames = prefs.getBoolean("frames", true), detailed = prefs.getBoolean("detailed", false),
         target = prefs.getString("target", "") ?: "", budgetMb = prefs.getInt("budgetMb", 500), retentionHours = prefs.getInt("retentionHours", 24),
+        autoCheckUpdates = prefs.getBoolean("autoCheckUpdates", true),
+        lastUpdateCheckMs = prefs.getLong("lastUpdateCheckMs", 0L),
+        dismissedVersion = prefs.getString("dismissedVersion", "") ?: "",
     )
     fun save(value: Preferences) {
         prefs.edit().apply {
@@ -62,6 +68,7 @@ class PreferenceStore(private val context: Context) {
             putBoolean("memory", value.memory); putBoolean("battery", value.battery); putBoolean("thermal", value.thermal)
             putBoolean("cpu", value.cpu); putBoolean("gpu", value.gpu); putBoolean("frames", value.frames); putBoolean("detailed", value.detailed)
             putString("target", value.target); putInt("budgetMb", value.budgetMb); putInt("retentionHours", value.retentionHours)
+            putBoolean("autoCheckUpdates", value.autoCheckUpdates); putLong("lastUpdateCheckMs", value.lastUpdateCheckMs); putString("dismissedVersion", value.dismissedVersion)
         }.apply()
         MonitorRuntime.preferences.value = value
     }
@@ -143,8 +150,10 @@ object MonitorRuntime {
     }
     fun action(context: Context, action: String, manual: Boolean = false) {
         val intent = Intent(context, RecordingService::class.java).setAction(action).putExtra("manual_access", manual)
-        if (action == RecordingService.START) ContextCompat.startForegroundService(context, intent)
-        else if (view.value.running || action == RecordingService.STOP) context.startService(intent)
+        runCatching {
+            if (action == RecordingService.START) ContextCompat.startForegroundService(context, intent)
+            else if (view.value.running || action == RecordingService.STOP) context.startService(intent)
+        }
     }
 }
 

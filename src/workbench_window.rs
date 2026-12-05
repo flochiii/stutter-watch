@@ -358,20 +358,61 @@ fn is_detail_control(id: i32) -> bool {
     )
 }
 fn extra_details_offset(details_open: bool) -> i32 {
-    if details_open { 232 } else { 0 }
+    if details_open { 216 } else { 0 }
 }
-fn graph_rect_logical(width: i32, details_open: bool) -> (i32, i32, i32, i32) {
-    let extra = extra_details_offset(details_open);
-    (320, 96 + extra, (width - 338).max(400), 214)
+fn right_pane_rect_logical(width: i32, height: i32) -> (i32, i32, i32, i32) {
+    (320, 96, (width - 338).max(400), (height - 152).max(160))
 }
-fn report_rect_logical(width: i32, height: i32, details_open: bool) -> (i32, i32, i32, i32) {
+fn graph_rect_logical(width: i32, details_open: bool, scroll_y: i32) -> (i32, i32, i32, i32) {
     let extra = extra_details_offset(details_open);
-    (
-        320,
-        320 + extra,
-        (width - 338).max(400),
-        (height - 376 - extra).max(140),
-    )
+    (320, 96 + extra - scroll_y, (width - 338).max(400), 214)
+}
+fn report_rect_logical(
+    width: i32,
+    height: i32,
+    details_open: bool,
+    scroll_y: i32,
+    rows_count: usize,
+) -> (i32, i32, i32, i32) {
+    let extra = extra_details_offset(details_open);
+    let min_h = (height - 376 - extra).max(140);
+    let full_h = (rows_count as i32 * 26 + 24).max(min_h);
+    (320, 320 + extra - scroll_y, (width - 338).max(400), full_h)
+}
+fn build_report_rows(s: &Window) -> Vec<ReportRow> {
+    let mut rows = Vec::new();
+    if s.work.result.get("before").is_some()
+        && let Some(base_id) = s.work.baseline.as_deref()
+        && let Some(cmp_id) = s.work.selected.as_deref()
+    {
+        let find_name = |target_id: &str| {
+            s.work
+                .captures
+                .iter()
+                .find(|c| c["id"].as_str() == Some(target_id))
+                .map(|c| format_capture_label(c, false, false, &s.text))
+                .unwrap_or_else(|| target_id[..target_id.len().min(8)].to_owned())
+        };
+        rows.push(ReportRow::CompareLine(
+            format!("● {}", find_name(base_id)),
+            true,
+        ));
+        rows.push(ReportRow::CompareLine(
+            format!("◆ {}", find_name(cmp_id)),
+            false,
+        ));
+        rows.push(ReportRow::Text(String::new()));
+    }
+    rows.extend(parse_report_rows(&s.work.report));
+    rows
+}
+fn max_right_scroll(s: &Window, height: i32) -> i32 {
+    let extra = extra_details_offset(s.details_open);
+    let rows_count = build_report_rows(s).len();
+    let report_h = (rows_count as i32 * 26 + 24).max(140);
+    let total_h = extra + 224 + report_h;
+    let viewport_h = (height - 152).max(160);
+    (total_h - viewport_h).max(0)
 }
 fn progress_rect_logical(width: i32, height: i32) -> (i32, i32, i32, i32) {
     (width - 418, height - 40, 220, 20)
@@ -410,10 +451,11 @@ unsafe fn layout(hwnd: HWND, s: &mut Window) {
         let apply_src_w = measure_btn(hwnd, s.font, k, 139, 150);
         let analyze_w = measure_btn(hwnd, s.font, k, 130, 140);
         let delete_w = measure_btn(hwnd, s.font, k, 144, 84).min(126);
+        s.report_scroll = s.report_scroll.clamp(0, max_right_scroll(s, height));
 
         for id in (100..=171).filter(|id| GetDlgItem(Some(hwnd), *id).is_ok()) {
             let control = GetDlgItem(Some(hwnd), id).unwrap();
-            let (x, y, w, h) = match id {
+            let (x, mut y, w, h) = match id {
                 // Left column: Search + Captures list
                 100 => (18, 18, 284, 28),
                 101 => (18, 52, 284 - delete_w - 8, 30),
@@ -463,7 +505,9 @@ unsafe fn layout(hwnd: HWND, s: &mut Window) {
                 _ => continue,
             };
             if is_detail_control(id) {
-                let show = s.details_open && !(164..=171).contains(&id);
+                y -= s.report_scroll;
+                let show =
+                    s.details_open && !(164..=171).contains(&id) && y >= 96 && y + h <= height - 56;
                 let _ = ShowWindow(control, if show { SW_SHOW } else { SW_HIDE });
                 if !show {
                     continue;
@@ -857,11 +901,9 @@ unsafe fn invalidate_painted_regions(hwnd: HWND, s: &Window) {
         let k = s.dpi as f64 / 96.0;
         let width = (client.right as f64 / k) as i32;
         let height = (client.bottom as f64 / k) as i32;
-        let g = scaled_rect(graph_rect_logical(width, s.details_open), s.dpi);
-        let r = scaled_rect(report_rect_logical(width, height, s.details_open), s.dpi);
+        let vp = scaled_rect(right_pane_rect_logical(width, height), s.dpi);
         let p = scaled_rect(progress_rect_logical(width, height), s.dpi);
-        let _ = InvalidateRect(Some(hwnd), Some(&g), false);
-        let _ = InvalidateRect(Some(hwnd), Some(&r), false);
+        let _ = InvalidateRect(Some(hwnd), Some(&vp), false);
         let _ = InvalidateRect(Some(hwnd), Some(&p), false);
     }
 }
@@ -881,9 +923,13 @@ unsafe fn paint_window(hwnd: HWND, s: &Window) {
         let k = s.dpi as f64 / 96.0;
         let width = (w as f64 / k) as i32;
         let height = (h as f64 / k) as i32;
+        let scroll_y = s.report_scroll.clamp(0, max_right_scroll(s, height));
+        let vp = scaled_rect(right_pane_rect_logical(width, height), s.dpi);
+        let pane_clip = SaveDC(mem);
+        let _ = IntersectClipRect(mem, vp.left, vp.top, vp.right, vp.bottom);
 
         // Draw 2x2 Grid of 4 Charts
-        let g = scaled_rect(graph_rect_logical(width, s.details_open), s.dpi);
+        let g = scaled_rect(graph_rect_logical(width, s.details_open, scroll_y), s.dpi);
         SetTextColor(mem, theme::MUTED);
         SetBkMode(mem, TRANSPARENT);
         let old_font = SelectObject(mem, HGDIOBJ(s.font.0));
@@ -1030,7 +1076,11 @@ unsafe fn paint_window(hwnd: HWND, s: &Window) {
         }
 
         // Draw Styled Report Box
-        let r_box = scaled_rect(report_rect_logical(width, height, s.details_open), s.dpi);
+        let rows = build_report_rows(s);
+        let r_box = scaled_rect(
+            report_rect_logical(width, height, s.details_open, scroll_y, rows.len()),
+            s.dpi,
+        );
         FillRect(mem, &r_box, s.theme.field);
         let r_border = CreatePen(PS_SOLID, 1, theme::BORDER);
         let old_r_pen = SelectObject(mem, HGDIOBJ(r_border.0));
@@ -1042,37 +1092,9 @@ unsafe fn paint_window(hwnd: HWND, s: &Window) {
         SelectObject(mem, old_r_pen);
         let _ = DeleteObject(HGDIOBJ(r_border.0));
 
-        let mut rows = Vec::new();
-        if s.work.result.get("before").is_some()
-            && let Some(base_id) = s.work.baseline.as_deref()
-            && let Some(cmp_id) = s.work.selected.as_deref()
-        {
-            let find_name = |target_id: &str| {
-                s.work
-                    .captures
-                    .iter()
-                    .find(|c| c["id"].as_str() == Some(target_id))
-                    .map(|c| format_capture_label(c, false, false, &s.text))
-                    .unwrap_or_else(|| target_id[..target_id.len().min(8)].to_owned())
-            };
-            rows.push(ReportRow::CompareLine(
-                format!("● {}", find_name(base_id)),
-                true,
-            ));
-            rows.push(ReportRow::CompareLine(
-                format!("◆ {}", find_name(cmp_id)),
-                false,
-            ));
-            rows.push(ReportRow::Text(String::new()));
-        }
-        rows.extend(parse_report_rows(&s.work.report));
-
         let row_h = (26.0 * k) as i32;
         let pad_x = (12.0 * k) as i32;
         let pad_y = (10.0 * k) as i32;
-        let max_vis = ((r_box.bottom - r_box.top - pad_y * 2) / row_h).max(1) as usize;
-        let max_scroll = rows.len().saturating_sub(max_vis) as i32;
-        let scroll = s.report_scroll.clamp(0, max_scroll) as usize;
 
         let saved_clip = SaveDC(mem);
         let _ = IntersectClipRect(
@@ -1082,7 +1104,7 @@ unsafe fn paint_window(hwnd: HWND, s: &Window) {
             r_box.right - 1,
             r_box.bottom - 1,
         );
-        for (vis_idx, row) in rows.iter().skip(scroll).take(max_vis + 1).enumerate() {
+        for (vis_idx, row) in rows.iter().enumerate() {
             let y = r_box.top + pad_y + vis_idx as i32 * row_h;
             match row {
                 ReportRow::Heading(h) => {
@@ -1141,6 +1163,7 @@ unsafe fn paint_window(hwnd: HWND, s: &Window) {
             }
         }
         let _ = RestoreDC(mem, saved_clip);
+        let _ = RestoreDC(mem, pane_clip);
 
         // Draw Progress Bar at bottom-right ONLY while busy
         if s.work.busy() {
@@ -1301,7 +1324,7 @@ unsafe extern "system" fn proc(hwnd: HWND, message: u32, wp: WPARAM, lp: LPARAM)
             WM_GETMINMAXINFO => {
                 let info = &mut *(lp.0 as *mut MINMAXINFO);
                 info.ptMinTrackSize.x = 960 * s.dpi / 96;
-                info.ptMinTrackSize.y = if s.details_open { 820 } else { 620 } * s.dpi / 96;
+                info.ptMinTrackSize.y = 620 * s.dpi / 96;
                 return LRESULT(0);
             }
             WM_DPICHANGED => {
@@ -1396,9 +1419,14 @@ unsafe extern "system" fn proc(hwnd: HWND, message: u32, wp: WPARAM, lp: LPARAM)
             }
             WM_MOUSEWHEEL => {
                 let delta = ((wp.0 >> 16) & 0xffff) as i16 as i32;
-                let step = if delta > 0 { -2 } else { 2 };
-                s.report_scroll = (s.report_scroll + step).max(0);
-                invalidate_painted_regions(hwnd, s);
+                let mut client = RECT::default();
+                let _ = GetClientRect(hwnd, &mut client);
+                let k = s.dpi as f64 / 96.0;
+                let height = (client.bottom as f64 / k) as i32;
+                let max_s = max_right_scroll(s, height);
+                let step = if delta > 0 { -48 } else { 48 };
+                s.report_scroll = (s.report_scroll + step).clamp(0, max_s);
+                layout(hwnd, s);
                 return LRESULT(0);
             }
             WM_ERASEBKGND => {
@@ -1408,12 +1436,10 @@ unsafe extern "system" fn proc(hwnd: HWND, message: u32, wp: WPARAM, lp: LPARAM)
                 let k = s.dpi as f64 / 96.0;
                 let width = (client.right as f64 / k) as i32;
                 let height = (client.bottom as f64 / k) as i32;
-                let g = scaled_rect(graph_rect_logical(width, s.details_open), s.dpi);
-                let r = scaled_rect(report_rect_logical(width, height, s.details_open), s.dpi);
+                let vp = scaled_rect(right_pane_rect_logical(width, height), s.dpi);
                 let p = scaled_rect(progress_rect_logical(width, height), s.dpi);
                 let saved = SaveDC(dc);
-                let _ = ExcludeClipRect(dc, g.left, g.top, g.right, g.bottom);
-                let _ = ExcludeClipRect(dc, r.left, r.top, r.right, r.bottom);
+                let _ = ExcludeClipRect(dc, vp.left, vp.top, vp.right, vp.bottom);
                 let _ = ExcludeClipRect(dc, p.left, p.top, p.right, p.bottom);
                 FillRect(dc, &client, s.theme.background);
                 let _ = RestoreDC(dc, saved);
@@ -1457,6 +1483,7 @@ unsafe extern "system" fn proc(hwnd: HWND, message: u32, wp: WPARAM, lp: LPARAM)
                 match id {
                     143 => {
                         s.details_open = !s.details_open;
+                        s.report_scroll = 0;
                         layout(hwnd, s);
                     }
                     144 => {

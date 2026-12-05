@@ -40,6 +40,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -108,6 +109,53 @@ class MainActivity : ComponentActivity() {
     var information by remember { mutableStateOf<String?>(null) }
     var incidentFeedback by remember { mutableStateOf<String?>(null) }
     var showCardPreview by remember { mutableStateOf(false) }
+    var updateInfo by remember { mutableStateOf<AndroidUpdateInfo?>(null) }
+    var updateBusy by remember { mutableStateOf(false) }
+    var updateStatus by remember { mutableStateOf("") }
+    fun checkUpdates(manual: Boolean) {
+        if (updateBusy) return
+        updateBusy = true
+        if (manual) updateStatus = tr["updates_checking"]
+        scope.launch {
+            val res = AppUpdater.check()
+            updateBusy = false
+            val now = System.currentTimeMillis()
+            val cur = PreferenceStore(context).read()
+            PreferenceStore(context).save(cur.copy(lastUpdateCheckMs = now))
+            res.onSuccess { info ->
+                updateInfo = info
+                updateStatus = when {
+                    info != null -> tr["updates_available"].replace("{version}", info.version)
+                    manual -> tr["updates_up_to_date"]
+                    else -> ""
+                }
+            }.onFailure {
+                if (manual) updateStatus = tr["updates_failed"]
+            }
+        }
+    }
+    fun installUpdate() {
+        val info = updateInfo ?: return
+        if (updateBusy) return
+        updateBusy = true
+        updateStatus = tr["updates_downloading"].replace("{percent}", "0")
+        scope.launch {
+            val res = AppUpdater.downloadAndInstall(context, info) { pct ->
+                updateStatus = tr["updates_downloading"].replace("{percent}", pct.toString())
+            }
+            updateBusy = false
+            res.onSuccess { launched ->
+                updateStatus = if (launched) tr["updates_installing"] else ""
+            }.onFailure { e ->
+                updateStatus = e.message?.takeIf { it.isNotBlank() } ?: tr["updates_failed"]
+            }
+        }
+    }
+    LaunchedEffect(Unit) {
+        if (prefs.autoCheckUpdates && System.currentTimeMillis() - prefs.lastUpdateCheckMs >= 12L * 3600_000L) {
+            checkUpdates(false)
+        }
+    }
     val createPngLauncher=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/png")) { uri ->
         val current=state.incident
         if(uri!=null && current!=null) {
@@ -141,10 +189,19 @@ class MainActivity : ComponentActivity() {
                 Text("Stutter Watch",modifier=Modifier.padding(start=10.dp).weight(1f),style=MaterialTheme.typography.titleMedium)
                 Text(tr[state.status],color=if(state.status=="recorder_error") Red else Ink.copy(alpha=.7f),fontSize=12.sp)
             }
-            Row(Modifier.fillMaxWidth().padding(vertical=8.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                listOf("live","data","incidents","library","settings").forEachIndexed { index,key ->
-                    TextButton(onClick={tab=index},shape=RoundedCornerShape(2.dp),modifier=Modifier.weight(1f).height(42.dp).background(if(tab==index) Color(0xff10151b) else Panel,RoundedCornerShape(2.dp))
-                        .border(1.dp,if(tab==index) Blue else Line,RoundedCornerShape(2.dp)),contentPadding=PaddingValues(2.dp)) { ButtonLabel(tr[key]) }
+            val tabKeys = listOf("live","data","incidents","library","settings")
+            val measurer = rememberTextMeasurer()
+            val tabStyle = MaterialTheme.typography.labelLarge.copy(fontSize = 11.5.sp)
+            val tabWeights = remember(prefs.language) {
+                tabKeys.map { key ->
+                    val w = measurer.measure(tr[key], tabStyle).size.width.toFloat()
+                    (w + 28f).coerceAtLeast(60f)
+                }
+            }
+            Row(Modifier.fillMaxWidth().padding(vertical=8.dp),horizontalArrangement=Arrangement.spacedBy(5.dp)) {
+                tabKeys.forEachIndexed { index,key ->
+                    TextButton(onClick={tab=index},shape=RoundedCornerShape(2.dp),modifier=Modifier.weight(tabWeights[index]).height(42.dp).background(if(tab==index) Color(0xff10151b) else Panel,RoundedCornerShape(2.dp))
+                        .border(1.dp,if(tab==index) Blue else Line,RoundedCornerShape(2.dp)),contentPadding=PaddingValues(horizontal=4.dp,vertical=2.dp)) { ButtonLabel(tr[key]) }
                 }
             }
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -156,6 +213,15 @@ class MainActivity : ComponentActivity() {
                 }
             }
             HorizontalDivider(Modifier.padding(vertical=10.dp),color=Line)
+            updateInfo?.takeIf { it.version != prefs.dismissedVersion }?.let { info ->
+                Surface(color=Panel,shape=RoundedCornerShape(4.dp),border=BorderStroke(1.dp,Blue),modifier=Modifier.fillMaxWidth().padding(bottom=8.dp)) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                        Text(tr["updates_available"].replace("{version}",info.version),fontSize=12.sp,color=Ink,modifier=Modifier.weight(1f))
+                        TextButton({ installUpdate() },enabled=!updateBusy,contentPadding=PaddingValues(horizontal=8.dp,vertical=2.dp)) { Text(tr["updates_install"],fontSize=12.sp,color=Blue) }
+                        TextButton({ save(prefs.copy(dismissedVersion=info.version)) },enabled=!updateBusy,contentPadding=PaddingValues(horizontal=4.dp,vertical=2.dp)) { Text("×",fontSize=14.sp,color=Ink.copy(alpha=.7f)) }
+                    }
+                }
+            }
             when(tab) {
                 0 -> MonitorCharts(state.snapshot.optJSONArray("points") ?: JSONArray(),tr,prefs,state,Modifier.weight(1f))
                 1 -> LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)) {
@@ -219,7 +285,7 @@ class MainActivity : ComponentActivity() {
                             modifier=Modifier.weight(1f).padding(top=6.dp),
                             headerContent={
                                 item("analysis-banner") { IncidentAnalysisBanner(card,tr) }
-                                detail.optString("measured_markdown").takeIf {it.isNotBlank()}?.let {markdown ->item("measured-analysis") {Text(markdown,fontSize=12.sp)}}
+                                detail.optString("measured_markdown").takeIf {it.isNotBlank()}?.let {markdown ->item("measured-analysis") {MarkdownBlock(markdown)}}
                             },
                         )
                         if(showCardPreview) {
@@ -282,6 +348,20 @@ class MainActivity : ComponentActivity() {
                     item { SourceRow("CPU",prefs.overlayCpu,{save(prefs.copy(overlayCpu=it))}) { information="cpu_help" } }
                     item { SourceRow("RAM",prefs.overlayRam,{save(prefs.copy(overlayRam=it))}) { information="memory_help" } }
                     item { HistoryEditor(prefs,tr) { save(it) } }
+                    item { Section(tr["settings_updates"]) }
+                    item {
+                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
+                            Text(tr["updates_auto_check"],fontSize=14.sp,modifier=Modifier.weight(1f))
+                            Switch(prefs.autoCheckUpdates,{ save(prefs.copy(autoCheckUpdates=it)) })
+                        }
+                    }
+                    item {
+                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                            OutlinedButton({ checkUpdates(true) },enabled=!updateBusy) { Text(tr["updates_check_now"]) }
+                            Text("v${BuildConfig.VERSION_NAME}",fontSize=12.sp,color=Ink.copy(alpha=.7f))
+                        }
+                    }
+                    if(updateStatus.isNotBlank()) item { Text(updateStatus,fontSize=12.sp,color=Blue) }
                 }
             }
             if(state.detail.isNotBlank()) TextButton(onClick={information="technical"}) { Text(tr["details"],fontSize=12.sp) }
