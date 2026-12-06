@@ -20,7 +20,9 @@ import kotlinx.coroutines.withContext
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.BasicText
@@ -190,18 +192,20 @@ class MainActivity : ComponentActivity() {
                 Text(tr[state.status],color=if(state.status=="recorder_error") Red else Ink.copy(alpha=.7f),fontSize=12.sp)
             }
             val tabKeys = listOf("live","data","incidents","library","settings")
-            val measurer = rememberTextMeasurer()
-            val tabStyle = MaterialTheme.typography.labelLarge.copy(fontSize = 11.5.sp)
-            val tabWeights = remember(prefs.language) {
-                tabKeys.map { key ->
-                    val w = measurer.measure(tr[key], tabStyle).size.width.toFloat()
-                    (w + 28f).coerceAtLeast(60f)
-                }
-            }
-            Row(Modifier.fillMaxWidth().padding(vertical=8.dp),horizontalArrangement=Arrangement.spacedBy(5.dp)) {
-                tabKeys.forEachIndexed { index,key ->
-                    TextButton(onClick={tab=index},shape=RoundedCornerShape(2.dp),modifier=Modifier.weight(tabWeights[index]).height(42.dp).background(if(tab==index) Color(0xff10151b) else Panel,RoundedCornerShape(2.dp))
-                        .border(1.dp,if(tab==index) Blue else Line,RoundedCornerShape(2.dp)),contentPadding=PaddingValues(horizontal=4.dp,vertical=2.dp)) { ButtonLabel(tr[key]) }
+            LazyRow(Modifier.fillMaxWidth().padding(vertical=6.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                itemsIndexed(tabKeys) { index, key ->
+                    val selected = tab == index
+                    TextButton(
+                        onClick = { tab = index },
+                        shape = RoundedCornerShape(6.dp),
+                        modifier = Modifier
+                            .height(36.dp)
+                            .background(if (selected) Color(0xff142030) else Panel, RoundedCornerShape(6.dp))
+                            .border(1.dp, if (selected) Blue else Line, RoundedCornerShape(6.dp)),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp)
+                    ) {
+                        Text(tr[key], maxLines = 1, fontSize = 12.5.sp, color = if (selected) Color.White else Ink)
+                    }
                 }
             }
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -344,9 +348,31 @@ class MainActivity : ComponentActivity() {
                     if(prefs.overlay && !android.provider.Settings.canDrawOverlays(context)) item {
                         Control(tr["overlay_permission"]) { context.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,Uri.parse("package:${context.packageName}"))) }
                     }
+                    item { SourceRow(tr["overlay_lock"],prefs.overlayLocked,{save(prefs.copy(overlayLocked=it))}) { information="overlay_drag_hint" } }
+                    item { Text(tr["overlay_drag_hint"],fontSize=12.sp,color=Ink.copy(alpha=.7f)) }
+                    item { Control(tr["overlay_reset_pos"]) { save(prefs.copy(overlayX=24,overlayY=140)) } }
+                    item { SourceRow(tr["overlay_compact"],prefs.overlayCompact,{save(prefs.copy(overlayCompact=it))}) { information="overlay" } }
+                    item { SourceRow(tr["overlay_graph"],prefs.overlayGraph,{save(prefs.copy(overlayGraph=it))}) { information="frames_help" } }
+                    item {
+                        Column(Modifier.fillMaxWidth().padding(vertical=4.dp)) {
+                            Text("${tr["overlay_opacity"]}: ${prefs.overlayOpacity}%",fontSize=13.sp,color=Ink)
+                            Slider(
+                                value = prefs.overlayOpacity.toFloat(),
+                                onValueChange = { save(prefs.copy(overlayOpacity = it.toInt().coerceIn(25, 100))) },
+                                valueRange = 25f..100f
+                            )
+                        }
+                    }
                     item { SourceRow(tr["fps"],prefs.overlayFps,{save(prefs.copy(overlayFps=it))}) { information="frames_help" } }
+                    item { SourceRow(tr["frame_duration"],prefs.overlayFrameMs,{save(prefs.copy(overlayFrameMs=it))}) { information="frames_help" } }
                     item { SourceRow("CPU",prefs.overlayCpu,{save(prefs.copy(overlayCpu=it))}) { information="cpu_help" } }
+                    item { SourceRow(tr["cpu_frequency"],prefs.overlayCpuFreq,{save(prefs.copy(overlayCpuFreq=it))}) { information="cpu_help" } }
+                    item { SourceRow(tr["cpu_headroom"],prefs.overlayCpuHeadroom,{save(prefs.copy(overlayCpuHeadroom=it))}) { information="cpu_help" } }
+                    item { SourceRow(tr["gpu_headroom"],prefs.overlayGpuHeadroom,{save(prefs.copy(overlayGpuHeadroom=it))}) { information="gpu_help" } }
                     item { SourceRow("RAM",prefs.overlayRam,{save(prefs.copy(overlayRam=it))}) { information="memory_help" } }
+                    item { SourceRow(tr["battery"],prefs.overlayBatteryPct,{save(prefs.copy(overlayBatteryPct=it))}) { information="battery_help" } }
+                    item { SourceRow(tr["battery_temperature"],prefs.overlayBatteryTemp,{save(prefs.copy(overlayBatteryTemp=it))}) { information="battery_help" } }
+                    item { SourceRow(tr["battery_power"],prefs.overlayBatteryPower,{save(prefs.copy(overlayBatteryPower=it))}) { information="battery_power_help" } }
                     item { HistoryEditor(prefs,tr) { save(it) } }
                     item { Section(tr["settings_updates"]) }
                     item {

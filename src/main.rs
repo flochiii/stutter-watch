@@ -9,6 +9,8 @@ mod autostart;
 #[cfg(windows)]
 mod collectors;
 #[cfg(windows)]
+mod hud;
+#[cfg(windows)]
 mod identity;
 #[cfg(windows)]
 mod maintenance;

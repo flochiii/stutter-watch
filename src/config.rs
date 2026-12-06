@@ -13,6 +13,7 @@ pub struct Config {
     pub privacy: Privacy,
     pub tray_display: TrayDisplay,
     pub updates: Updates,
+    pub hud: HudConfig,
     pub language: String,
     pub sample_ms: u64,
     pub ring_seconds: u64,
@@ -55,6 +56,7 @@ impl Default for Config {
             privacy: Privacy::default(),
             tray_display: TrayDisplay::default(),
             updates: Updates::default(),
+            hud: HudConfig::default(),
             language: "en".into(),
             sample_ms: 500,
             ring_seconds: 35,
@@ -311,7 +313,16 @@ impl Config {
             (1..=720).contains(&self.updates.check_interval_hours),
             "updates.check_interval_hours must be 1..720"
         );
+        ensure!(
+            (40..=100).contains(&self.hud.opacity_pct),
+            "hud.opacity_pct must be 40..100"
+        );
+        ensure!(
+            (50..=500).contains(&self.collection.game_sample_ms),
+            "collection.game_sample_ms must be 50..500"
+        );
         crate::hotkey::parse_hotkey(&self.hotkey)?;
+        crate::hotkey::parse_hotkey(&self.hud.hotkey)?;
         Ok(())
     }
 
@@ -379,6 +390,8 @@ pub struct Collection {
     pub dpc_events: bool,
     pub boot: bool,
     pub process_limit: usize,
+    pub rate_mode: RateMode,
+    pub game_sample_ms: u64,
 }
 impl Default for Collection {
     fn default() -> Self {
@@ -398,6 +411,72 @@ impl Default for Collection {
             dpc_events: true,
             boot: true,
             process_limit: 5,
+            rate_mode: RateMode::AutoGame,
+            game_sample_ms: 100,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RateMode {
+    Standard,
+    High,
+    #[default]
+    AutoGame,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HudCorner {
+    #[default]
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HudLayout {
+    #[default]
+    StackedGraph,
+    CompactBar,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HudConfig {
+    pub enabled: bool,
+    pub hotkey: String,
+    pub auto_show_in_game: bool,
+    pub corner: HudCorner,
+    pub layout: HudLayout,
+    pub opacity_pct: u8,
+    pub show_fps: bool,
+    pub show_low_1pct: bool,
+    pub show_frametime_graph: bool,
+    pub show_cpu: bool,
+    pub show_gpu: bool,
+    pub show_ram: bool,
+    pub show_dpc_delay: bool,
+}
+impl Default for HudConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            hotkey: "Ctrl+Shift+F11".into(),
+            auto_show_in_game: false,
+            corner: HudCorner::TopLeft,
+            layout: HudLayout::StackedGraph,
+            opacity_pct: 85,
+            show_fps: true,
+            show_low_1pct: true,
+            show_frametime_graph: true,
+            show_cpu: true,
+            show_gpu: true,
+            show_ram: true,
+            show_dpc_delay: false,
         }
     }
 }
@@ -538,6 +617,23 @@ mod tests {
         assert!(config.updates.auto_check);
         assert_eq!(config.updates.check_interval_hours, 12);
         config.updates.check_interval_hours = 0;
+        assert!(config.validate().is_err());
+    }
+    #[test]
+    fn old_config_without_hud_loads_defaults_and_validates_bounds() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy_hud.toml");
+        std::fs::write(&path, "schema_version = 2\n").unwrap();
+        let mut config = Config::load(&path).unwrap();
+        assert!(!config.hud.enabled);
+        assert_eq!(config.hud.hotkey, "Ctrl+Shift+F11");
+        assert_eq!(config.hud.corner, HudCorner::TopLeft);
+        assert_eq!(config.collection.rate_mode, RateMode::AutoGame);
+        assert_eq!(config.collection.game_sample_ms, 100);
+        config.hud.opacity_pct = 10;
+        assert!(config.validate().is_err());
+        config.hud.opacity_pct = 85;
+        config.collection.game_sample_ms = 10;
         assert!(config.validate().is_err());
     }
 }

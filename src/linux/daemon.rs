@@ -37,6 +37,7 @@ pub fn run(config: Config, path: &Path, seconds: Option<u64>, no_tray: bool) -> 
         paused: false,
         integrations: Default::default(),
         error: String::new(),
+        game_active: false,
     }));
     let (tx, rx) =
         std::sync::mpsc::sync_channel::<(String, std::sync::mpsc::Sender<Result<()>>)>(16);
@@ -168,6 +169,10 @@ pub fn run(config: Config, path: &Path, seconds: Option<u64>, no_tray: bool) -> 
                         let replacement = Config::load(path)?;
                         c.tray_display = replacement.tray_display;
                         c.tray = replacement.tray;
+                        c.hud = replacement.hud;
+                        c.collection.rate_mode = replacement.collection.rate_mode;
+                        c.collection.game_sample_ms = replacement.collection.game_sample_ms;
+                        c.language = replacement.language;
                         shared.lock().unwrap_or_else(|p| p.into_inner()).config = c.clone();
                     }
                     "show" => open_panel(path)?,
@@ -191,6 +196,7 @@ pub fn run(config: Config, path: &Path, seconds: Option<u64>, no_tray: bool) -> 
             })();
             let _ = reply.send(result);
         }
+        let mut next_sleep_ms = c.sample_ms;
         if !paused {
             let wall = now_ms();
             let interval = wall.saturating_sub(previous);
@@ -227,6 +233,27 @@ pub fn run(config: Config, path: &Path, seconds: Option<u64>, no_tray: bool) -> 
             snapshot.recording = store.status();
             snapshot.config = c.clone();
             snapshot.paused = paused;
+            let active_gpu = sample
+                .gpu
+                .adapters
+                .iter()
+                .filter_map(|a| a.usage_pct)
+                .any(|u| u >= 35.0);
+            let game_now = active_gpu || sample.frames.fps.is_some_and(|f| f >= 15.0);
+            snapshot.game_active = game_now;
+            next_sleep_ms = match c.collection.rate_mode {
+                stutter_watch::config::RateMode::Standard => c.sample_ms,
+                stutter_watch::config::RateMode::High => {
+                    c.collection.game_sample_ms.min(c.sample_ms)
+                }
+                stutter_watch::config::RateMode::AutoGame => {
+                    if game_now {
+                        c.collection.game_sample_ms.min(c.sample_ms)
+                    } else {
+                        c.sample_ms
+                    }
+                }
+            };
         } else {
             shared.lock().unwrap_or_else(|p| p.into_inner()).paused = true;
             previous = now_ms();
@@ -235,7 +262,7 @@ pub fn run(config: Config, path: &Path, seconds: Option<u64>, no_tray: bool) -> 
             store.samples(std::mem::take(&mut batch));
             flush = Instant::now();
         }
-        std::thread::sleep(Duration::from_millis(c.sample_ms).saturating_sub(tick.elapsed()));
+        std::thread::sleep(Duration::from_millis(next_sleep_ms).saturating_sub(tick.elapsed()));
     }
     detector.shutdown_snapshot();
     while let Some(p) = detector.take_ready(true) {

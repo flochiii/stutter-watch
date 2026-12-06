@@ -1,4 +1,8 @@
-use crate::{config::Config, model::*, recorder::Status};
+use crate::{
+    config::{Config, RateMode},
+    model::*,
+    recorder::Status,
+};
 use std::{collections::VecDeque, path::PathBuf, sync::Arc};
 
 #[derive(Clone, Debug)]
@@ -54,6 +58,8 @@ pub struct Dashboard {
     pub warnings: Vec<String>,
     pub samples: u64,
     pub history_loading: bool,
+    pub hud_frames: VecDeque<f32>,
+    pub game_active: bool,
 }
 impl Dashboard {
     pub fn new(config: &Config) -> Self {
@@ -70,6 +76,8 @@ impl Dashboard {
             warnings: Vec::new(),
             samples: 0,
             history_loading: true,
+            hud_frames: VecDeque::with_capacity(120),
+            game_active: false,
         }
     }
     pub fn publish(&mut self, s: Arc<Sample>) {
@@ -80,6 +88,24 @@ impl Dashboard {
             self.points.pop_front();
         }
         self.points.push_back(point);
+        if !s.frames.observations.is_empty() {
+            for obs in s
+                .frames
+                .observations
+                .iter()
+                .filter(|o| o.kind != FrameKind::WorkDuration && o.duration_ms.is_finite())
+            {
+                if self.hud_frames.len() >= 120 {
+                    self.hud_frames.pop_front();
+                }
+                self.hud_frames.push_back(obs.duration_ms as f32);
+            }
+        } else if let Some(ms) = s.frames.frame_time_ms.filter(|v| v.is_finite() && *v > 0.0) {
+            if self.hud_frames.len() >= 120 {
+                self.hud_frames.pop_front();
+            }
+            self.hud_frames.push_back(ms as f32);
+        }
         self.latest = Some(s);
     }
     pub fn merge_history(&mut self, history: Vec<Point>) {
@@ -138,4 +164,67 @@ pub fn envelope(
         .enumerate()
         .filter_map(|(i, b)| b.map(|(lo, hi)| (i, lo, hi)))
         .collect()
+}
+
+/// Hysteresis tracker that detects active 3D rendering so telemetry boosts to high-rate mode.
+#[derive(Clone, Debug, Default)]
+pub struct GameActivityTracker {
+    active_since_ms: Option<u64>,
+    idle_since_ms: Option<u64>,
+    pub game_active: bool,
+}
+
+impl GameActivityTracker {
+    pub fn update(&mut self, now_ms: u64, fps: Option<f64>, is_system_shell: bool) -> bool {
+        let rendering = !is_system_shell && fps.is_some_and(|v| v.is_finite() && v >= 15.0);
+        if rendering {
+            self.idle_since_ms = None;
+            let start = *self.active_since_ms.get_or_insert(now_ms);
+            if now_ms.saturating_sub(start) >= 2_000 {
+                self.game_active = true;
+            }
+        } else {
+            self.active_since_ms = None;
+            if self.game_active {
+                let idle_start = *self.idle_since_ms.get_or_insert(now_ms);
+                if now_ms.saturating_sub(idle_start) >= 5_000 {
+                    self.game_active = false;
+                }
+            }
+        }
+        self.game_active
+    }
+
+    pub fn effective_sample_ms(&self, config: &Config) -> u64 {
+        match config.collection.rate_mode {
+            RateMode::Standard => config.sample_ms,
+            RateMode::High => config.collection.game_sample_ms.min(config.sample_ms),
+            RateMode::AutoGame => {
+                if self.game_active {
+                    config.collection.game_sample_ms.min(config.sample_ms)
+                } else {
+                    config.sample_ms
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn game_activity_tracker_applies_hysteresis_and_rate_modes() {
+        let mut tracker = GameActivityTracker::default();
+        let config = Config::default();
+        assert!(!tracker.update(0, Some(120.0), true));
+        assert!(!tracker.update(500, Some(120.0), false));
+        assert!(!tracker.update(2_000, Some(120.0), false));
+        assert!(tracker.update(2_500, Some(120.0), false));
+        assert_eq!(tracker.effective_sample_ms(&config), 100);
+        assert!(tracker.update(6_000, Some(0.0), false));
+        assert!(!tracker.update(11_000, Some(0.0), false));
+        assert_eq!(tracker.effective_sample_ms(&config), 500);
+    }
 }

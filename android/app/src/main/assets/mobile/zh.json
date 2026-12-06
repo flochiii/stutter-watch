@@ -174,5 +174,13 @@
   "thermal_battery_chart": "温度与电池",
   "comparison_table": "优化前后对比",
   "details_filters": "条件与筛选",
-  "analysis_hint_mobile": "点击记录即可分析，或选择「基准」和「对比」直接对比。"
+  "analysis_hint_mobile": "点击记录即可分析，或选择「基准」和「对比」直接对比。",
+  "collapse_list": "收起列表",
+  "expand_list": "展开列表",
+  "overlay_lock": "锁定位置（触摸穿透）",
+  "overlay_reset_pos": "重置位置",
+  "overlay_compact": "紧凑横条",
+  "overlay_graph": "帧时间图",
+  "overlay_opacity": "透明度",
+  "overlay_drag_hint": "取消锁定即可自由拖动悬浮面板到屏幕任意位置。"
 }

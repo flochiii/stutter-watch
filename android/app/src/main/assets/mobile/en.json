@@ -174,5 +174,13 @@
   "thermal_battery_chart": "Temperature & Battery",
   "comparison_table": "Before vs After",
   "details_filters": "Conditions & filters",
-  "analysis_hint_mobile": "Tap a capture to analyze, or mark Before & After to compare."
+  "analysis_hint_mobile": "Tap a capture to analyze, or mark Before & After to compare.",
+  "collapse_list": "Hide list",
+  "expand_list": "Show list",
+  "overlay_lock": "Lock position (click-through)",
+  "overlay_reset_pos": "Reset position",
+  "overlay_compact": "Compact strip",
+  "overlay_graph": "Frametime graph",
+  "overlay_opacity": "Opacity",
+  "overlay_drag_hint": "Unlock position to drag the floating panel anywhere on screen."
 }

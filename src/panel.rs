@@ -889,6 +889,91 @@ unsafe fn setup(hwnd: HWND, s: &mut State) {
             WINDOW_STYLE(0),
             3,
         );
+        control(
+            hwnd,
+            s,
+            w!("STATIC"),
+            labels.get("settings_hud"),
+            630,
+            WINDOW_STYLE(0),
+            3,
+        );
+        for (cid, key, checked) in [
+            (631, "hud_enabled", config.hud.enabled),
+            (632, "hud_auto_game", config.hud.auto_show_in_game),
+            (633, "hud_graph", config.hud.show_frametime_graph),
+            (
+                634,
+                "hud_compact",
+                config.hud.layout == crate::config::HudLayout::CompactBar,
+            ),
+        ] {
+            let cb = control(
+                hwnd,
+                s,
+                w!("BUTTON"),
+                labels.get(key),
+                cid,
+                WINDOW_STYLE(BS_AUTOCHECKBOX as u32) | WS_TABSTOP,
+                3,
+            );
+            send(cb, BM_SETCHECK, WPARAM(usize::from(checked)), LPARAM(0));
+        }
+        let corner_combo = control(
+            hwnd,
+            s,
+            w!("COMBOBOX"),
+            "",
+            635,
+            WINDOW_STYLE(CBS_DROPDOWNLIST as u32) | WS_TABSTOP,
+            3,
+        );
+        for k in [
+            "hud_corner_tl",
+            "hud_corner_tr",
+            "hud_corner_bl",
+            "hud_corner_br",
+        ] {
+            let item = wide(labels.get(k));
+            send(
+                corner_combo,
+                CB_ADDSTRING,
+                WPARAM(0),
+                LPARAM(item.as_ptr() as isize),
+            );
+        }
+        let corner_idx = match config.hud.corner {
+            crate::config::HudCorner::TopLeft => 0,
+            crate::config::HudCorner::TopRight => 1,
+            crate::config::HudCorner::BottomLeft => 2,
+            crate::config::HudCorner::BottomRight => 3,
+        };
+        send(corner_combo, CB_SETCURSEL, WPARAM(corner_idx), LPARAM(0));
+
+        let rate_combo = control(
+            hwnd,
+            s,
+            w!("COMBOBOX"),
+            "",
+            636,
+            WINDOW_STYLE(CBS_DROPDOWNLIST as u32) | WS_TABSTOP,
+            3,
+        );
+        for k in ["rate_auto_game", "rate_high", "rate_standard"] {
+            let item = wide(labels.get(k));
+            send(
+                rate_combo,
+                CB_ADDSTRING,
+                WPARAM(0),
+                LPARAM(item.as_ptr() as isize),
+            );
+        }
+        let rate_idx = match config.collection.rate_mode {
+            crate::config::RateMode::AutoGame => 0,
+            crate::config::RateMode::High => 1,
+            crate::config::RateMode::Standard => 2,
+        };
+        send(rate_combo, CB_SETCURSEL, WPARAM(rate_idx), LPARAM(0));
         s.banner_label = control(hwnd, s, w!("STATIC"), "", 700, WINDOW_STYLE(0), usize::MAX);
         s.banner_action = control(
             hwnd,
@@ -1196,6 +1281,13 @@ unsafe fn layout(hwnd: HWND, s: &mut State) {
                     (width - settings_x - 183).max(120),
                     24,
                 ),
+                630 => (settings_x, 354 + b, (width - settings_x - 18).max(200), 22),
+                631 => (settings_x, 382 + b, (width - settings_x - 18).max(200), 24),
+                632 => (settings_x, 408 + b, (width - settings_x - 18).max(200), 24),
+                633 => (settings_x, 434 + b, (width - settings_x - 18).max(200), 24),
+                634 => (settings_x, 460 + b, (width - settings_x - 18).max(200), 24),
+                635 => (settings_x, 492 + b, 175, 160),
+                636 => (settings_x + 185, 492 + b, 210, 160),
                 400..=407 => legend_geometry(s, id - 400, width, height),
                 _ => (0, 0, 0, 0),
             };
@@ -1489,6 +1581,18 @@ fn refresh(s: &mut State) {
             samples: d.samples,
         }
     };
+    if let Some((btn, _)) = s
+        .controls
+        .iter()
+        .find(|(c, _)| unsafe { GetDlgCtrlID(*c) } == 631)
+    {
+        unsafe {
+            let expected = usize::from(d.config.hud.enabled);
+            if send(*btn, BM_GETCHECK, WPARAM(0), LPARAM(0)).0 as usize != expected {
+                send(*btn, BM_SETCHECK, WPARAM(expected), LPARAM(0));
+            }
+        }
+    }
     if let Some(button) = s
         .controls
         .iter()
@@ -1873,6 +1977,11 @@ unsafe fn config_changed(hwnd: HWND, s: &mut State) {
                 624 => Some("settings_updates"),
                 625 => Some("updates_auto_check"),
                 626 => Some("updates_check_now"),
+                630 => Some("settings_hud"),
+                631 => Some("hud_enabled"),
+                632 => Some("hud_auto_game"),
+                633 => Some("hud_graph"),
+                634 => Some("hud_compact"),
                 702 => Some("updates_dismiss"),
                 600..=606 => Some(TRAY_KEYS[id - 600]),
                 20 => Some("mark"),
@@ -3359,7 +3468,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                         dc,
                         match id {
                             304 => theme::GREEN,
-                            620 | 624 => theme::BLUE,
+                            620 | 624 | 630 => theme::BLUE,
                             700 if matches!(
                                 s.updater.phase,
                                 stutter_watch::updater::UpdatePhase::Error(_)
@@ -3637,6 +3746,41 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                         626 => {
                             s.updater.check_now();
                             update_banner_ui(hwnd, s);
+                        }
+                        631..=636 => {
+                            let is_checked = |cid: i32| {
+                                GetDlgItem(Some(hwnd), cid).is_ok_and(|c| {
+                                    send(c, BM_GETCHECK, WPARAM(0), LPARAM(0)).0 == 1
+                                })
+                            };
+                            let combo_sel = |cid: i32| {
+                                GetDlgItem(Some(hwnd), cid)
+                                    .map(|c| send(c, CB_GETCURSEL, WPARAM(0), LPARAM(0)).0 as usize)
+                                    .unwrap_or(0)
+                            };
+                            let mut d = s.shared.lock().unwrap_or_else(|p| p.into_inner());
+                            d.config.hud.enabled = is_checked(631);
+                            d.config.hud.auto_show_in_game = is_checked(632);
+                            d.config.hud.show_frametime_graph = is_checked(633);
+                            d.config.hud.layout = if is_checked(634) {
+                                crate::config::HudLayout::CompactBar
+                            } else {
+                                crate::config::HudLayout::StackedGraph
+                            };
+                            d.config.hud.corner = match combo_sel(635) {
+                                1 => crate::config::HudCorner::TopRight,
+                                2 => crate::config::HudCorner::BottomLeft,
+                                3 => crate::config::HudCorner::BottomRight,
+                                _ => crate::config::HudCorner::TopLeft,
+                            };
+                            d.config.collection.rate_mode = match combo_sel(636) {
+                                1 => crate::config::RateMode::High,
+                                2 => crate::config::RateMode::Standard,
+                                _ => crate::config::RateMode::AutoGame,
+                            };
+                            if !d.config_path.as_os_str().is_empty() {
+                                let _ = d.config.save(&d.config_path);
+                            }
                         }
                         701 => {
                             let config_path = s

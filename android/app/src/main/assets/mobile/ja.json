@@ -174,5 +174,13 @@
   "thermal_battery_chart": "温度とバッテリー",
   "comparison_table": "変更前後の比較",
   "details_filters": "条件とフィルタ",
-  "analysis_hint_mobile": "記録を選択すると即座に解析、比較元・比較先で自動比較します。"
+  "analysis_hint_mobile": "記録を選択すると即座に解析、比較元・比較先で自動比較します。",
+  "collapse_list": "一覧を隠す",
+  "expand_list": "一覧を表示",
+  "overlay_lock": "位置を固定（タッチ透過）",
+  "overlay_reset_pos": "位置をリセット",
+  "overlay_compact": "コンパクト表示",
+  "overlay_graph": "フレーム時間グラフ",
+  "overlay_opacity": "不透明度",
+  "overlay_drag_hint": "固定を解除すると画面の好きな場所へドラッグできます。"
 }

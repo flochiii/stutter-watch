@@ -37,6 +37,8 @@ dpc = true
 dpc_events = true
 boot = true
 process_limit = 5
+rate_mode = "auto_game" # "auto_game", "high", or "standard"
+game_sample_ms = 100
 
 # Optional deeper sources. Enabling a source never changes OS permissions/settings.
 [diagnostics]
@@ -69,3 +71,18 @@ auto_check = true
 check_interval_hours = 12
 last_checked_epoch_s = 0
 dismissed_version = ""
+
+[hud]
+enabled = false
+hotkey = "Ctrl+Shift+F11"
+auto_show_in_game = false
+corner = "top_left" # top_left, top_right, bottom_left, bottom_right
+layout = "stacked_graph" # stacked_graph, compact_bar
+opacity_pct = 85
+show_fps = true
+show_low_1pct = true
+show_frametime_graph = true
+show_cpu = true
+show_gpu = true
+show_ram = true
+show_dpc_delay = false

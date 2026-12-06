@@ -25,9 +25,22 @@ data class Preferences(
     val desired: Boolean = false,
     val paused: Boolean = false,
     val overlay: Boolean = false,
+    val overlayLocked: Boolean = false,
+    val overlayX: Int = 24,
+    val overlayY: Int = 140,
+    val overlayCompact: Boolean = false,
+    val overlayGraph: Boolean = true,
+    val overlayOpacity: Int = 85,
     val overlayCpu: Boolean = true,
     val overlayRam: Boolean = true,
     val overlayFps: Boolean = true,
+    val overlayFrameMs: Boolean = true,
+    val overlayCpuFreq: Boolean = false,
+    val overlayCpuHeadroom: Boolean = false,
+    val overlayGpuHeadroom: Boolean = false,
+    val overlayBatteryPct: Boolean = false,
+    val overlayBatteryTemp: Boolean = false,
+    val overlayBatteryPower: Boolean = false,
     val memory: Boolean = true,
     val battery: Boolean = true,
     val thermal: Boolean = true,
@@ -52,7 +65,23 @@ class PreferenceStore(private val context: Context) {
         energy = runCatching { Energy.valueOf(prefs.getString("energy", "Eco")!!) }.getOrDefault(Energy.Eco),
         language = prefs.getString("language", "en") ?: "en",
         autostart = prefs.getBoolean("autostart", true), desired = prefs.getBoolean("desired", false), paused = prefs.getBoolean("paused", false),
-        overlay = prefs.getBoolean("overlay", false), overlayCpu = prefs.getBoolean("overlayCpu", true), overlayRam = prefs.getBoolean("overlayRam", true), overlayFps = prefs.getBoolean("overlayFps", true),
+        overlay = prefs.getBoolean("overlay", false),
+        overlayLocked = prefs.getBoolean("overlayLocked", false),
+        overlayX = prefs.getInt("overlayX", 24),
+        overlayY = prefs.getInt("overlayY", 140),
+        overlayCompact = prefs.getBoolean("overlayCompact", false),
+        overlayGraph = prefs.getBoolean("overlayGraph", true),
+        overlayOpacity = prefs.getInt("overlayOpacity", 85),
+        overlayCpu = prefs.getBoolean("overlayCpu", true),
+        overlayRam = prefs.getBoolean("overlayRam", true),
+        overlayFps = prefs.getBoolean("overlayFps", true),
+        overlayFrameMs = prefs.getBoolean("overlayFrameMs", true),
+        overlayCpuFreq = prefs.getBoolean("overlayCpuFreq", false),
+        overlayCpuHeadroom = prefs.getBoolean("overlayCpuHeadroom", false),
+        overlayGpuHeadroom = prefs.getBoolean("overlayGpuHeadroom", false),
+        overlayBatteryPct = prefs.getBoolean("overlayBatteryPct", false),
+        overlayBatteryTemp = prefs.getBoolean("overlayBatteryTemp", false),
+        overlayBatteryPower = prefs.getBoolean("overlayBatteryPower", false),
         memory = prefs.getBoolean("memory", true), battery = prefs.getBoolean("battery", true), thermal = prefs.getBoolean("thermal", true),
         cpu = prefs.getBoolean("cpu", true), gpu = prefs.getBoolean("gpu", false), frames = prefs.getBoolean("frames", true), detailed = prefs.getBoolean("detailed", false),
         target = prefs.getString("target", "") ?: "", budgetMb = prefs.getInt("budgetMb", 500), retentionHours = prefs.getInt("retentionHours", 24),
@@ -64,7 +93,23 @@ class PreferenceStore(private val context: Context) {
         prefs.edit().apply {
             putString("access", value.access.name); putString("energy", value.energy.name); putString("language", value.language)
             putBoolean("autostart", value.autostart); putBoolean("desired", value.desired); putBoolean("paused", value.paused)
-            putBoolean("overlay", value.overlay); putBoolean("overlayCpu", value.overlayCpu); putBoolean("overlayRam", value.overlayRam); putBoolean("overlayFps", value.overlayFps)
+            putBoolean("overlay", value.overlay)
+            putBoolean("overlayLocked", value.overlayLocked)
+            putInt("overlayX", value.overlayX)
+            putInt("overlayY", value.overlayY)
+            putBoolean("overlayCompact", value.overlayCompact)
+            putBoolean("overlayGraph", value.overlayGraph)
+            putInt("overlayOpacity", value.overlayOpacity)
+            putBoolean("overlayCpu", value.overlayCpu)
+            putBoolean("overlayRam", value.overlayRam)
+            putBoolean("overlayFps", value.overlayFps)
+            putBoolean("overlayFrameMs", value.overlayFrameMs)
+            putBoolean("overlayCpuFreq", value.overlayCpuFreq)
+            putBoolean("overlayCpuHeadroom", value.overlayCpuHeadroom)
+            putBoolean("overlayGpuHeadroom", value.overlayGpuHeadroom)
+            putBoolean("overlayBatteryPct", value.overlayBatteryPct)
+            putBoolean("overlayBatteryTemp", value.overlayBatteryTemp)
+            putBoolean("overlayBatteryPower", value.overlayBatteryPower)
             putBoolean("memory", value.memory); putBoolean("battery", value.battery); putBoolean("thermal", value.thermal)
             putBoolean("cpu", value.cpu); putBoolean("gpu", value.gpu); putBoolean("frames", value.frames); putBoolean("detailed", value.detailed)
             putString("target", value.target); putInt("budgetMb", value.budgetMb); putInt("retentionHours", value.retentionHours)

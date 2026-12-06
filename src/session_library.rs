@@ -99,6 +99,18 @@ struct IndexEntry {
     summary: String,
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct CachedSidecar {
+    #[serde(default)]
+    meta_mtime_ms: u64,
+    #[serde(default)]
+    regions_mtime_ms: u64,
+    #[serde(default)]
+    metadata: CaptureMetadata,
+    #[serde(default)]
+    regions: Vec<NamedRegion>,
+}
+
 pub struct SessionLibrary {
     root: PathBuf,
     sidecars: PathBuf,
@@ -228,9 +240,40 @@ impl SessionLibrary {
     pub fn list(&self, filter: &LibraryFilter) -> Result<Vec<CaptureEntry>> {
         ensure!(filter.query.len() <= 4096, "Search is too long");
         let query = filter.query.to_lowercase();
+        let cache_path = self.sidecars.join("sidecar_cache.json");
+        ensure_no_symlink(&cache_path)?;
+        let mut sidecar_cache: BTreeMap<String, CachedSidecar> =
+            load_json(&cache_path).unwrap_or_default();
+        let mut dirty = false;
         let mut result = Vec::new();
         for (id, bytes, modified_ms, summary, segments, _) in group_entries(self.refresh()?) {
-            let metadata = self.load_metadata(&id).unwrap_or_default();
+            let meta_path = self.annotation_path(&id, "metadata")?;
+            let regions_path = self.annotation_path(&id, "regions")?;
+            let meta_mtime = file_mtime_ms(&meta_path);
+            let regions_mtime = file_mtime_ms(&regions_path);
+            let (metadata, regions) = match sidecar_cache.get(&id) {
+                Some(entry)
+                    if entry.meta_mtime_ms == meta_mtime
+                        && entry.regions_mtime_ms == regions_mtime =>
+                {
+                    (entry.metadata.clone(), entry.regions.clone())
+                }
+                _ => {
+                    let metadata = self.load_metadata(&id).unwrap_or_default();
+                    let regions = self.load_regions(&id).unwrap_or_default();
+                    sidecar_cache.insert(
+                        id.clone(),
+                        CachedSidecar {
+                            meta_mtime_ms: meta_mtime,
+                            regions_mtime_ms: regions_mtime,
+                            metadata: metadata.clone(),
+                            regions: regions.clone(),
+                        },
+                    );
+                    dirty = true;
+                    (metadata, regions)
+                }
+            };
             let matches = filter
                 .target
                 .as_ref()
@@ -262,7 +305,7 @@ impl SessionLibrary {
             .to_lowercase();
             if matches && (query.is_empty() || searchable.contains(&query)) {
                 result.push(CaptureEntry {
-                    regions: self.load_regions(&id).unwrap_or_default(),
+                    regions,
                     id,
                     metadata,
                     bytes,
@@ -271,6 +314,9 @@ impl SessionLibrary {
                     segments,
                 });
             }
+        }
+        if dirty {
+            let _ = atomic_json(&cache_path, &sidecar_cache);
         }
         result.sort_by_key(|e| std::cmp::Reverse(e.modified_ms));
         Ok(result)
@@ -580,6 +626,14 @@ fn validate_profile_key(name: &str) -> Result<()> {
         "Profile key must contain 1 to 64 letters, digits, hyphens or underscores"
     );
     Ok(())
+}
+fn file_mtime_ms(path: &Path) -> u64 {
+    fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 fn ensure_no_symlink(path: &Path) -> Result<()> {
     match fs::symlink_metadata(path) {

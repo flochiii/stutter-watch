@@ -71,6 +71,7 @@ private val MutedInk = Color(0xff9ca7b7)
     var streamFilter by remember { mutableStateOf("") }
     var pendingDeleteId by remember { mutableStateOf<String?>(null) }
     var showDetails by remember { mutableStateOf(false) }
+    var listCollapsed by remember { mutableStateOf(false) }
 
     fun options() = JSONObject().put("target_fps", fps.toDoubleOrNull() ?: 60.0).put("selected_sources", JSONArray(sources.toList())).also { opts ->
         activeRegion?.let { opts.put("start_ms", it.getDouble("start_ms")).put("end_ms", it.getDouble("end_ms")) }
@@ -240,6 +241,21 @@ private val MutedInk = Color(0xff9ca7b7)
                 }
             }
         }
+        item {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                OutlinedButton(
+                    { listCollapsed = !listCollapsed },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    modifier = Modifier.height(34.dp)
+                ) {
+                    Text(
+                        (if (listCollapsed) "▾ " else "▴ ") + tr[if (listCollapsed) "expand_list" else "collapse_list"],
+                        fontSize = 12.sp,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
         if (busy) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
         if (feedback.isNotBlank()) item { Text(feedback, fontSize = 12.sp, color = AccentBlue) }
 
@@ -255,54 +271,70 @@ private val MutedInk = Color(0xff9ca7b7)
         }
 
         if (captureList.isEmpty()) item { Text(tr["library_empty"], fontSize = 12.sp, color = MutedInk) }
-
-        items(captureList, key = { it.getString("id") }) { capture ->
-            val id = capture.getString("id")
-            val meta = capture.optJSONObject("metadata") ?: JSONObject()
-            val modMs = capture.optLong("modified_ms", 0L)
-            val stamp = if (modMs > 0L) SimpleDateFormat("MM-dd HH:mm", Locale.ROOT).format(Date(modMs)) else ""
-            val segs = capture.optInt("segments", 1)
-            val bytes = capture.optLong("bytes", 0L)
-            val sizeText = if (bytes >= 1024 * 1024) String.format(Locale.ROOT, "%.1f MB", bytes / 1048576.0) else "${(bytes + 512) / 1024} KB"
-            val segText = if (segs > 1) "$sizeText ($segs)" else sizeText
-            val isSelected = selected == id
-            val borderCol = when {
-                before == id -> AccentBlue
-                after == id -> AccentAmber
-                isSelected -> AccentBlue.copy(alpha = 0.7f)
-                else -> CardBorder
-            }
-            val title = buildString {
-                if (before == id) append("● ")
-                if (after == id) append("◆ ")
-                append(meta.optString("name").ifBlank { stamp.ifBlank { id.take(8) } })
-            }
-            Surface(color = CardSurface, shape = RoundedCornerShape(4.dp), border = BorderStroke(1.dp, borderCol)) {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp)) {
-                    Text(title, color = AccentBlue, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(listOf(stamp, meta.optString("target"), meta.optJSONArray("scenes")?.join(", ").orEmpty(), segText).filter { it.isNotBlank() }.joinToString(" · "), fontSize = 12.sp, color = MutedInk)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
-                        TextButton({ selectAndAnalyze(id) }, enabled = !busy, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) { Text(tr["select"], fontSize = 12.sp) }
-                        TextButton({
-                            before = id
-                            autoCompareIfReady(id, after)
-                        }, enabled = !busy, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
-                            Text(tr[if (before == id) "before_selected" else "set_before"], fontSize = 12.sp)
-                        }
-                        TextButton({
-                            after = id
-                            autoCompareIfReady(before, id)
-                        }, enabled = !busy, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
-                            Text(tr[if (after == id) "after_selected" else "set_after"], fontSize = 12.sp)
-                        }
-                        Spacer(Modifier.weight(1f))
-                        TextButton({ pendingDeleteId = id }, enabled = !busy, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
-                            Text(tr["delete_capture"], color = Color(0xffff6870), fontSize = 12.sp)
-                        }
-                    }
-                    if (showDetails) {
-                        TextButton({ runs = if (id in runs) runs - id else (runs + id).take(16) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
-                            Text(tr[if (id in runs) "remove_run" else "add_run"], fontSize = 11.sp)
+        else if (!listCollapsed) {
+            item {
+                val boxHeight = if (captureList.size >= 3) 204.dp else (captureList.size * 102).dp
+                Surface(
+                    color = Color(0xff181c22),
+                    shape = RoundedCornerShape(6.dp),
+                    border = BorderStroke(1.dp, CardBorder),
+                    modifier = Modifier.fillMaxWidth().height(boxHeight)
+                ) {
+                    LazyColumn(
+                        Modifier.fillMaxSize().padding(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(captureList, key = { it.getString("id") }) { capture ->
+                            val id = capture.getString("id")
+                            val meta = capture.optJSONObject("metadata") ?: JSONObject()
+                            val modMs = capture.optLong("modified_ms", 0L)
+                            val stamp = if (modMs > 0L) SimpleDateFormat("MM-dd HH:mm", Locale.ROOT).format(Date(modMs)) else ""
+                            val segs = capture.optInt("segments", 1)
+                            val bytes = capture.optLong("bytes", 0L)
+                            val sizeText = if (bytes >= 1024 * 1024) String.format(Locale.ROOT, "%.1f MB", bytes / 1048576.0) else "${(bytes + 512) / 1024} KB"
+                            val segText = if (segs > 1) "$sizeText ($segs)" else sizeText
+                            val isSelected = selected == id
+                            val borderCol = when {
+                                before == id -> AccentBlue
+                                after == id -> AccentAmber
+                                isSelected -> AccentBlue.copy(alpha = 0.7f)
+                                else -> CardBorder
+                            }
+                            val title = buildString {
+                                if (before == id) append("● ")
+                                if (after == id) append("◆ ")
+                                append(meta.optString("name").ifBlank { stamp.ifBlank { id.take(8) } })
+                            }
+                            Surface(color = CardSurface, shape = RoundedCornerShape(4.dp), border = BorderStroke(1.dp, borderCol)) {
+                                Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)) {
+                                    Text(title, color = AccentBlue, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(listOf(stamp, meta.optString("target"), meta.optJSONArray("scenes")?.join(", ").orEmpty(), segText).filter { it.isNotBlank() }.joinToString(" · "), fontSize = 11.5.sp, color = MutedInk, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        TextButton({ selectAndAnalyze(id) }, enabled = !busy, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) { Text(tr["select"], fontSize = 12.sp) }
+                                        TextButton({
+                                            before = id
+                                            autoCompareIfReady(id, after)
+                                        }, enabled = !busy, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+                                            Text(tr[if (before == id) "before_selected" else "set_before"], fontSize = 12.sp)
+                                        }
+                                        TextButton({
+                                            after = id
+                                            autoCompareIfReady(before, id)
+                                        }, enabled = !busy, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+                                            Text(tr[if (after == id) "after_selected" else "set_after"], fontSize = 12.sp)
+                                        }
+                                        Spacer(Modifier.weight(1f))
+                                        TextButton({ pendingDeleteId = id }, enabled = !busy, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+                                            Text(tr["delete_capture"], color = Color(0xffff6870), fontSize = 12.sp)
+                                        }
+                                    }
+                                    if (showDetails) {
+                                        TextButton({ runs = if (id in runs) runs - id else (runs + id).take(16) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
+                                            Text(tr[if (id in runs) "remove_run" else "add_run"], fontSize = 11.sp)
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

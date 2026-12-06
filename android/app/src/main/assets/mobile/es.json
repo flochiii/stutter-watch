@@ -174,5 +174,13 @@
   "thermal_battery_chart": "Temperatura y batería",
   "comparison_table": "Antes y después",
   "details_filters": "Condiciones y filtros",
-  "analysis_hint_mobile": "Toca una captura para analizar o marca Antes y Después para comparar."
+  "analysis_hint_mobile": "Toca una captura para analizar o marca Antes y Después para comparar.",
+  "collapse_list": "Ocultar lista",
+  "expand_list": "Mostrar lista",
+  "overlay_lock": "Bloquear posición (transparente)",
+  "overlay_reset_pos": "Restablecer posición",
+  "overlay_compact": "Barra compacta",
+  "overlay_graph": "Gráfico de frame time",
+  "overlay_opacity": "Opacidad",
+  "overlay_drag_hint": "Desbloquea la posición para arrastrar el panel a cualquier lugar."
 }

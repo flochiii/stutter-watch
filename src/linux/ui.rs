@@ -209,6 +209,8 @@ pub fn run(path: &Path) -> Result<()> {
                 confirm_delete: false,
                 updater,
                 work: stutter_watch::workbench::Workbench::default(),
+                hud_frames: std::collections::VecDeque::with_capacity(120),
+                hud_last_ts: None,
             }))
         }),
     )
@@ -251,6 +253,8 @@ struct App {
     confirm_delete: bool,
     updater: stutter_watch::updater::UpdateController,
     work: stutter_watch::workbench::Workbench,
+    hud_frames: std::collections::VecDeque<f32>,
+    hud_last_ts: Option<u64>,
 }
 impl Drop for App {
     fn drop(&mut self) {
@@ -404,6 +408,9 @@ impl App {
     fn apply_tray(&mut self) {
         match Config::load(&self.path).and_then(|mut c| {
             c.tray_display = self.config.tray_display.clone();
+            c.hud = self.config.hud.clone();
+            c.collection.rate_mode = self.config.collection.rate_mode;
+            c.collection.game_sample_ms = self.config.collection.game_sample_ms;
             c.save(&self.path)
         }) {
             Ok(()) => self.action("apply_tray"),
@@ -727,6 +734,111 @@ impl App {
                 }
                 ui.label(self.update_status_text(t));
             });
+            right.add_space(12.0);
+            right.colored_label(color(design::BLUE), t.get("settings_hud"));
+            right.add_space(6.0);
+            let mut hud_changed = false;
+            hud_changed |= check_row(
+                right,
+                &mut self.config.hud.enabled,
+                t.get("hud_enabled"),
+                360.0,
+                22.0,
+            )
+            .changed();
+            hud_changed |= check_row(
+                right,
+                &mut self.config.hud.auto_show_in_game,
+                t.get("hud_auto_game"),
+                360.0,
+                22.0,
+            )
+            .changed();
+            hud_changed |= check_row(
+                right,
+                &mut self.config.hud.show_frametime_graph,
+                t.get("hud_graph"),
+                360.0,
+                22.0,
+            )
+            .changed();
+            let mut compact =
+                self.config.hud.layout == stutter_watch::config::HudLayout::CompactBar;
+            if check_row(right, &mut compact, t.get("hud_compact"), 360.0, 22.0).changed() {
+                self.config.hud.layout = if compact {
+                    stutter_watch::config::HudLayout::CompactBar
+                } else {
+                    stutter_watch::config::HudLayout::StackedGraph
+                };
+                hud_changed = true;
+            }
+            right.add_space(4.0);
+            right.horizontal(|ui| {
+                ui.label(t.get("hud_corner"));
+                let corner_label = match self.config.hud.corner {
+                    stutter_watch::config::HudCorner::TopLeft => t.get("hud_corner_tl"),
+                    stutter_watch::config::HudCorner::TopRight => t.get("hud_corner_tr"),
+                    stutter_watch::config::HudCorner::BottomLeft => t.get("hud_corner_bl"),
+                    stutter_watch::config::HudCorner::BottomRight => t.get("hud_corner_br"),
+                };
+                egui::ComboBox::from_id_salt("hud_corner_combo")
+                    .selected_text(corner_label)
+                    .show_ui(ui, |ui| {
+                        for (val, key) in [
+                            (stutter_watch::config::HudCorner::TopLeft, "hud_corner_tl"),
+                            (stutter_watch::config::HudCorner::TopRight, "hud_corner_tr"),
+                            (
+                                stutter_watch::config::HudCorner::BottomLeft,
+                                "hud_corner_bl",
+                            ),
+                            (
+                                stutter_watch::config::HudCorner::BottomRight,
+                                "hud_corner_br",
+                            ),
+                        ] {
+                            if ui
+                                .selectable_value(&mut self.config.hud.corner, val, t.get(key))
+                                .changed()
+                            {
+                                hud_changed = true;
+                            }
+                        }
+                    });
+            });
+            right.horizontal(|ui| {
+                ui.label(t.get("rate_mode"));
+                let rate_label = match self.config.collection.rate_mode {
+                    stutter_watch::config::RateMode::AutoGame => t.get("rate_mode_auto"),
+                    stutter_watch::config::RateMode::High => t.get("rate_mode_high"),
+                    stutter_watch::config::RateMode::Standard => t.get("rate_mode_standard"),
+                };
+                egui::ComboBox::from_id_salt("rate_mode_combo")
+                    .selected_text(rate_label)
+                    .show_ui(ui, |ui| {
+                        for (val, key) in [
+                            (stutter_watch::config::RateMode::AutoGame, "rate_mode_auto"),
+                            (stutter_watch::config::RateMode::High, "rate_mode_high"),
+                            (
+                                stutter_watch::config::RateMode::Standard,
+                                "rate_mode_standard",
+                            ),
+                        ] {
+                            if ui
+                                .selectable_value(
+                                    &mut self.config.collection.rate_mode,
+                                    val,
+                                    t.get(key),
+                                )
+                                .changed()
+                            {
+                                hud_changed = true;
+                            }
+                        }
+                    });
+            });
+            if hud_changed {
+                self.apply_tray();
+            }
         });
         ui.add_space(10.0);
         if ui
@@ -765,6 +877,30 @@ impl eframe::App for App {
     fn ui(&mut self, root: &mut egui::Ui, _: &mut eframe::Frame) {
         let snapshot = self.data.lock().unwrap_or_else(|p| p.into_inner()).clone();
         let text = Text::new(&self.config.language);
+        if root
+            .ctx()
+            .input(|i| i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(egui::Key::F11))
+        {
+            self.config.hud.enabled = !self.config.hud.enabled;
+            self.apply_tray();
+        }
+        super::hud::push_frame_samples(
+            &mut self.hud_frames,
+            snapshot.as_ref().and_then(|s| s.latest.as_ref()),
+            &mut self.hud_last_ts,
+        );
+        if super::hud::should_show(
+            &self.config,
+            snapshot.as_ref().is_some_and(|s| s.game_active),
+        ) {
+            super::hud::show(
+                root,
+                &self.config,
+                snapshot.as_ref(),
+                &self.hud_frames,
+                &text,
+            );
+        }
         if self.work.poll() {
             root.request_repaint();
         }

@@ -90,8 +90,10 @@ struct Context {
     icon: NOTIFYICONDATAW,
     tooltip_text: String,
     popup: Option<crate::tray_popup::Popup>,
+    hud: Option<crate::hud::Hud>,
     visible: bool,
     hotkey: bool,
+    hud_hotkey: bool,
     icon_error_reported: bool,
     registered: bool,
     taskbar_created: u32,
@@ -115,6 +117,14 @@ impl Ui {
         warning: bool,
     ) -> Result<(Self, Receiver<Command>)> {
         let (mods, key) = parse_hotkey(hotkey)?;
+        let hud_hotkey_str = dashboard
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .config
+            .hud
+            .hotkey
+            .clone();
+        let (hud_mods, hud_key) = parse_hotkey(&hud_hotkey_str).unwrap_or((mods, key));
         let (sender, receiver) = mpsc::sync_channel(64);
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let paused = Arc::new(AtomicBool::new(false));
@@ -154,8 +164,10 @@ impl Ui {
                             icon: NOTIFYICONDATAW::default(),
                             tooltip_text: String::new(),
                             popup: None,
+                            hud: crate::hud::Hud::new("en").ok(),
                             visible,
                             hotkey: false,
+                            hud_hotkey: false,
                             icon_error_reported: false,
                             registered: false,
                             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
@@ -179,6 +191,7 @@ impl Ui {
                         }
                         if visible {
                             let _ = SetTimer(Some(hwnd), 1, 1000, None);
+                            let _ = SetTimer(Some(hwnd), 2, 125, None);
                         }
                         // Accept Explorer's tray callbacks plus two argument-free
                         // launcher commands. WM_COMMAND stays filtered.
@@ -225,6 +238,16 @@ impl Ui {
                                     "Global hotkey unavailable: {e}"
                                 )));
                             }
+                        }
+                        if RegisterHotKey(
+                            Some(hwnd),
+                            2,
+                            HOT_KEY_MODIFIERS(hud_mods) | MOD_NOREPEAT,
+                            hud_key,
+                        )
+                        .is_ok()
+                        {
+                            context.hud_hotkey = true;
                         }
                         let _ = ready_tx.send(Ok(hwnd.0 as usize));
                         let mut message = MSG::default();
@@ -504,6 +527,13 @@ unsafe extern "system" fn window_proc(
             }
             match message {
                 WM_TIMER => {
+                    if wparam.0 == 2 {
+                        let d = context.dashboard.lock().unwrap_or_else(|p| p.into_inner());
+                        if let Some(hud) = context.hud.as_mut() {
+                            hud.update(&d);
+                        }
+                        return LRESULT(0);
+                    }
                     update_icon(context, NIM_MODIFY);
                     return LRESULT(0);
                 }
@@ -542,6 +572,17 @@ unsafe extern "system" fn window_proc(
                     return LRESULT(0);
                 }
                 WM_HOTKEY => {
+                    if wparam.0 == 2 {
+                        let mut d = context.dashboard.lock().unwrap_or_else(|p| p.into_inner());
+                        d.config.hud.enabled = !d.config.hud.enabled;
+                        if !d.config_path.as_os_str().is_empty() {
+                            let _ = d.config.save(&d.config_path);
+                        }
+                        if let Some(hud) = context.hud.as_mut() {
+                            hud.update(&d);
+                        }
+                        return LRESULT(0);
+                    }
                     let _ = context.sender.try_send(Command::Mark);
                     return LRESULT(0);
                 }

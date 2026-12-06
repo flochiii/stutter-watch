@@ -174,5 +174,13 @@
   "thermal_battery_chart": "Temperatura i bateria",
   "comparison_table": "Przed i po",
   "details_filters": "Warunki i filtry",
-  "analysis_hint_mobile": "Dotknij nagrania, aby analizować, lub Przed i Po, aby porównać."
+  "analysis_hint_mobile": "Dotknij nagrania, aby analizować, lub Przed i Po, aby porównać.",
+  "collapse_list": "Ukryj listę",
+  "expand_list": "Pokaż listę",
+  "overlay_lock": "Zablokuj pozycję (przepuszczaj kliknięcia)",
+  "overlay_reset_pos": "Resetuj pozycję",
+  "overlay_compact": "Kompaktowy pasek",
+  "overlay_graph": "Wykres czasu klatek",
+  "overlay_opacity": "Przezroczystość",
+  "overlay_drag_hint": "Odblokuj pozycję, aby przeciągnąć panel w dowolne miejsce."
 }

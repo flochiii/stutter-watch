@@ -410,6 +410,7 @@ fn run(
     let mut last_flush = start;
     let mut next_tick = start;
     let mut calibration = start;
+    let mut game_tracker = stutter_watch::dashboard::GameActivityTracker::default();
     let mut batch = Vec::new();
     let mut total_samples = 0usize;
     let mut peak_memory = 0u64;
@@ -610,11 +611,26 @@ fn run(
             let sample =
                 Arc::new(sources.collect(start, tick.duration_since(last).as_millis() as u64));
             last = tick;
+            let fg_name = sample.foreground.program.as_str();
+            let is_shell = fg_name.is_empty()
+                || [
+                    "explorer.exe",
+                    "dwm.exe",
+                    "lockapp.exe",
+                    "searchhost.exe",
+                    "shellexperiencehost.exe",
+                    "startmenuexperiencehost.exe",
+                    "applicationframehost.exe",
+                ]
+                .iter()
+                .any(|s| fg_name.eq_ignore_ascii_case(s));
+            let game_active = game_tracker.update(sample.ts_ms, sample.frames.fps, is_shell);
             {
                 let mut d = dashboard.lock().unwrap_or_else(|p| p.into_inner());
                 d.observed_seconds = calibration.elapsed().as_secs_f64();
                 d.recording = store.status();
                 d.warnings = sources.warnings.clone();
+                d.game_active = game_active;
                 d.publish(Arc::clone(&sample));
             }
             let recording_error = store.status().error;
@@ -646,9 +662,10 @@ fn run(
                 peak_memory = peak_memory.max(cpu_mem::own_usage()?.0);
             }
             total_samples += 1;
-            next_tick += Duration::from_millis(config.sample_ms);
+            let step_ms = game_tracker.effective_sample_ms(&config);
+            next_tick += Duration::from_millis(step_ms);
             if next_tick < Instant::now() {
-                next_tick = Instant::now() + Duration::from_millis(config.sample_ms);
+                next_tick = Instant::now() + Duration::from_millis(step_ms);
             }
         }
         Ok(())

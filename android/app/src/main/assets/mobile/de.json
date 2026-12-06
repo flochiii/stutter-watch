@@ -174,5 +174,13 @@
   "thermal_battery_chart": "Temperatur & Akku",
   "comparison_table": "Vorher vs Nachher",
   "details_filters": "Details & Filter",
-  "analysis_hint_mobile": "Tippen zum Analysieren oder Vorher & Nachher zum Vergleichen."
+  "analysis_hint_mobile": "Tippen zum Analysieren oder Vorher & Nachher zum Vergleichen.",
+  "collapse_list": "Liste ausblenden",
+  "expand_list": "Liste zeigen",
+  "overlay_lock": "Position sperren (Klicks durchlassen)",
+  "overlay_reset_pos": "Position zurücksetzen",
+  "overlay_compact": "Kompakte Leiste",
+  "overlay_graph": "Frametime-Verlauf",
+  "overlay_opacity": "Deckkraft",
+  "overlay_drag_hint": "Sperre aufheben, um das Overlay frei auf dem Bildschirm zu verschieben."
 }

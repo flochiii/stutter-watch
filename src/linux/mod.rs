@@ -14,6 +14,7 @@ use std::{
 use stutter_watch::{config::Config, model::*, recorder::Status};
 mod daemon;
 mod gpu;
+mod hud;
 mod integrations;
 mod ui;
 
@@ -137,6 +138,8 @@ pub struct Snapshot {
     pub paused: bool,
     pub integrations: std::collections::BTreeMap<String, String>,
     pub error: String,
+    #[serde(default)]
+    pub game_active: bool,
 }
 
 pub fn launch_executable() -> Result<PathBuf> {
