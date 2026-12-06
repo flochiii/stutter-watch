@@ -358,7 +358,9 @@ fn run(
     )?;
     ui.publish_endpoint(config_path)?;
     startup::phase("tray.ready");
-    if show_panel {
+    let reopen_marker = config_path.with_file_name(".reopen-panel");
+    let reopen_panel = reopen_marker.exists() && std::fs::remove_file(&reopen_marker).is_ok();
+    if show_panel || reopen_panel {
         ui.open_panel();
     }
     startup::phase("autostart.query");
@@ -611,20 +613,21 @@ fn run(
             let sample =
                 Arc::new(sources.collect(start, tick.duration_since(last).as_millis() as u64));
             last = tick;
-            let fg_name = sample.foreground.program.as_str();
-            let is_shell = fg_name.is_empty()
-                || [
-                    "explorer.exe",
-                    "dwm.exe",
-                    "lockapp.exe",
-                    "searchhost.exe",
-                    "shellexperiencehost.exe",
-                    "startmenuexperiencehost.exe",
-                    "applicationframehost.exe",
-                ]
+            let is_non_game =
+                stutter_watch::dashboard::is_non_game_app(sample.foreground.program.as_str());
+            let gpu_pct = sample
+                .gpu
+                .adapters
                 .iter()
-                .any(|s| fg_name.eq_ignore_ascii_case(s));
-            let game_active = game_tracker.update(sample.ts_ms, sample.frames.fps, is_shell);
+                .filter_map(|a| a.usage_pct)
+                .max_by(f64::total_cmp);
+            let game_active = game_tracker.update(
+                sample.ts_ms,
+                sample.frames.fps,
+                gpu_pct,
+                sample.foreground.fullscreen,
+                is_non_game,
+            );
             {
                 let mut d = dashboard.lock().unwrap_or_else(|p| p.into_inner());
                 d.observed_seconds = calibration.elapsed().as_secs_f64();

@@ -182,5 +182,7 @@
   "overlay_compact": "Compact strip",
   "overlay_graph": "Frametime graph",
   "overlay_opacity": "Opacity",
-  "overlay_drag_hint": "Unlock position to drag the floating panel anywhere on screen."
+  "overlay_drag_hint": "Unlock position to drag the floating panel anywhere on screen.",
+  "shizuku_retry": "Retry connection",
+  "shizuku_reset": "Reset helper"
 }

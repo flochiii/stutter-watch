@@ -252,12 +252,16 @@
   "hud_corner_tr": "Superior direito",
   "hud_corner_bl": "Inferior esquerdo",
   "hud_corner_br": "Inferior direito",
-  "hud_opacity": "Opacidade do HUD",
+  "hud_opacity": "Opacidade do fundo",
   "hud_fps": "FPS",
   "hud_low_1pct": "1% low FPS",
   "hud_hotkey_hint": "Atalho",
   "rate_mode": "Modo de gravação",
   "rate_auto_game": "Auto (100 ms em jogos)",
   "rate_high": "Sempre alta (100 ms)",
-  "rate_standard": "Padrão (500 ms)"
+  "rate_standard": "Padrão (500 ms)",
+  "hud_fps_graph": "Gráfico de FPS",
+  "hud_show_fps": "FPS",
+  "hud_show_1pct": "1% baixo",
+  "hud_show_framems": "Tempo de quadro, ms"
 }

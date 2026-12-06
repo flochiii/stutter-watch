@@ -252,12 +252,16 @@
   "hud_corner_tr": "Сверху справа",
   "hud_corner_bl": "Снизу слева",
   "hud_corner_br": "Снизу справа",
-  "hud_opacity": "Прозрачность HUD",
+  "hud_opacity": "Прозрачность фона",
   "hud_fps": "FPS",
   "hud_low_1pct": "1% low FPS",
   "hud_hotkey_hint": "Горячая клавиша",
   "rate_mode": "Частота записи в играх",
   "rate_auto_game": "Авто (100 мс в играх)",
   "rate_high": "Всегда частая (100 мс)",
-  "rate_standard": "Стандартная (500 мс)"
+  "rate_standard": "Стандартная (500 мс)",
+  "hud_fps_graph": "График FPS",
+  "hud_show_fps": "FPS",
+  "hud_show_1pct": "1% low",
+  "hud_show_framems": "Время кадра, мс"
 }

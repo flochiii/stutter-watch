@@ -18,7 +18,7 @@ class HelperConnection(private val context: Context) {
     private val token = Binder()
     private var current = Access.Standard
     private val args = Shizuku.UserServiceArgs(ComponentName(context, ShizukuStatsService::class.java))
-        .daemon(false).processNameSuffix("stats").version(BuildConfig.VERSION_CODE)
+        .daemon(false).processNameSuffix("stats").debuggable(BuildConfig.DEBUG).version(BuildConfig.VERSION_CODE)
     private var connection: ServiceConnection? = null
     private var timeout: Job? = null
     @Volatile private var retryAt = 0L
@@ -113,9 +113,18 @@ class HelperConnection(private val context: Context) {
             }
         }.onFailure { failure("helper_start_failed", it) }
         if (binding) timeout = scope.launch {
-            delay(20_000)
+            delay(8_000)
             mutex.withLock { if (connection === next && binding) failure("helper_start_failed", null) }
         }
+    }
+
+    suspend fun resetAndReconnect(access: Access) {
+        mutex.withLock {
+            if (closed) return@withLock
+            detach(removeService = true)
+            delay(250)
+        }
+        connect(access, true)
     }
 
     /** Retry only previously authorized access; never reopen a root prompt in the background. */
@@ -129,10 +138,10 @@ class HelperConnection(private val context: Context) {
     fun accessLost(error: Throwable) { scope.launch { mutex.withLock { failure("access_lost", error, immediateRetry = true) } } }
 
     private suspend fun failure(reason: String, error: Throwable?, immediateRetry: Boolean = false) {
-        detach(removeService = false)
+        detach(removeService = current == Access.Shizuku)
         val denied = current == Access.Root && Shell.isAppGrantedRoot() == false
         if (denied) PreferenceStore(context).rememberRootAuthorization(false)
-        if (immediateRetry && !denied) retryAt = SystemClock.elapsedRealtime() + 2_000
+        retryAt = SystemClock.elapsedRealtime() + if (immediateRetry && !denied) 2_000 else 15_000
         MonitorRuntime.update { it.copy(helper = if (denied) "root_required" else reason, detail = error?.javaClass?.simpleName.orEmpty()) }
     }
 

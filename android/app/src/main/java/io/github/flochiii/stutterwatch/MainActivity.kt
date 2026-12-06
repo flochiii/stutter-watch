@@ -234,7 +234,20 @@ class MainActivity : ComponentActivity() {
                         FilterChip(selected=prefs.access==access,onClick={save(prefs.copy(access=access),access==Access.Root)},label={Text(tr[access.name.lowercase()],maxLines=1)},shape=RoundedCornerShape(3.dp),modifier=Modifier.weight(1f).height(42.dp))
                     } } }
                     item { Text(tr[state.helper],color=Ink.copy(alpha=.7f),fontSize=12.sp) }
-                    if(prefs.access==Access.Shizuku) item { Control(tr["setup_shizuku"],onClick=shizuku); Text(tr["shizuku_help"],fontSize=12.sp,color=Ink.copy(alpha=.7f)) }
+                    if(prefs.access==Access.Shizuku) item {
+                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                            Control(tr["setup_shizuku"],Modifier.weight(1f),onClick=shizuku)
+                            OutlinedButton(
+                                onClick = {
+                                    if (state.running) MonitorRuntime.action(context, RecordingService.RECONNECT, true)
+                                    else save(prefs.copy(access = Access.Shizuku), true)
+                                },
+                                modifier = Modifier.weight(1f).height(42.dp),
+                                shape = RoundedCornerShape(3.dp)
+                            ) { Text(tr["shizuku_retry"], maxLines = 1, fontSize = 12.sp) }
+                        }
+                        Text(tr["shizuku_help"],fontSize=12.sp,color=Ink.copy(alpha=.7f))
+                    }
                     if(prefs.access==Access.Root) item { Text(tr["root_help"],fontSize=12.sp,color=Ink.copy(alpha=.7f)) }
                     item { Section(tr["collection"]) }
                     item { SourceRow(tr["cpu_total"],prefs.cpu,{save(prefs.copy(cpu=it))}) { information="cpu_help" } }

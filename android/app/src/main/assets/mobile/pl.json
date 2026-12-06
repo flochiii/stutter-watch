@@ -182,5 +182,7 @@
   "overlay_compact": "Kompaktowy pasek",
   "overlay_graph": "Wykres czasu klatek",
   "overlay_opacity": "Przezroczystość",
-  "overlay_drag_hint": "Odblokuj pozycję, aby przeciągnąć panel w dowolne miejsce."
+  "overlay_drag_hint": "Odblokuj pozycję, aby przeciągnąć panel w dowolne miejsce.",
+  "shizuku_retry": "Ponów połączenie",
+  "shizuku_reset": "Resetuj pomocnika"
 }

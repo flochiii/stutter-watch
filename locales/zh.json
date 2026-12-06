@@ -252,12 +252,16 @@
   "hud_corner_tr": "右上角",
   "hud_corner_bl": "左下角",
   "hud_corner_br": "右下角",
-  "hud_opacity": "浮窗透明度",
+  "hud_opacity": "背景不透明度",
   "hud_fps": "FPS",
   "hud_low_1pct": "1% low FPS",
   "hud_hotkey_hint": "快捷键",
   "rate_mode": "游戏录制采样模式",
   "rate_auto_game": "自动（游戏内 100 ms）",
   "rate_high": "始终高频（100 ms）",
-  "rate_standard": "标准（500 ms）"
+  "rate_standard": "标准（500 ms）",
+  "hud_fps_graph": "FPS 图表",
+  "hud_show_fps": "FPS",
+  "hud_show_1pct": "1% 低帧",
+  "hud_show_framems": "帧时间, ms"
 }

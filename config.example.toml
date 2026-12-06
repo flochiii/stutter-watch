@@ -78,10 +78,12 @@ hotkey = "Ctrl+Shift+F11"
 auto_show_in_game = false
 corner = "top_left" # top_left, top_right, bottom_left, bottom_right
 layout = "stacked_graph" # stacked_graph, compact_bar
-opacity_pct = 85
+opacity_pct = 85 # 0..100 (0 = transparent background)
 show_fps = true
 show_low_1pct = true
+show_frame_ms = true
 show_frametime_graph = true
+show_fps_graph = true
 show_cpu = true
 show_gpu = true
 show_ram = true

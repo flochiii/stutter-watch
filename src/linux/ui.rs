@@ -762,6 +762,14 @@ impl App {
                 22.0,
             )
             .changed();
+            hud_changed |= check_row(
+                right,
+                &mut self.config.hud.show_fps_graph,
+                t.get("hud_fps_graph"),
+                360.0,
+                22.0,
+            )
+            .changed();
             let mut compact =
                 self.config.hud.layout == stutter_watch::config::HudLayout::CompactBar;
             if check_row(right, &mut compact, t.get("hud_compact"), 360.0, 22.0).changed() {
@@ -772,6 +780,44 @@ impl App {
                 };
                 hud_changed = true;
             }
+            right.horizontal(|ui| {
+                ui.label(format!(
+                    "{}: {}%",
+                    t.get("hud_opacity"),
+                    self.config.hud.opacity_pct
+                ));
+                let mut op = self.config.hud.opacity_pct as f32;
+                if ui
+                    .add(egui::Slider::new(&mut op, 0.0..=100.0).show_value(false))
+                    .changed()
+                {
+                    self.config.hud.opacity_pct = op.round() as u8;
+                    hud_changed = true;
+                }
+            });
+            right.horizontal_wrapped(|ui| {
+                hud_changed |= ui
+                    .checkbox(&mut self.config.hud.show_fps, t.get("hud_show_fps"))
+                    .changed();
+                hud_changed |= ui
+                    .checkbox(&mut self.config.hud.show_low_1pct, t.get("hud_show_1pct"))
+                    .changed();
+                hud_changed |= ui
+                    .checkbox(
+                        &mut self.config.hud.show_frame_ms,
+                        t.get("hud_show_framems"),
+                    )
+                    .changed();
+                hud_changed |= ui
+                    .checkbox(&mut self.config.hud.show_cpu, t.get("cpu_total"))
+                    .changed();
+                hud_changed |= ui
+                    .checkbox(&mut self.config.hud.show_gpu, t.get("gpu"))
+                    .changed();
+                hud_changed |= ui
+                    .checkbox(&mut self.config.hud.show_ram, t.get("memory"))
+                    .changed();
+            });
             right.add_space(4.0);
             right.horizontal(|ui| {
                 ui.label(t.get("hud_corner"));

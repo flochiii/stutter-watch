@@ -16,6 +16,7 @@ class RecordingService : Service() {
         const val PAUSE="pause"
         const val MARK="mark"
         const val CONFIGURE="configure"
+        const val RECONNECT="reconnect"
         const val CHANNEL="recording"
     }
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
@@ -87,6 +88,15 @@ class RecordingService : Service() {
             scope.launch { runCatching { traces.stop(helper.remote); NativeCore.request("gap","paused") } }
         }
         if(action==MARK) scope.launch { runCatching { NativeCore.request("mark"); traces.protect(); MonitorRuntime.refresh() } }
+        if(action==RECONNECT) {
+            scope.launch {
+                val access=PreferenceStore(this@RecordingService).read().access
+                traces.stop(helper.remote)
+                helper.resetAndReconnect(access)
+                connectedAccess=access
+            }
+            return START_STICKY
+        }
         if(loop==null || loop?.isActive!=true) {
             loop=scope.launch { runRecorder(intent?.getBooleanExtra("manual_access",false)==true) }
         } else if(action==CONFIGURE) scope.launch {

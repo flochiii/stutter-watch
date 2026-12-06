@@ -182,5 +182,7 @@
   "overlay_compact": "紧凑横条",
   "overlay_graph": "帧时间图",
   "overlay_opacity": "透明度",
-  "overlay_drag_hint": "取消锁定即可自由拖动悬浮面板到屏幕任意位置。"
+  "overlay_drag_hint": "取消锁定即可自由拖动悬浮面板到屏幕任意位置。",
+  "shizuku_retry": "重试连接",
+  "shizuku_reset": "重置助手"
 }

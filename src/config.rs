@@ -314,8 +314,8 @@ impl Config {
             "updates.check_interval_hours must be 1..720"
         );
         ensure!(
-            (40..=100).contains(&self.hud.opacity_pct),
-            "hud.opacity_pct must be 40..100"
+            self.hud.opacity_pct <= 100,
+            "hud.opacity_pct must be 0..100"
         );
         ensure!(
             (50..=500).contains(&self.collection.game_sample_ms),
@@ -455,7 +455,9 @@ pub struct HudConfig {
     pub opacity_pct: u8,
     pub show_fps: bool,
     pub show_low_1pct: bool,
+    pub show_frame_ms: bool,
     pub show_frametime_graph: bool,
+    pub show_fps_graph: bool,
     pub show_cpu: bool,
     pub show_gpu: bool,
     pub show_ram: bool,
@@ -472,7 +474,9 @@ impl Default for HudConfig {
             opacity_pct: 85,
             show_fps: true,
             show_low_1pct: true,
+            show_frame_ms: true,
             show_frametime_graph: true,
+            show_fps_graph: true,
             show_cpu: true,
             show_gpu: true,
             show_ram: true,
@@ -630,7 +634,9 @@ mod tests {
         assert_eq!(config.hud.corner, HudCorner::TopLeft);
         assert_eq!(config.collection.rate_mode, RateMode::AutoGame);
         assert_eq!(config.collection.game_sample_ms, 100);
-        config.hud.opacity_pct = 10;
+        config.hud.opacity_pct = 0;
+        assert!(config.validate().is_ok());
+        config.hud.opacity_pct = 101;
         assert!(config.validate().is_err());
         config.hud.opacity_pct = 85;
         config.collection.game_sample_ms = 10;

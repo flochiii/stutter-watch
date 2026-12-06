@@ -902,11 +902,19 @@ unsafe fn setup(hwnd: HWND, s: &mut State) {
             (631, "hud_enabled", config.hud.enabled),
             (632, "hud_auto_game", config.hud.auto_show_in_game),
             (633, "hud_graph", config.hud.show_frametime_graph),
+            (637, "hud_fps_graph", config.hud.show_fps_graph),
             (
                 634,
                 "hud_compact",
                 config.hud.layout == crate::config::HudLayout::CompactBar,
             ),
+            (640, "hud_show_fps", config.hud.show_fps),
+            (641, "hud_show_1pct", config.hud.show_low_1pct),
+            (642, "hud_show_framems", config.hud.show_frame_ms),
+            (643, "cpu_total", config.hud.show_cpu),
+            (644, "gpu", config.hud.show_gpu),
+            (645, "memory", config.hud.show_ram),
+            (646, "dpc", config.hud.show_dpc_delay),
         ] {
             let cb = control(
                 hwnd,
@@ -974,6 +982,33 @@ unsafe fn setup(hwnd: HWND, s: &mut State) {
             crate::config::RateMode::Standard => 2,
         };
         send(rate_combo, CB_SETCURSEL, WPARAM(rate_idx), LPARAM(0));
+        let opacity_combo = control(
+            hwnd,
+            s,
+            w!("COMBOBOX"),
+            "",
+            638,
+            WINDOW_STYLE(CBS_DROPDOWNLIST as u32) | WS_TABSTOP,
+            3,
+        );
+        for pct in [0u8, 25, 50, 75, 85, 100] {
+            let item = wide(&format!("{}: {pct}%", labels.get("hud_opacity")));
+            send(
+                opacity_combo,
+                CB_ADDSTRING,
+                WPARAM(0),
+                LPARAM(item.as_ptr() as isize),
+            );
+        }
+        let op_idx = match config.hud.opacity_pct {
+            0..=12 => 0,
+            13..=37 => 1,
+            38..=62 => 2,
+            63..=80 => 3,
+            81..=92 => 4,
+            _ => 5,
+        };
+        send(opacity_combo, CB_SETCURSEL, WPARAM(op_idx), LPARAM(0));
         s.banner_label = control(hwnd, s, w!("STATIC"), "", 700, WINDOW_STYLE(0), usize::MAX);
         s.banner_action = control(
             hwnd,
@@ -1275,19 +1310,37 @@ unsafe fn layout(hwnd: HWND, s: &mut State) {
                 624 => (settings_x, 242 + b, (width - settings_x - 18).max(200), 22),
                 625 => (settings_x, 272 + b, (width - settings_x - 18).max(200), 26),
                 626 => (settings_x, 308 + b, 155, 30),
-                627 => (
-                    settings_x + 165,
-                    314 + b,
-                    (width - settings_x - 183).max(120),
-                    24,
+                627 => (settings_x, 344 + b, (width - settings_x - 18).max(240), 22),
+                630 => (settings_x, 374 + b, (width - settings_x - 18).max(200), 22),
+                631 => (settings_x, 400 + b, 195, 22),
+                632 => (
+                    settings_x + 200,
+                    400 + b,
+                    (width - settings_x - 218).max(160),
+                    22,
                 ),
-                630 => (settings_x, 354 + b, (width - settings_x - 18).max(200), 22),
-                631 => (settings_x, 382 + b, (width - settings_x - 18).max(200), 24),
-                632 => (settings_x, 408 + b, (width - settings_x - 18).max(200), 24),
-                633 => (settings_x, 434 + b, (width - settings_x - 18).max(200), 24),
-                634 => (settings_x, 460 + b, (width - settings_x - 18).max(200), 24),
-                635 => (settings_x, 492 + b, 175, 160),
-                636 => (settings_x + 185, 492 + b, 210, 160),
+                633 => (settings_x, 424 + b, 195, 22),
+                637 => (
+                    settings_x + 200,
+                    424 + b,
+                    (width - settings_x - 218).max(160),
+                    22,
+                ),
+                634 => (settings_x, 448 + b, (width - settings_x - 18).max(200), 22),
+                635 => (settings_x, 476 + b, 145, 160),
+                636 => (settings_x + 153, 476 + b, 145, 160),
+                638 => (
+                    settings_x + 306,
+                    476 + b,
+                    (width - settings_x - 324).max(130),
+                    160,
+                ),
+                640..=646 => {
+                    let i = (id - 640) as i32;
+                    let col = i % 2;
+                    let row = i / 2;
+                    (settings_x + col * 195, 512 + b + row * 22, 190, 20)
+                }
                 400..=407 => legend_geometry(s, id - 400, width, height),
                 _ => (0, 0, 0, 0),
             };
@@ -1313,7 +1366,12 @@ unsafe fn layout(hwnd: HWND, s: &mut State) {
                 },
             );
         }
-        let _ = InvalidateRect(Some(hwnd), None, true);
+        let _ = RedrawWindow(
+            Some(hwnd),
+            None,
+            None,
+            RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN,
+        );
     }
 }
 fn set_text(hwnd: HWND, text: &str) {
@@ -1981,7 +2039,15 @@ unsafe fn config_changed(hwnd: HWND, s: &mut State) {
                 631 => Some("hud_enabled"),
                 632 => Some("hud_auto_game"),
                 633 => Some("hud_graph"),
+                637 => Some("hud_fps_graph"),
                 634 => Some("hud_compact"),
+                640 => Some("hud_show_fps"),
+                641 => Some("hud_show_1pct"),
+                642 => Some("hud_show_framems"),
+                643 => Some("cpu_total"),
+                644 => Some("gpu"),
+                645 => Some("memory"),
+                646 => Some("dpc"),
                 702 => Some("updates_dismiss"),
                 600..=606 => Some(TRAY_KEYS[id - 600]),
                 20 => Some("mark"),
@@ -3747,7 +3813,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                             s.updater.check_now();
                             update_banner_ui(hwnd, s);
                         }
-                        631..=636 => {
+                        631..=646 => {
                             let is_checked = |cid: i32| {
                                 GetDlgItem(Some(hwnd), cid).is_ok_and(|c| {
                                     send(c, BM_GETCHECK, WPARAM(0), LPARAM(0)).0 == 1
@@ -3762,11 +3828,19 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                             d.config.hud.enabled = is_checked(631);
                             d.config.hud.auto_show_in_game = is_checked(632);
                             d.config.hud.show_frametime_graph = is_checked(633);
+                            d.config.hud.show_fps_graph = is_checked(637);
                             d.config.hud.layout = if is_checked(634) {
                                 crate::config::HudLayout::CompactBar
                             } else {
                                 crate::config::HudLayout::StackedGraph
                             };
+                            d.config.hud.show_fps = is_checked(640);
+                            d.config.hud.show_low_1pct = is_checked(641);
+                            d.config.hud.show_frame_ms = is_checked(642);
+                            d.config.hud.show_cpu = is_checked(643);
+                            d.config.hud.show_gpu = is_checked(644);
+                            d.config.hud.show_ram = is_checked(645);
+                            d.config.hud.show_dpc_delay = is_checked(646);
                             d.config.hud.corner = match combo_sel(635) {
                                 1 => crate::config::HudCorner::TopRight,
                                 2 => crate::config::HudCorner::BottomLeft,
@@ -3777,6 +3851,14 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                                 1 => crate::config::RateMode::High,
                                 2 => crate::config::RateMode::Standard,
                                 _ => crate::config::RateMode::AutoGame,
+                            };
+                            d.config.hud.opacity_pct = match combo_sel(638) {
+                                0 => 0,
+                                1 => 25,
+                                2 => 50,
+                                3 => 75,
+                                4 => 85,
+                                _ => 100,
                             };
                             if !d.config_path.as_os_str().is_empty() {
                                 let _ = d.config.save(&d.config_path);

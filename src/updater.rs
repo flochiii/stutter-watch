@@ -499,6 +499,7 @@ where
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
                     .spawn()?;
+                let _ = fs::write(config_path.with_file_name(".reopen-panel"), b"1");
                 Ok(InstallOutcome::LaunchedInstaller)
             }
             #[cfg(not(windows))]
@@ -508,6 +509,7 @@ where
             #[cfg(windows)]
             {
                 install_windows_portable(&asset_path, &stage_dir, config_path)?;
+                let _ = fs::write(config_path.with_file_name(".reopen-panel"), b"1");
                 Ok(InstallOutcome::RelaunchedSelf)
             }
             #[cfg(not(windows))]

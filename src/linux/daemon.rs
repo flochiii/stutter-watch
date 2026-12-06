@@ -238,8 +238,12 @@ pub fn run(config: Config, path: &Path, seconds: Option<u64>, no_tray: bool) -> 
                 .adapters
                 .iter()
                 .filter_map(|a| a.usage_pct)
-                .any(|u| u >= 35.0);
-            let game_now = active_gpu || sample.frames.fps.is_some_and(|f| f >= 15.0);
+                .any(|u| u >= 25.0);
+            let is_non_game = stutter_watch::dashboard::is_non_game_app(&sample.foreground.program);
+            let game_now = !is_non_game
+                && (active_gpu
+                    || (sample.foreground.fullscreen
+                        && sample.frames.fps.is_some_and(|f| f >= 20.0)));
             snapshot.game_active = game_now;
             next_sleep_ms = match c.collection.rate_mode {
                 stutter_watch::config::RateMode::Standard => c.sample_ms,

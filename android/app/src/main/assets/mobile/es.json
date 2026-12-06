@@ -182,5 +182,7 @@
   "overlay_compact": "Barra compacta",
   "overlay_graph": "Gráfico de frame time",
   "overlay_opacity": "Opacidad",
-  "overlay_drag_hint": "Desbloquea la posición para arrastrar el panel a cualquier lugar."
+  "overlay_drag_hint": "Desbloquea la posición para arrastrar el panel a cualquier lugar.",
+  "shizuku_retry": "Reintentar conexión",
+  "shizuku_reset": "Restablecer asistente"
 }

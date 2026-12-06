@@ -252,12 +252,16 @@
   "hud_corner_tr": "右上",
   "hud_corner_bl": "左下",
   "hud_corner_br": "右下",
-  "hud_opacity": "HUD 不透明度",
+  "hud_opacity": "背景の不透明度",
   "hud_fps": "FPS",
   "hud_low_1pct": "1% low FPS",
   "hud_hotkey_hint": "切替ホットキー",
   "rate_mode": "ゲーム記録モード",
   "rate_auto_game": "自動 (ゲーム中 100 ms)",
   "rate_high": "常に高頻度 (100 ms)",
-  "rate_standard": "標準 (500 ms)"
+  "rate_standard": "標準 (500 ms)",
+  "hud_fps_graph": "FPS グラフ",
+  "hud_show_fps": "FPS",
+  "hud_show_1pct": "1% Low",
+  "hud_show_framems": "フレーム時間, ms"
 }

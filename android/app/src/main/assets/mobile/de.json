@@ -182,5 +182,7 @@
   "overlay_compact": "Kompakte Leiste",
   "overlay_graph": "Frametime-Verlauf",
   "overlay_opacity": "Deckkraft",
-  "overlay_drag_hint": "Sperre aufheben, um das Overlay frei auf dem Bildschirm zu verschieben."
+  "overlay_drag_hint": "Sperre aufheben, um das Overlay frei auf dem Bildschirm zu verschieben.",
+  "shizuku_retry": "Verbindung wiederholen",
+  "shizuku_reset": "Helfer zurücksetzen"
 }

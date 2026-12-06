@@ -76,7 +76,7 @@ impl Dashboard {
             warnings: Vec::new(),
             samples: 0,
             history_loading: true,
-            hud_frames: VecDeque::with_capacity(120),
+            hud_frames: VecDeque::with_capacity(420),
             game_active: false,
         }
     }
@@ -95,13 +95,13 @@ impl Dashboard {
                 .iter()
                 .filter(|o| o.kind != FrameKind::WorkDuration && o.duration_ms.is_finite())
             {
-                if self.hud_frames.len() >= 120 {
+                if self.hud_frames.len() >= 420 {
                     self.hud_frames.pop_front();
                 }
                 self.hud_frames.push_back(obs.duration_ms as f32);
             }
         } else if let Some(ms) = s.frames.frame_time_ms.filter(|v| v.is_finite() && *v > 0.0) {
-            if self.hud_frames.len() >= 120 {
+            if self.hud_frames.len() >= 420 {
                 self.hud_frames.pop_front();
             }
             self.hud_frames.push_back(ms as f32);
@@ -166,6 +166,71 @@ pub fn envelope(
         .collect()
 }
 
+pub fn is_non_game_app(program: &str) -> bool {
+    let name = program
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(program)
+        .trim()
+        .to_ascii_lowercase();
+    let stem = name.strip_suffix(".exe").unwrap_or(&name);
+    if stem.is_empty() {
+        return true;
+    }
+    matches!(
+        stem,
+        "explorer"
+            | "dwm"
+            | "lockapp"
+            | "searchhost"
+            | "shellexperiencehost"
+            | "startmenuexperiencehost"
+            | "applicationframehost"
+            | "textinputhost"
+            | "systemsettings"
+            | "taskmgr"
+            | "stutter-watch"
+            | "antigravity"
+            | "code"
+            | "cursor"
+            | "windsurf"
+            | "zed"
+            | "devenv"
+            | "rider64"
+            | "idea64"
+            | "clion64"
+            | "pycharm64"
+            | "zoom"
+            | "teams"
+            | "ms-teams"
+            | "slack"
+            | "discord"
+            | "telegram"
+            | "skype"
+            | "chrome"
+            | "msedge"
+            | "msedgewebview2"
+            | "firefox"
+            | "brave"
+            | "opera"
+            | "vivaldi"
+            | "obs64"
+            | "obs32"
+            | "windowsterminal"
+            | "wt"
+            | "powershell"
+            | "pwsh"
+            | "cmd"
+            | "conhost"
+            | "spotify"
+            | "vlc"
+            | "obsidian"
+            | "notion"
+            | "notepad"
+            | "notepad++"
+    )
+}
+
 /// Hysteresis tracker that detects active 3D rendering so telemetry boosts to high-rate mode.
 #[derive(Clone, Debug, Default)]
 pub struct GameActivityTracker {
@@ -175,19 +240,28 @@ pub struct GameActivityTracker {
 }
 
 impl GameActivityTracker {
-    pub fn update(&mut self, now_ms: u64, fps: Option<f64>, is_system_shell: bool) -> bool {
-        let rendering = !is_system_shell && fps.is_some_and(|v| v.is_finite() && v >= 15.0);
+    pub fn update(
+        &mut self,
+        now_ms: u64,
+        fps: Option<f64>,
+        gpu_pct: Option<f64>,
+        fullscreen: bool,
+        is_non_game: bool,
+    ) -> bool {
+        let rendering = !is_non_game
+            && fps.is_some_and(|v| v.is_finite() && v >= 20.0)
+            && (fullscreen || gpu_pct.is_some_and(|g| g >= 20.0));
         if rendering {
             self.idle_since_ms = None;
             let start = *self.active_since_ms.get_or_insert(now_ms);
-            if now_ms.saturating_sub(start) >= 2_000 {
+            if now_ms.saturating_sub(start) >= 500 {
                 self.game_active = true;
             }
         } else {
             self.active_since_ms = None;
             if self.game_active {
                 let idle_start = *self.idle_since_ms.get_or_insert(now_ms);
-                if now_ms.saturating_sub(idle_start) >= 5_000 {
+                if now_ms.saturating_sub(idle_start) >= 1_500 {
                     self.game_active = false;
                 }
             }
@@ -216,15 +290,19 @@ mod tests {
 
     #[test]
     fn game_activity_tracker_applies_hysteresis_and_rate_modes() {
+        assert!(is_non_game_app("Antigravity.exe"));
+        assert!(is_non_game_app("C:\\Program Files\\Zoom\\bin\\Zoom.exe"));
+        assert!(!is_non_game_app("cs2.exe"));
+
         let mut tracker = GameActivityTracker::default();
         let config = Config::default();
-        assert!(!tracker.update(0, Some(120.0), true));
-        assert!(!tracker.update(500, Some(120.0), false));
-        assert!(!tracker.update(2_000, Some(120.0), false));
-        assert!(tracker.update(2_500, Some(120.0), false));
+        assert!(!tracker.update(0, Some(120.0), Some(80.0), true, true));
+        assert!(!tracker.update(100, Some(120.0), Some(5.0), false, false));
+        assert!(!tracker.update(200, Some(120.0), Some(45.0), false, false));
+        assert!(tracker.update(750, Some(120.0), Some(45.0), false, false));
         assert_eq!(tracker.effective_sample_ms(&config), 100);
-        assert!(tracker.update(6_000, Some(0.0), false));
-        assert!(!tracker.update(11_000, Some(0.0), false));
+        assert!(tracker.update(1_200, Some(0.0), Some(0.0), false, false));
+        assert!(!tracker.update(2_800, Some(0.0), Some(0.0), false, false));
         assert_eq!(tracker.effective_sample_ms(&config), 500);
     }
 }
