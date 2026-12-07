@@ -218,6 +218,9 @@ impl Config {
                 config.collection.boot = config.boot_seconds > 0;
             }
         }
+        if document.get("hud").and_then(|h| h.get("graphs")).is_none() {
+            config.hud.sync_graphs_from_legacy();
+        }
         config.validate()?;
         if config.logs_dir.is_relative() {
             config.logs_dir = std::path::absolute(path)?
@@ -316,6 +319,30 @@ impl Config {
         ensure!(
             self.hud.opacity_pct <= 100,
             "hud.opacity_pct must be 0..100"
+        );
+        ensure!(
+            (8..=20).contains(&self.hud.font_size),
+            "hud.font_size must be 8..20"
+        );
+        ensure!(
+            (75..=200).contains(&self.hud.scale_pct),
+            "hud.scale_pct must be 75..200"
+        );
+        ensure!(
+            (120..=600).contains(&self.hud.graph_width),
+            "hud.graph_width must be 120..600"
+        );
+        ensure!(
+            (24..=140).contains(&self.hud.graph_height),
+            "hud.graph_height must be 24..140"
+        );
+        ensure!(
+            self.hud.margin_x <= 500 && self.hud.margin_y <= 500,
+            "hud.margin_x/y must be 0..500"
+        );
+        ensure!(
+            self.hud.graphs.len() <= 16,
+            "hud.graphs must have at most 16 graphs"
         );
         ensure!(
             (50..=500).contains(&self.collection.game_sample_ms),
@@ -444,6 +471,117 @@ pub enum HudLayout {
     CompactBar,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HudMetric {
+    #[default]
+    FrametimeMs,
+    Fps,
+    CpuPct,
+    GpuPct,
+    GpuTempC,
+    GpuClockMHz,
+    GpuPowerW,
+    VramPct,
+    RamPct,
+    DpcPct,
+    DiskLatencyMs,
+    PresentWorkMs,
+    WindowResponseMs,
+}
+
+impl HudMetric {
+    pub const ALL: [HudMetric; 13] = [
+        HudMetric::FrametimeMs,
+        HudMetric::Fps,
+        HudMetric::CpuPct,
+        HudMetric::GpuPct,
+        HudMetric::GpuTempC,
+        HudMetric::GpuClockMHz,
+        HudMetric::GpuPowerW,
+        HudMetric::VramPct,
+        HudMetric::RamPct,
+        HudMetric::DpcPct,
+        HudMetric::DiskLatencyMs,
+        HudMetric::PresentWorkMs,
+        HudMetric::WindowResponseMs,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::FrametimeMs => "metric_frametime",
+            Self::Fps => "fps",
+            Self::CpuPct => "cpu_total",
+            Self::GpuPct => "gpu",
+            Self::GpuTempC => "metric_gpu_temp",
+            Self::GpuClockMHz => "metric_gpu_clock",
+            Self::GpuPowerW => "metric_gpu_power",
+            Self::VramPct => "linux_vram",
+            Self::RamPct => "memory",
+            Self::DpcPct => "dpc",
+            Self::DiskLatencyMs => "metric_disk_latency",
+            Self::PresentWorkMs => "metric_present_work",
+            Self::WindowResponseMs => "window_response",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::FrametimeMs => "FT",
+            Self::Fps => "FPS",
+            Self::CpuPct => "CPU",
+            Self::GpuPct => "GPU",
+            Self::GpuTempC => "GTMP",
+            Self::GpuClockMHz => "GCLK",
+            Self::GpuPowerW => "GPWR",
+            Self::VramPct => "VRAM",
+            Self::RamPct => "RAM",
+            Self::DpcPct => "DPC",
+            Self::DiskLatencyMs => "DISK",
+            Self::PresentWorkMs => "PRES",
+            Self::WindowResponseMs => "WND",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HudGraphStyle {
+    #[default]
+    Line,
+    Area,
+    Bars,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HudAccent {
+    #[default]
+    RtssOrange,
+    Severity,
+    Cyan,
+    Green,
+    White,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HudGraphConfig {
+    pub id: String,
+    pub style: HudGraphStyle,
+    pub metrics: Vec<HudMetric>,
+}
+
+impl Default for HudGraphConfig {
+    fn default() -> Self {
+        Self {
+            id: "g1".into(),
+            style: HudGraphStyle::Line,
+            metrics: vec![HudMetric::FrametimeMs],
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct HudConfig {
@@ -453,6 +591,14 @@ pub struct HudConfig {
     pub corner: HudCorner,
     pub layout: HudLayout,
     pub opacity_pct: u8,
+    pub font_size: u8,
+    pub scale_pct: u8,
+    pub accent: HudAccent,
+    pub text_outline: bool,
+    pub margin_x: u16,
+    pub margin_y: u16,
+    pub graph_width: u16,
+    pub graph_height: u16,
     pub show_fps: bool,
     pub show_low_1pct: bool,
     pub show_frame_ms: bool,
@@ -460,8 +606,13 @@ pub struct HudConfig {
     pub show_fps_graph: bool,
     pub show_cpu: bool,
     pub show_gpu: bool,
+    pub show_gpu_temp: bool,
+    pub show_gpu_clock: bool,
+    pub show_gpu_power: bool,
+    pub show_vram: bool,
     pub show_ram: bool,
     pub show_dpc_delay: bool,
+    pub graphs: Vec<HudGraphConfig>,
 }
 impl Default for HudConfig {
     fn default() -> Self {
@@ -472,6 +623,14 @@ impl Default for HudConfig {
             corner: HudCorner::TopLeft,
             layout: HudLayout::StackedGraph,
             opacity_pct: 85,
+            font_size: 11,
+            scale_pct: 100,
+            accent: HudAccent::RtssOrange,
+            text_outline: true,
+            margin_x: 14,
+            margin_y: 14,
+            graph_width: 220,
+            graph_height: 42,
             show_fps: true,
             show_low_1pct: true,
             show_frame_ms: true,
@@ -479,9 +638,45 @@ impl Default for HudConfig {
             show_fps_graph: true,
             show_cpu: true,
             show_gpu: true,
+            show_gpu_temp: true,
+            show_gpu_clock: false,
+            show_gpu_power: false,
+            show_vram: false,
             show_ram: true,
             show_dpc_delay: false,
+            graphs: vec![
+                HudGraphConfig {
+                    id: "g1".into(),
+                    style: HudGraphStyle::Line,
+                    metrics: vec![HudMetric::FrametimeMs],
+                },
+                HudGraphConfig {
+                    id: "g2".into(),
+                    style: HudGraphStyle::Line,
+                    metrics: vec![HudMetric::Fps],
+                },
+            ],
         }
+    }
+}
+impl HudConfig {
+    pub fn sync_graphs_from_legacy(&mut self) {
+        let mut list = Vec::new();
+        if self.show_frametime_graph {
+            list.push(HudGraphConfig {
+                id: "g1".into(),
+                style: HudGraphStyle::Line,
+                metrics: vec![HudMetric::FrametimeMs],
+            });
+        }
+        if self.show_fps_graph {
+            list.push(HudGraphConfig {
+                id: "g2".into(),
+                style: HudGraphStyle::Line,
+                metrics: vec![HudMetric::Fps],
+            });
+        }
+        self.graphs = list;
     }
 }
 impl Collection {
@@ -641,5 +836,25 @@ mod tests {
         config.hud.opacity_pct = 85;
         config.collection.game_sample_ms = 10;
         assert!(config.validate().is_err());
+    }
+    #[test]
+    fn legacy_hud_graph_flags_migrate_and_new_fields_validate() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy_hud_graphs.toml");
+        std::fs::write(
+            &path,
+            "schema_version = 2\n[hud]\nshow_frametime_graph = true\nshow_fps_graph = false\n",
+        )
+        .unwrap();
+        let mut config = Config::load(&path).unwrap();
+        assert_eq!(config.hud.graphs.len(), 1);
+        assert_eq!(config.hud.graphs[0].metrics, vec![HudMetric::FrametimeMs]);
+        config.hud.graph_width = 119;
+        assert!(config.validate().is_err());
+        config.hud.graph_width = 240;
+        config.hud.scale_pct = 201;
+        assert!(config.validate().is_err());
+        config.hud.scale_pct = 100;
+        assert!(config.validate().is_ok());
     }
 }

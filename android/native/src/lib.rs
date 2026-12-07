@@ -19,7 +19,17 @@ fn dispatch(command: &str, input: &str) -> Result<String, String> {
         .map_err(|_| "Recorder lock poisoned".to_string())?;
     if command == "open" {
         if slot.is_none() {
-            *slot = Some(Session::open(input).map_err(|e| e.to_string())?);
+            let session = Session::open(input).map_err(|e| e.to_string())?;
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(input)
+                && let Some(dir) = val.get("directory").and_then(|d| d.as_str())
+            {
+                let base = std::path::Path::new(dir)
+                    .parent()
+                    .unwrap_or(std::path::Path::new(dir));
+                stutter_watch::diag_log::init(base);
+                stutter_watch::diag_log::install_panic_hook();
+            }
+            *slot = Some(session);
         }
         return Ok("{}".into());
     }

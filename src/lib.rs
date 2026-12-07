@@ -10,6 +10,7 @@ pub mod config;
 pub mod dashboard;
 pub mod design;
 pub mod detector;
+pub mod diag_log;
 pub mod history;
 pub mod hotkey;
 pub mod i18n;
