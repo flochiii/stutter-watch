@@ -23,6 +23,8 @@ use windows::{
     },
     core::{PCWSTR, PWSTR, w},
 };
+#[path = "node_editor_win.rs"]
+mod node_editor_win;
 #[path = "workbench_window.rs"]
 mod workbench_window;
 
@@ -56,6 +58,7 @@ pub const TRAY_KEYS: [&str; 7] = [
 ];
 pub const CONFIG_CHANGED: u32 = WM_APP + 10;
 const ANALYSIS_CLOSED: u32 = WM_APP + 11;
+const TBM_GETPOS: u32 = WM_USER;
 
 /// Route modeless analysis controls through the same dialog keyboard navigation.
 ///
@@ -166,6 +169,7 @@ struct State {
     details_window: HWND,
     details_edit: HWND,
     analysis_window: HWND,
+    node_window: HWND,
     updater: stutter_watch::updater::UpdateController,
     autostart_check: HWND,
     auto_update_check: HWND,
@@ -247,6 +251,7 @@ pub fn open(shared: Arc<Mutex<Dashboard>>, sender: SyncSender<Command>) -> Resul
             theme: Theme::new(),
             details_window: HWND::default(),
             analysis_window: HWND::default(),
+            node_window: HWND::default(),
             details_edit: HWND::default(),
             updater: stutter_watch::updater::UpdateController::default(),
             autostart_check: HWND::default(),
@@ -503,7 +508,7 @@ unsafe fn setup(hwnd: HWND, s: &mut State) {
             labels.get("collect_hint"),
             40,
             WINDOW_STYLE(0),
-            1,
+            3,
         );
         for (i, key) in SOURCE_KEYS.iter().enumerate() {
             let c = control(
@@ -513,7 +518,7 @@ unsafe fn setup(hwnd: HWND, s: &mut State) {
                 labels.get(key),
                 100 + i,
                 WINDOW_STYLE(BS_AUTOCHECKBOX as u32) | WS_TABSTOP,
-                1,
+                3,
             );
             let _ = send(
                 c,
@@ -529,7 +534,7 @@ unsafe fn setup(hwnd: HWND, s: &mut State) {
                 "ⓘ",
                 500 + i,
                 WINDOW_STYLE(windows::Win32::System::SystemServices::SS_NOTIFY.0),
-                1,
+                3,
             );
             s.help_texts.push(wide(labels.get(&format!("help_{key}"))));
             let info = TTTOOLINFOW {
@@ -850,6 +855,24 @@ unsafe fn setup(hwnd: HWND, s: &mut State) {
         control(
             hwnd,
             s,
+            w!("BUTTON"),
+            labels.get("export_log_report"),
+            657,
+            WS_TABSTOP,
+            3,
+        );
+        control(
+            hwnd,
+            s,
+            w!("BUTTON"),
+            labels.get("apply"),
+            658,
+            WS_TABSTOP,
+            3,
+        );
+        control(
+            hwnd,
+            s,
             w!("STATIC"),
             labels.get("settings_updates"),
             624,
@@ -901,8 +924,7 @@ unsafe fn setup(hwnd: HWND, s: &mut State) {
         for (cid, key, checked) in [
             (631, "hud_enabled", config.hud.enabled),
             (632, "hud_auto_game", config.hud.auto_show_in_game),
-            (633, "hud_graph", config.hud.show_frametime_graph),
-            (637, "hud_fps_graph", config.hud.show_fps_graph),
+            (653, "hud_text_outline", config.hud.text_outline),
             (
                 634,
                 "hud_compact",
@@ -915,6 +937,10 @@ unsafe fn setup(hwnd: HWND, s: &mut State) {
             (644, "gpu", config.hud.show_gpu),
             (645, "memory", config.hud.show_ram),
             (646, "dpc", config.hud.show_dpc_delay),
+            (660, "metric_gpu_temp", config.hud.show_gpu_temp),
+            (661, "metric_gpu_clock", config.hud.show_gpu_clock),
+            (662, "metric_gpu_power", config.hud.show_gpu_power),
+            (663, "linux_vram", config.hud.show_vram),
         ] {
             let cb = control(
                 hwnd,
@@ -982,33 +1008,162 @@ unsafe fn setup(hwnd: HWND, s: &mut State) {
             crate::config::RateMode::Standard => 2,
         };
         send(rate_combo, CB_SETCURSEL, WPARAM(rate_idx), LPARAM(0));
-        let opacity_combo = control(
+        control(
+            hwnd,
+            s,
+            w!("STATIC"),
+            &format!("{}: {}%", labels.get("hud_opacity"), config.hud.opacity_pct),
+            639,
+            WINDOW_STYLE(0),
+            3,
+        );
+        let opacity_slider = control(
+            hwnd,
+            s,
+            TRACKBAR_CLASSW,
+            "",
+            638,
+            WINDOW_STYLE(TBS_HORZ | TBS_NOTICKS) | WS_TABSTOP,
+            3,
+        );
+        send(
+            opacity_slider,
+            TBM_SETRANGE,
+            WPARAM(1),
+            LPARAM((100 << 16) as isize),
+        );
+        send(
+            opacity_slider,
+            TBM_SETPOS,
+            WPARAM(1),
+            LPARAM(config.hud.opacity_pct as isize),
+        );
+
+        control(
+            hwnd,
+            s,
+            w!("STATIC"),
+            &format!("{}:", labels.get("hud_graph_width")),
+            649,
+            WINDOW_STYLE(0),
+            3,
+        );
+        let width_slider = control(
+            hwnd,
+            s,
+            TRACKBAR_CLASSW,
+            "",
+            647,
+            WINDOW_STYLE(TBS_HORZ | TBS_NOTICKS) | WS_TABSTOP,
+            3,
+        );
+        send(
+            width_slider,
+            TBM_SETRANGE,
+            WPARAM(1),
+            LPARAM(((600 << 16) | 120) as isize),
+        );
+        send(
+            width_slider,
+            TBM_SETPOS,
+            WPARAM(1),
+            LPARAM(config.hud.graph_width as isize),
+        );
+        control(
+            hwnd,
+            s,
+            w!("EDIT"),
+            &config.hud.graph_width.to_string(),
+            648,
+            WS_BORDER | WS_TABSTOP | WINDOW_STYLE(ES_NUMBER as u32),
+            3,
+        );
+
+        control(
+            hwnd,
+            s,
+            w!("STATIC"),
+            &format!("{}: {}%", labels.get("hud_scale"), config.hud.scale_pct),
+            651,
+            WINDOW_STYLE(0),
+            3,
+        );
+        let scale_slider = control(
+            hwnd,
+            s,
+            TRACKBAR_CLASSW,
+            "",
+            650,
+            WINDOW_STYLE(TBS_HORZ | TBS_NOTICKS) | WS_TABSTOP,
+            3,
+        );
+        send(
+            scale_slider,
+            TBM_SETRANGE,
+            WPARAM(1),
+            LPARAM(((200 << 16) | 75) as isize),
+        );
+        send(
+            scale_slider,
+            TBM_SETPOS,
+            WPARAM(1),
+            LPARAM(config.hud.scale_pct as isize),
+        );
+
+        let accent_combo = control(
             hwnd,
             s,
             w!("COMBOBOX"),
             "",
-            638,
+            652,
             WINDOW_STYLE(CBS_DROPDOWNLIST as u32) | WS_TABSTOP,
             3,
         );
-        for pct in [0u8, 25, 50, 75, 85, 100] {
-            let item = wide(&format!("{}: {pct}%", labels.get("hud_opacity")));
+        for name in ["RTSS Orange", "Severity", "Cyan", "Green", "White"] {
+            let item = wide(name);
             send(
-                opacity_combo,
+                accent_combo,
                 CB_ADDSTRING,
                 WPARAM(0),
                 LPARAM(item.as_ptr() as isize),
             );
         }
-        let op_idx = match config.hud.opacity_pct {
-            0..=12 => 0,
-            13..=37 => 1,
-            38..=62 => 2,
-            63..=80 => 3,
-            81..=92 => 4,
-            _ => 5,
+        let accent_idx = match config.hud.accent {
+            crate::config::HudAccent::RtssOrange => 0,
+            crate::config::HudAccent::Severity => 1,
+            crate::config::HudAccent::Cyan => 2,
+            crate::config::HudAccent::Green => 3,
+            crate::config::HudAccent::White => 4,
         };
-        send(opacity_combo, CB_SETCURSEL, WPARAM(op_idx), LPARAM(0));
+        send(accent_combo, CB_SETCURSEL, WPARAM(accent_idx), LPARAM(0));
+
+        control(
+            hwnd,
+            s,
+            w!("EDIT"),
+            &config.hud.margin_x.to_string(),
+            654,
+            WS_BORDER | WS_TABSTOP | WINDOW_STYLE(ES_NUMBER as u32),
+            3,
+        );
+        control(
+            hwnd,
+            s,
+            w!("EDIT"),
+            &config.hud.margin_y.to_string(),
+            655,
+            WS_BORDER | WS_TABSTOP | WINDOW_STYLE(ES_NUMBER as u32),
+            3,
+        );
+        control(
+            hwnd,
+            s,
+            w!("BUTTON"),
+            labels.get("hud_node_editor"),
+            656,
+            WS_TABSTOP,
+            3,
+        );
         s.banner_label = control(hwnd, s, w!("STATIC"), "", 700, WINDOW_STYLE(0), usize::MAX);
         s.banner_action = control(
             hwnd,
@@ -1226,36 +1381,37 @@ unsafe fn layout(hwnd: HWND, s: &mut State) {
                 700 => (18, 64, (width - 296).max(160), 24),
                 701 => (width - 266, 58, 126, 30),
                 702 => (width - 132, 58, 114, 30),
-                40 => (18, 76 + b, width - 36, 24),
+                40 => (18, 390 + b, 420, 22),
                 100..=113 => {
                     let i = id - 100;
                     (
                         18 + (i / 7) as i32 * 210,
-                        104 + b + (i % 7) as i32 * 30,
+                        416 + b + (i % 7) as i32 * 26,
                         if i < 7 { 170 } else { 195 },
-                        26,
+                        24,
                     )
                 }
                 500..=513 => {
                     let i = id - 500;
                     (
                         if i < 7 { 196 } else { 431 },
-                        104 + b + (i % 7) as i32 * 30,
+                        416 + b + (i % 7) as i32 * 26,
                         24,
-                        26,
+                        24,
                     )
                 }
-                46 => (18, 368 + b, label_widths[0], 22),
+                658 => (18, 604 + b, apply_w, 28),
+                46 => (18, 76 + b, label_widths[0], 22),
                 47 => (settings_x, 108 + b, label_widths[1], 24),
-                200 => (mode_x, 364 + b, 230, 100),
-                42 => (18, 402 + b, label_widths[2], 22),
-                201 => (budget_x, 398 + b, 60, 30),
-                43 => (retention_label_x, 402 + b, label_widths[3], 22),
-                202 => (retention_x, 398 + b, 60, 30),
+                200 => (mode_x, 72 + b, 230, 100),
+                42 => (18, 110 + b, label_widths[2], 22),
+                201 => (budget_x, 106 + b, 60, 30),
+                43 => (retention_label_x, 110 + b, label_widths[3], 22),
+                202 => (retention_x, 106 + b, 60, 30),
                 203 => (language_x, 104 + b, 170, 202),
-                204 => (18, 444 + b, apply_w, 30),
-                205 => (18, 486 + b, 170, 28),
-                44 => (18, 500 + b, width - 36, (height - 586 - b).max(35)),
+                204 => (18, 150 + b, apply_w, 30),
+                205 => (18 + apply_w + 12, 150 + b, 170, 30),
+                44 => (18, 196 + b, width - 36, (height - 246 - b).max(80)),
                 45 => (18, 242 + b, width - 36, 80),
                 301 => (18, 72 + b, incident_action_widths[0], 30),
                 302 => (
@@ -1305,42 +1461,83 @@ unsafe fn layout(hwnd: HWND, s: &mut State) {
                 ),
                 620 => (settings_x, 76 + b, (width - settings_x - 18).max(200), 22),
                 621 => (settings_x, 148 + b, (width - settings_x - 18).max(200), 26),
-                622 => (settings_x, 184 + b, 175, 30),
-                623 => (settings_x + 185, 184 + b, 210, 30),
-                624 => (settings_x, 242 + b, (width - settings_x - 18).max(200), 22),
-                625 => (settings_x, 272 + b, (width - settings_x - 18).max(200), 26),
-                626 => (settings_x, 308 + b, 155, 30),
-                627 => (settings_x, 344 + b, (width - settings_x - 18).max(240), 22),
-                630 => (settings_x, 374 + b, (width - settings_x - 18).max(200), 22),
-                631 => (settings_x, 400 + b, 195, 22),
+                622 => (settings_x, 184 + b, 130, 30),
+                623 => (settings_x + 138, 184 + b, 150, 30),
+                657 => (
+                    settings_x + 296,
+                    184 + b,
+                    (width - settings_x - 314).max(140),
+                    30,
+                ),
+                624 => (settings_x, 224 + b, (width - settings_x - 18).max(200), 22),
+                625 => (settings_x, 250 + b, (width - settings_x - 18).max(200), 26),
+                626 => (settings_x, 282 + b, 155, 30),
+                627 => (
+                    settings_x + 165,
+                    286 + b,
+                    (width - settings_x - 183).max(160),
+                    22,
+                ),
+                630 => (settings_x, 322 + b, (width - settings_x - 18).max(200), 22),
+                631 => (settings_x, 346 + b, 185, 22),
                 632 => (
-                    settings_x + 200,
-                    400 + b,
-                    (width - settings_x - 218).max(160),
+                    settings_x + 190,
+                    346 + b,
+                    (width - settings_x - 208).max(150),
                     22,
                 ),
-                633 => (settings_x, 424 + b, 195, 22),
-                637 => (
-                    settings_x + 200,
-                    424 + b,
-                    (width - settings_x - 218).max(160),
+                634 => (settings_x, 370 + b, 185, 22),
+                653 => (
+                    settings_x + 190,
+                    370 + b,
+                    (width - settings_x - 208).max(150),
                     22,
                 ),
-                634 => (settings_x, 448 + b, (width - settings_x - 18).max(200), 22),
-                635 => (settings_x, 476 + b, 145, 160),
-                636 => (settings_x + 153, 476 + b, 145, 160),
-                638 => (
-                    settings_x + 306,
-                    476 + b,
-                    (width - settings_x - 324).max(130),
+                635 => (settings_x, 396 + b, 138, 160),
+                636 => (settings_x + 144, 396 + b, 138, 160),
+                652 => (
+                    settings_x + 288,
+                    396 + b,
+                    (width - settings_x - 306).max(130),
                     160,
                 ),
+                639 => (settings_x, 428 + b, 145, 22),
+                638 => (
+                    settings_x + 150,
+                    426 + b,
+                    (width - settings_x - 168).max(160),
+                    24,
+                ),
+                649 => (settings_x, 456 + b, 145, 22),
+                647 => (
+                    settings_x + 150,
+                    454 + b,
+                    (width - settings_x - 230).max(120),
+                    24,
+                ),
+                648 => (width - 74, 454 + b, 56, 24),
+                651 => (settings_x, 484 + b, 145, 22),
+                650 => (
+                    settings_x + 150,
+                    482 + b,
+                    (width - settings_x - 280).max(120),
+                    24,
+                ),
+                654 => (width - 124, 482 + b, 48, 24),
+                655 => (width - 68, 482 + b, 48, 24),
                 640..=646 => {
                     let i = (id - 640) as i32;
-                    let col = i % 2;
-                    let row = i / 2;
-                    (settings_x + col * 195, 512 + b + row * 22, 190, 20)
+                    let col = i % 3;
+                    let row = i / 3;
+                    (settings_x + col * 145, 514 + b + row * 22, 140, 20)
                 }
+                660..=663 => {
+                    let i = (id - 660 + 7) as i32;
+                    let col = i % 3;
+                    let row = i / 3;
+                    (settings_x + col * 145, 514 + b + row * 22, 140, 20)
+                }
+                656 => (settings_x, 604 + b, 230, 28),
                 400..=407 => legend_geometry(s, id - 400, width, height),
                 _ => (0, 0, 0, 0),
             };
@@ -3561,6 +3758,53 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                         s.theme.background.0
                     } as isize);
                 }
+                WM_HSCROLL => {
+                    let ctrl = HWND(lp.0 as *mut _);
+                    let cid = GetDlgCtrlID(ctrl);
+                    if matches!(cid, 638 | 647 | 650) {
+                        let pos = send(ctrl, TBM_GETPOS, WPARAM(0), LPARAM(0)).0 as i32;
+                        let mut d = s.shared.lock().unwrap_or_else(|p| p.into_inner());
+                        match cid {
+                            638 => {
+                                d.config.hud.opacity_pct = pos.clamp(0, 100) as u8;
+                                if let Ok(lbl) = GetDlgItem(Some(hwnd), 639) {
+                                    set_text(
+                                        lbl,
+                                        &format!(
+                                            "{}: {}%",
+                                            s.text.get("hud_opacity"),
+                                            d.config.hud.opacity_pct
+                                        ),
+                                    );
+                                }
+                            }
+                            647 => {
+                                d.config.hud.graph_width = pos.clamp(120, 600) as u16;
+                                if let Ok(ed) = GetDlgItem(Some(hwnd), 648) {
+                                    set_text(ed, &d.config.hud.graph_width.to_string());
+                                }
+                            }
+                            650 => {
+                                d.config.hud.scale_pct = pos.clamp(75, 200) as u8;
+                                if let Ok(lbl) = GetDlgItem(Some(hwnd), 651) {
+                                    set_text(
+                                        lbl,
+                                        &format!(
+                                            "{}: {}%",
+                                            s.text.get("hud_scale"),
+                                            d.config.hud.scale_pct
+                                        ),
+                                    );
+                                }
+                            }
+                            _ => {}
+                        }
+                        if !d.config_path.as_os_str().is_empty() {
+                            let _ = d.config.save(&d.config_path);
+                        }
+                        return LRESULT(0);
+                    }
+                }
                 WM_PAINT => {
                     paint(hwnd, s);
                     return LRESULT(0);
@@ -3813,22 +4057,92 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                             s.updater.check_now();
                             update_banner_ui(hwnd, s);
                         }
-                        631..=646 => {
-                            let is_checked = |cid: i32| {
-                                GetDlgItem(Some(hwnd), cid).is_ok_and(|c| {
+                        631..=663 => {
+                            let cid = wp.0 & 0xffff;
+                            if cid == 656 {
+                                if IsWindow(Some(s.node_window)).as_bool() {
+                                    let _ = SetForegroundWindow(s.node_window);
+                                } else if let Ok(w) =
+                                    node_editor_win::open(hwnd, Arc::clone(&s.shared))
+                                {
+                                    s.node_window = w;
+                                }
+                                return LRESULT(0);
+                            }
+                            if cid == 657 {
+                                let logs_dir = s
+                                    .shared
+                                    .lock()
+                                    .unwrap_or_else(|p| p.into_inner())
+                                    .config
+                                    .logs_dir
+                                    .clone();
+                                let dest = logs_dir.join(format!(
+                                    "stutter-watch-report-{}.log",
+                                    stutter_watch::model::now_ms()
+                                ));
+                                match stutter_watch::diag_log::export_bundle(
+                                    &dest,
+                                    &logs_dir,
+                                    "Windows desktop",
+                                ) {
+                                    Ok(()) => {
+                                        stutter_watch::diag_log::acknowledge_crash(&logs_dir);
+                                        let msg = wide(&format!(
+                                            "{}: {}",
+                                            s.text.get("saved_png"),
+                                            dest.display()
+                                        ));
+                                        let _ = MessageBoxW(
+                                            Some(hwnd),
+                                            PCWSTR(msg.as_ptr()),
+                                            PCWSTR(wide(crate::branding::NAME).as_ptr()),
+                                            MB_OK | MB_ICONINFORMATION,
+                                        );
+                                    }
+                                    Err(e) => {
+                                        let msg = wide(&format!("{e:#}"));
+                                        let _ = MessageBoxW(
+                                            Some(hwnd),
+                                            PCWSTR(msg.as_ptr()),
+                                            PCWSTR(wide(crate::branding::NAME).as_ptr()),
+                                            MB_OK | MB_ICONERROR,
+                                        );
+                                    }
+                                }
+                                return LRESULT(0);
+                            }
+                            if cid == 658 {
+                                if let Err(e) = apply(s) {
+                                    let text = wide(&format!("{e:#}"));
+                                    let _ = MessageBoxW(
+                                        Some(hwnd),
+                                        PCWSTR(text.as_ptr()),
+                                        PCWSTR(wide(crate::branding::NAME).as_ptr()),
+                                        MB_OK | MB_ICONERROR,
+                                    );
+                                }
+                                return LRESULT(0);
+                            }
+                            let is_checked = |id: i32| {
+                                GetDlgItem(Some(hwnd), id).is_ok_and(|c| {
                                     send(c, BM_GETCHECK, WPARAM(0), LPARAM(0)).0 == 1
                                 })
                             };
-                            let combo_sel = |cid: i32| {
-                                GetDlgItem(Some(hwnd), cid)
+                            let combo_sel = |id: i32| {
+                                GetDlgItem(Some(hwnd), id)
                                     .map(|c| send(c, CB_GETCURSEL, WPARAM(0), LPARAM(0)).0 as usize)
                                     .unwrap_or(0)
+                            };
+                            let edit_u16 = |id: i32| {
+                                GetDlgItem(Some(hwnd), id)
+                                    .ok()
+                                    .and_then(|c| window_text(c).trim().parse::<u16>().ok())
                             };
                             let mut d = s.shared.lock().unwrap_or_else(|p| p.into_inner());
                             d.config.hud.enabled = is_checked(631);
                             d.config.hud.auto_show_in_game = is_checked(632);
-                            d.config.hud.show_frametime_graph = is_checked(633);
-                            d.config.hud.show_fps_graph = is_checked(637);
+                            d.config.hud.text_outline = is_checked(653);
                             d.config.hud.layout = if is_checked(634) {
                                 crate::config::HudLayout::CompactBar
                             } else {
@@ -3841,6 +4155,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                             d.config.hud.show_gpu = is_checked(644);
                             d.config.hud.show_ram = is_checked(645);
                             d.config.hud.show_dpc_delay = is_checked(646);
+                            d.config.hud.show_gpu_temp = is_checked(660);
+                            d.config.hud.show_gpu_clock = is_checked(661);
+                            d.config.hud.show_gpu_power = is_checked(662);
+                            d.config.hud.show_vram = is_checked(663);
                             d.config.hud.corner = match combo_sel(635) {
                                 1 => crate::config::HudCorner::TopRight,
                                 2 => crate::config::HudCorner::BottomLeft,
@@ -3852,14 +4170,35 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                                 2 => crate::config::RateMode::Standard,
                                 _ => crate::config::RateMode::AutoGame,
                             };
-                            d.config.hud.opacity_pct = match combo_sel(638) {
-                                0 => 0,
-                                1 => 25,
-                                2 => 50,
-                                3 => 75,
-                                4 => 85,
-                                _ => 100,
+                            d.config.hud.accent = match combo_sel(652) {
+                                1 => crate::config::HudAccent::Severity,
+                                2 => crate::config::HudAccent::Cyan,
+                                3 => crate::config::HudAccent::Green,
+                                4 => crate::config::HudAccent::White,
+                                _ => crate::config::HudAccent::RtssOrange,
                             };
+                            if cid == 648
+                                && (wp.0 >> 16) as u32 == EN_CHANGE
+                                && let Some(gw) = edit_u16(648)
+                                && (120..=600).contains(&gw)
+                            {
+                                d.config.hud.graph_width = gw;
+                                if let Ok(sl) = GetDlgItem(Some(hwnd), 647) {
+                                    send(sl, TBM_SETPOS, WPARAM(1), LPARAM(gw as isize));
+                                }
+                            }
+                            if matches!(cid, 654 | 655) && (wp.0 >> 16) as u32 == EN_CHANGE {
+                                if let Some(mx) = edit_u16(654)
+                                    && mx <= 500
+                                {
+                                    d.config.hud.margin_x = mx;
+                                }
+                                if let Some(my) = edit_u16(655)
+                                    && my <= 500
+                                {
+                                    d.config.hud.margin_y = my;
+                                }
+                            }
                             if !d.config_path.as_os_str().is_empty() {
                                 let _ = d.config.save(&d.config_path);
                             }

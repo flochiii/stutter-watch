@@ -209,8 +209,11 @@ pub fn run(path: &Path) -> Result<()> {
                 confirm_delete: false,
                 updater,
                 work: stutter_watch::workbench::Workbench::default(),
-                hud_frames: std::collections::VecDeque::with_capacity(120),
+                hud_live: stutter_watch::dashboard::HudLiveBuffer::default(),
                 hud_last_ts: None,
+                node_selected_metric: None,
+                node_editor_open: false,
+                diag_feedback: None,
             }))
         }),
     )
@@ -253,8 +256,11 @@ struct App {
     confirm_delete: bool,
     updater: stutter_watch::updater::UpdateController,
     work: stutter_watch::workbench::Workbench,
-    hud_frames: std::collections::VecDeque<f32>,
+    hud_live: stutter_watch::dashboard::HudLiveBuffer,
     hud_last_ts: Option<u64>,
+    node_selected_metric: Option<stutter_watch::config::HudMetric>,
+    node_editor_open: bool,
+    diag_feedback: Option<String>,
 }
 impl Drop for App {
     fn drop(&mut self) {
@@ -491,65 +497,6 @@ impl App {
         });
     }
     fn data_page(&mut self, ui: &mut egui::Ui, t: &Text, snapshot: Option<&Snapshot>) {
-        ui.label(t.get("collect_hint"));
-        let mut flags = self.config.collection.flags();
-        let keys = [
-            "cpu_total",
-            "cpu_cores",
-            "memory",
-            "disks",
-            "process_cpu",
-            "process_memory",
-            "process_io",
-            "window_response",
-            "frames",
-            "gpu",
-            "gpu_details",
-            "dpc",
-            "dpc_events",
-            "boot",
-        ];
-        egui::Grid::new("sources")
-            .num_columns(4)
-            .spacing([8.0, 4.0])
-            .show(ui, |ui| {
-                for row in 0..7 {
-                    for col in 0..2 {
-                        let i = col * 7 + row;
-                        let key = keys[i];
-                        let supported = !matches!(i, 7 | 8 | 11 | 12 | 13);
-                        ui.add_enabled_ui(supported, |ui| {
-                            check_row(
-                                ui,
-                                &mut flags[i],
-                                t.get(key),
-                                if col == 0 { 170.0 } else { 195.0 },
-                                26.0,
-                            );
-                        });
-                        let help = t.get(&format!("help_{key}")).to_owned();
-                        let status = snapshot
-                            .and_then(|s| s.latest.as_ref())
-                            .and_then(|s| s.source_status.get(key));
-                        let reason = status
-                            .filter(|s| !s.available || s.partial)
-                            .map(|s| t.get(&s.reason))
-                            .unwrap_or("");
-                        ui.add_sized([24.0, 26.0], egui::Label::new("ⓘ"))
-                            .on_hover_text(format!("{help}\n{reason}"));
-                    }
-                    ui.end_row();
-                }
-            });
-        self.config.collection.set_flags(flags);
-        ui.horizontal(|ui| {
-            ui.checkbox(&mut self.config.linux.pressure, t.get("linux_pressure"));
-            ui.label("ⓘ").on_hover_text(t.get("linux_pressure_help"));
-        });
-        ui.checkbox(
-            &mut self.config.linux.global_shortcut,
-            t.get("linux_global_shortcut"),
-        );
         ui.horizontal(|ui| {
             ui.label(t.get("history_mode"));
             egui::ComboBox::from_id_salt("history-mode")
@@ -594,26 +541,29 @@ impl App {
         {
             self.apply();
         }
-        egui::CollapsingHeader::new(t.get("source_status")).show(ui, |ui| {
-            if let Some(s) = snapshot {
-                for (key, value) in &s.integrations {
-                    ui.label(format!("{}: {}", t.get(key), t.get(value)));
-                }
-                if let Some(sample) = &s.latest {
-                    for (key, status) in &sample.source_status {
-                        ui.label(format!(
-                            "{}: {}",
-                            t.get(key),
-                            if status.available {
-                                t.get("active")
-                            } else {
-                                t.get(&status.reason)
-                            }
-                        ));
+        ui.add_space(10.0);
+        egui::CollapsingHeader::new(t.get("source_status"))
+            .default_open(true)
+            .show(ui, |ui| {
+                if let Some(s) = snapshot {
+                    for (key, value) in &s.integrations {
+                        ui.label(format!("{}: {}", t.get(key), t.get(value)));
+                    }
+                    if let Some(sample) = &s.latest {
+                        for (key, status) in &sample.source_status {
+                            ui.label(format!(
+                                "{}: {}",
+                                t.get(key),
+                                if status.available {
+                                    t.get("active")
+                                } else {
+                                    t.get(&status.reason)
+                                }
+                            ));
+                        }
                     }
                 }
-            }
-        });
+            });
     }
     fn settings_page(&mut self, ui: &mut egui::Ui, t: &Text, snapshot: Option<&Snapshot>) {
         ui.columns(2, |columns| {
@@ -653,238 +603,450 @@ impl App {
             tray_preview(left, &preview);
 
             let right = &mut columns[1];
-            right.colored_label(color(design::BLUE), t.get("settings_general"));
-            right.add_space(6.0);
-            right.horizontal(|ui| {
-                ui.label(t.get("language"));
-                egui::ComboBox::from_id_salt("language")
-                    .selected_text(
-                        LANGUAGE_NAMES[LANGUAGES
-                            .iter()
-                            .position(|l| *l == self.config.language)
-                            .unwrap_or(1)],
-                    )
-                    .height(170.0)
-                    .show_ui(ui, |ui| {
-                        for (code, name) in LANGUAGES.iter().zip(LANGUAGE_NAMES) {
-                            ui.selectable_value(&mut self.config.language, code.to_string(), name);
+            egui::ScrollArea::vertical().show(right, |right| {
+                if let Some(crash) = stutter_watch::diag_log::pending_crash(&self.config.logs_dir) {
+                    egui::Frame::NONE
+                        .fill(color(design::DANGER_BG))
+                        .stroke(egui::Stroke::new(1.0, color(design::DANGER)))
+                        .inner_margin(8.0)
+                        .show(right, |ui| {
+                            ui.colored_label(color(design::DANGER), t.get("crash_detected"));
+                            ui.label(format!("{}: {}", crash.ts_utc, crash.message));
+                            ui.horizontal(|ui| {
+                                if ui.button(t.get("export_log_report")).clicked() {
+                                    let dest = self.config.logs_dir.join(format!(
+                                        "stutter-watch-report-{}.log",
+                                        stutter_watch::model::now_ms()
+                                    ));
+                                    match stutter_watch::diag_log::export_bundle(
+                                        &dest,
+                                        &self.config.logs_dir,
+                                        "Linux desktop",
+                                    ) {
+                                        Ok(()) => {
+                                            stutter_watch::diag_log::acknowledge_crash(
+                                                &self.config.logs_dir,
+                                            );
+                                            self.diag_feedback = Some(format!(
+                                                "{}: {}",
+                                                t.get("saved_png"),
+                                                dest.display()
+                                            ));
+                                        }
+                                        Err(e) => self.diag_feedback = Some(e.to_string()),
+                                    }
+                                }
+                                if ui.button(t.get("updates_dismiss")).clicked() {
+                                    stutter_watch::diag_log::acknowledge_crash(
+                                        &self.config.logs_dir,
+                                    );
+                                }
+                            });
+                        });
+                    right.add_space(8.0);
+                }
+                right.colored_label(color(design::BLUE), t.get("settings_general"));
+                right.add_space(6.0);
+                right.horizontal(|ui| {
+                    ui.label(t.get("language"));
+                    egui::ComboBox::from_id_salt("language")
+                        .selected_text(
+                            LANGUAGE_NAMES[LANGUAGES
+                                .iter()
+                                .position(|l| *l == self.config.language)
+                                .unwrap_or(1)],
+                        )
+                        .height(170.0)
+                        .show_ui(ui, |ui| {
+                            for (code, name) in LANGUAGES.iter().zip(LANGUAGE_NAMES) {
+                                ui.selectable_value(
+                                    &mut self.config.language,
+                                    code.to_string(),
+                                    name,
+                                );
+                            }
+                        });
+                });
+                right.add_space(6.0);
+                right.horizontal(|ui| {
+                    if ui.button(t.get("linux_enable_autostart")).clicked()
+                        && let Err(e) = autostart(&self.path, true)
+                    {
+                        *self.error.lock().unwrap_or_else(|p| p.into_inner()) = e.to_string();
+                    }
+                    if ui.button(t.get("linux_disable_autostart")).clicked() {
+                        let _ = autostart(&self.path, false);
+                    }
+                });
+                if let Some(s) = snapshot
+                    && let Some(status) = s.integrations.get("tray")
+                {
+                    right.label(t.get(status));
+                }
+                right.add_space(6.0);
+                right.horizontal(|ui| {
+                    if ui.button(t.get("logs")).clicked() {
+                        let _ = std::process::Command::new("xdg-open")
+                            .arg(&self.config.logs_dir)
+                            .stdin(std::process::Stdio::null())
+                            .stdout(std::process::Stdio::null())
+                            .stderr(std::process::Stdio::null())
+                            .spawn();
+                    }
+                    if ui.button(t.get("report")).clicked() {
+                        let path = self.path.clone();
+                        let errors = self.error.clone();
+                        std::thread::spawn(move || {
+                            if let Err(e) = open_report(&path) {
+                                *errors.lock().unwrap_or_else(|p| p.into_inner()) = e.to_string();
+                            }
+                        });
+                    }
+                    if ui.button(t.get("export_log_report")).clicked() {
+                        let dest = self.config.logs_dir.join(format!(
+                            "stutter-watch-report-{}.log",
+                            stutter_watch::model::now_ms()
+                        ));
+                        match stutter_watch::diag_log::export_bundle(
+                            &dest,
+                            &self.config.logs_dir,
+                            "Linux desktop",
+                        ) {
+                            Ok(()) => {
+                                self.diag_feedback =
+                                    Some(format!("{}: {}", t.get("saved_png"), dest.display()));
+                            }
+                            Err(e) => self.diag_feedback = Some(e.to_string()),
                         }
-                    });
-            });
-            right.add_space(6.0);
-            right.horizontal(|ui| {
-                if ui.button(t.get("linux_enable_autostart")).clicked()
-                    && let Err(e) = autostart(&self.path, true)
-                {
-                    *self.error.lock().unwrap_or_else(|p| p.into_inner()) = e.to_string();
+                    }
+                });
+                if let Some(msg) = &self.diag_feedback {
+                    right.colored_label(color(design::GREEN), msg);
                 }
-                if ui.button(t.get("linux_disable_autostart")).clicked() {
-                    let _ = autostart(&self.path, false);
-                }
-            });
-            if let Some(s) = snapshot
-                && let Some(status) = s.integrations.get("tray")
-            {
-                right.label(t.get(status));
-            }
-            right.add_space(6.0);
-            right.horizontal(|ui| {
-                if ui.button(t.get("logs")).clicked() {
-                    let _ = std::process::Command::new("xdg-open")
-                        .arg(&self.config.logs_dir)
-                        .stdin(std::process::Stdio::null())
-                        .stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::null())
-                        .spawn();
-                }
-                if ui.button(t.get("report")).clicked() {
-                    let path = self.path.clone();
-                    let errors = self.error.clone();
-                    std::thread::spawn(move || {
-                        if let Err(e) = open_report(&path) {
-                            *errors.lock().unwrap_or_else(|p| p.into_inner()) = e.to_string();
+                right.add_space(10.0);
+                egui::CollapsingHeader::new(t.get("collect_hint"))
+                    .default_open(false)
+                    .show(right, |ui| {
+                        let mut flags = self.config.collection.flags();
+                        let keys = [
+                            "cpu_total",
+                            "cpu_cores",
+                            "memory",
+                            "disks",
+                            "process_cpu",
+                            "process_memory",
+                            "process_io",
+                            "window_response",
+                            "frames",
+                            "gpu",
+                            "gpu_details",
+                            "dpc",
+                            "dpc_events",
+                            "boot",
+                        ];
+                        for i in 0..keys.len() {
+                            let key = keys[i];
+                            let supported = !matches!(i, 7 | 8 | 11 | 12 | 13);
+                            ui.horizontal(|ui| {
+                                ui.add_enabled_ui(supported, |ui| {
+                                    ui.checkbox(&mut flags[i], t.get(key));
+                                });
+                                if !supported {
+                                    ui.colored_label(color(design::MUTED), "ⓘ")
+                                        .on_hover_text(t.get("linux_platform_source"));
+                                }
+                            });
                         }
+                        self.config.collection.set_flags(flags);
+                        ui.checkbox(&mut self.config.linux.pressure, t.get("linux_pressure"));
+                        ui.checkbox(
+                            &mut self.config.linux.global_shortcut,
+                            t.get("linux_global_shortcut"),
+                        );
                     });
-                }
-            });
-            right.add_space(16.0);
-            right.colored_label(color(design::BLUE), t.get("settings_updates"));
-            right.add_space(6.0);
-            if check_row(
-                right,
-                &mut self.config.updates.auto_check,
-                t.get("updates_auto_check"),
-                360.0,
-                22.0,
-            )
-            .changed()
-            {
-                self.save_updates();
-            }
-            right.add_space(6.0);
-            right.horizontal(|ui| {
-                if ui
-                    .add_enabled(
-                        !self.updater.is_busy(),
-                        egui::Button::new(t.get("updates_check_now")),
-                    )
-                    .clicked()
+                right.add_space(16.0);
+                right.colored_label(color(design::BLUE), t.get("settings_updates"));
+                right.add_space(6.0);
+                if check_row(
+                    right,
+                    &mut self.config.updates.auto_check,
+                    t.get("updates_auto_check"),
+                    360.0,
+                    22.0,
+                )
+                .changed()
                 {
-                    self.updater.check_now();
+                    self.save_updates();
                 }
-                ui.label(self.update_status_text(t));
-            });
-            right.add_space(12.0);
-            right.colored_label(color(design::BLUE), t.get("settings_hud"));
-            right.add_space(6.0);
-            let mut hud_changed = false;
-            hud_changed |= check_row(
-                right,
-                &mut self.config.hud.enabled,
-                t.get("hud_enabled"),
-                360.0,
-                22.0,
-            )
-            .changed();
-            hud_changed |= check_row(
-                right,
-                &mut self.config.hud.auto_show_in_game,
-                t.get("hud_auto_game"),
-                360.0,
-                22.0,
-            )
-            .changed();
-            hud_changed |= check_row(
-                right,
-                &mut self.config.hud.show_frametime_graph,
-                t.get("hud_graph"),
-                360.0,
-                22.0,
-            )
-            .changed();
-            hud_changed |= check_row(
-                right,
-                &mut self.config.hud.show_fps_graph,
-                t.get("hud_fps_graph"),
-                360.0,
-                22.0,
-            )
-            .changed();
-            let mut compact =
-                self.config.hud.layout == stutter_watch::config::HudLayout::CompactBar;
-            if check_row(right, &mut compact, t.get("hud_compact"), 360.0, 22.0).changed() {
-                self.config.hud.layout = if compact {
-                    stutter_watch::config::HudLayout::CompactBar
-                } else {
-                    stutter_watch::config::HudLayout::StackedGraph
-                };
-                hud_changed = true;
-            }
-            right.horizontal(|ui| {
-                ui.label(format!(
-                    "{}: {}%",
-                    t.get("hud_opacity"),
-                    self.config.hud.opacity_pct
-                ));
-                let mut op = self.config.hud.opacity_pct as f32;
-                if ui
-                    .add(egui::Slider::new(&mut op, 0.0..=100.0).show_value(false))
-                    .changed()
-                {
-                    self.config.hud.opacity_pct = op.round() as u8;
+                right.add_space(6.0);
+                right.horizontal(|ui| {
+                    if ui
+                        .add_enabled(
+                            !self.updater.is_busy(),
+                            egui::Button::new(t.get("updates_check_now")),
+                        )
+                        .clicked()
+                    {
+                        self.updater.check_now();
+                    }
+                    ui.label(self.update_status_text(t));
+                });
+                right.add_space(12.0);
+                right.colored_label(color(design::BLUE), t.get("settings_hud"));
+                right.add_space(6.0);
+                let mut hud_changed = false;
+                hud_changed |= check_row(
+                    right,
+                    &mut self.config.hud.enabled,
+                    t.get("hud_enabled"),
+                    360.0,
+                    22.0,
+                )
+                .changed();
+                hud_changed |= check_row(
+                    right,
+                    &mut self.config.hud.auto_show_in_game,
+                    t.get("hud_auto_game"),
+                    360.0,
+                    22.0,
+                )
+                .changed();
+                hud_changed |= check_row(
+                    right,
+                    &mut self.config.hud.text_outline,
+                    t.get("hud_text_outline"),
+                    360.0,
+                    22.0,
+                )
+                .changed();
+                let mut compact =
+                    self.config.hud.layout == stutter_watch::config::HudLayout::CompactBar;
+                if check_row(right, &mut compact, t.get("hud_compact"), 360.0, 22.0).changed() {
+                    self.config.hud.layout = if compact {
+                        stutter_watch::config::HudLayout::CompactBar
+                    } else {
+                        stutter_watch::config::HudLayout::StackedGraph
+                    };
                     hud_changed = true;
                 }
-            });
-            right.horizontal_wrapped(|ui| {
-                hud_changed |= ui
-                    .checkbox(&mut self.config.hud.show_fps, t.get("hud_show_fps"))
-                    .changed();
-                hud_changed |= ui
-                    .checkbox(&mut self.config.hud.show_low_1pct, t.get("hud_show_1pct"))
-                    .changed();
-                hud_changed |= ui
-                    .checkbox(
-                        &mut self.config.hud.show_frame_ms,
-                        t.get("hud_show_framems"),
-                    )
-                    .changed();
-                hud_changed |= ui
-                    .checkbox(&mut self.config.hud.show_cpu, t.get("cpu_total"))
-                    .changed();
-                hud_changed |= ui
-                    .checkbox(&mut self.config.hud.show_gpu, t.get("gpu"))
-                    .changed();
-                hud_changed |= ui
-                    .checkbox(&mut self.config.hud.show_ram, t.get("memory"))
-                    .changed();
-            });
-            right.add_space(4.0);
-            right.horizontal(|ui| {
-                ui.label(t.get("hud_corner"));
-                let corner_label = match self.config.hud.corner {
-                    stutter_watch::config::HudCorner::TopLeft => t.get("hud_corner_tl"),
-                    stutter_watch::config::HudCorner::TopRight => t.get("hud_corner_tr"),
-                    stutter_watch::config::HudCorner::BottomLeft => t.get("hud_corner_bl"),
-                    stutter_watch::config::HudCorner::BottomRight => t.get("hud_corner_br"),
-                };
-                egui::ComboBox::from_id_salt("hud_corner_combo")
-                    .selected_text(corner_label)
-                    .show_ui(ui, |ui| {
-                        for (val, key) in [
-                            (stutter_watch::config::HudCorner::TopLeft, "hud_corner_tl"),
-                            (stutter_watch::config::HudCorner::TopRight, "hud_corner_tr"),
-                            (
-                                stutter_watch::config::HudCorner::BottomLeft,
-                                "hud_corner_bl",
-                            ),
-                            (
-                                stutter_watch::config::HudCorner::BottomRight,
-                                "hud_corner_br",
-                            ),
-                        ] {
-                            if ui
-                                .selectable_value(&mut self.config.hud.corner, val, t.get(key))
-                                .changed()
-                            {
-                                hud_changed = true;
+                right.horizontal(|ui| {
+                    ui.label(format!(
+                        "{}: {}%",
+                        t.get("hud_opacity"),
+                        self.config.hud.opacity_pct
+                    ));
+                    let mut op = self.config.hud.opacity_pct as f32;
+                    if ui
+                        .add(egui::Slider::new(&mut op, 0.0..=100.0).show_value(false))
+                        .changed()
+                    {
+                        self.config.hud.opacity_pct = op.round() as u8;
+                        hud_changed = true;
+                    }
+                });
+                right.horizontal(|ui| {
+                    ui.label(format!("{}:", t.get("hud_graph_width")));
+                    let mut gw = self.config.hud.graph_width as f32;
+                    if ui
+                        .add(egui::Slider::new(&mut gw, 120.0..=600.0).show_value(false))
+                        .changed()
+                    {
+                        self.config.hud.graph_width = gw.round() as u16;
+                        hud_changed = true;
+                    }
+                    let mut gw_num = self.config.hud.graph_width;
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut gw_num)
+                                .range(120..=600)
+                                .suffix(" px"),
+                        )
+                        .changed()
+                    {
+                        self.config.hud.graph_width = gw_num;
+                        hud_changed = true;
+                    }
+                });
+                right.horizontal(|ui| {
+                    ui.label(format!(
+                        "{}: {}%",
+                        t.get("hud_scale"),
+                        self.config.hud.scale_pct
+                    ));
+                    let mut sc = self.config.hud.scale_pct as f32;
+                    if ui
+                        .add(egui::Slider::new(&mut sc, 75.0..=200.0).show_value(false))
+                        .changed()
+                    {
+                        self.config.hud.scale_pct = sc.round() as u8;
+                        hud_changed = true;
+                    }
+                });
+                right.horizontal(|ui| {
+                    ui.label(t.get("hud_accent"));
+                    egui::ComboBox::from_id_salt("hud_accent_combo")
+                        .selected_text(match self.config.hud.accent {
+                            stutter_watch::config::HudAccent::RtssOrange => "RTSS Orange",
+                            stutter_watch::config::HudAccent::Severity => "Severity",
+                            stutter_watch::config::HudAccent::Cyan => "Cyan",
+                            stutter_watch::config::HudAccent::Green => "Green",
+                            stutter_watch::config::HudAccent::White => "White",
+                        })
+                        .show_ui(ui, |ui| {
+                            for (val, name) in [
+                                (stutter_watch::config::HudAccent::RtssOrange, "RTSS Orange"),
+                                (stutter_watch::config::HudAccent::Severity, "Severity"),
+                                (stutter_watch::config::HudAccent::Cyan, "Cyan"),
+                                (stutter_watch::config::HudAccent::Green, "Green"),
+                                (stutter_watch::config::HudAccent::White, "White"),
+                            ] {
+                                if ui
+                                    .selectable_value(&mut self.config.hud.accent, val, name)
+                                    .changed()
+                                {
+                                    hud_changed = true;
+                                }
                             }
-                        }
-                    });
-            });
-            right.horizontal(|ui| {
-                ui.label(t.get("rate_mode"));
-                let rate_label = match self.config.collection.rate_mode {
-                    stutter_watch::config::RateMode::AutoGame => t.get("rate_mode_auto"),
-                    stutter_watch::config::RateMode::High => t.get("rate_mode_high"),
-                    stutter_watch::config::RateMode::Standard => t.get("rate_mode_standard"),
-                };
-                egui::ComboBox::from_id_salt("rate_mode_combo")
-                    .selected_text(rate_label)
-                    .show_ui(ui, |ui| {
-                        for (val, key) in [
-                            (stutter_watch::config::RateMode::AutoGame, "rate_mode_auto"),
-                            (stutter_watch::config::RateMode::High, "rate_mode_high"),
-                            (
-                                stutter_watch::config::RateMode::Standard,
-                                "rate_mode_standard",
-                            ),
-                        ] {
-                            if ui
-                                .selectable_value(
-                                    &mut self.config.collection.rate_mode,
-                                    val,
-                                    t.get(key),
-                                )
-                                .changed()
-                            {
-                                hud_changed = true;
+                        });
+                });
+                right.horizontal(|ui| {
+                    ui.label(t.get("hud_margins"));
+                    hud_changed |= ui
+                        .add(
+                            egui::DragValue::new(&mut self.config.hud.margin_x)
+                                .range(0..=500)
+                                .prefix("X "),
+                        )
+                        .changed();
+                    hud_changed |= ui
+                        .add(
+                            egui::DragValue::new(&mut self.config.hud.margin_y)
+                                .range(0..=500)
+                                .prefix("Y "),
+                        )
+                        .changed();
+                });
+                right.horizontal_wrapped(|ui| {
+                    hud_changed |= ui
+                        .checkbox(&mut self.config.hud.show_fps, t.get("hud_show_fps"))
+                        .changed();
+                    hud_changed |= ui
+                        .checkbox(&mut self.config.hud.show_low_1pct, t.get("hud_show_1pct"))
+                        .changed();
+                    hud_changed |= ui
+                        .checkbox(
+                            &mut self.config.hud.show_frame_ms,
+                            t.get("hud_show_framems"),
+                        )
+                        .changed();
+                    hud_changed |= ui
+                        .checkbox(&mut self.config.hud.show_cpu, t.get("cpu_total"))
+                        .changed();
+                    hud_changed |= ui
+                        .checkbox(&mut self.config.hud.show_gpu, t.get("gpu"))
+                        .changed();
+                    hud_changed |= ui
+                        .checkbox(&mut self.config.hud.show_gpu_temp, t.get("metric_gpu_temp"))
+                        .changed();
+                    hud_changed |= ui
+                        .checkbox(
+                            &mut self.config.hud.show_gpu_clock,
+                            t.get("metric_gpu_clock"),
+                        )
+                        .changed();
+                    hud_changed |= ui
+                        .checkbox(
+                            &mut self.config.hud.show_gpu_power,
+                            t.get("metric_gpu_power"),
+                        )
+                        .changed();
+                    hud_changed |= ui
+                        .checkbox(&mut self.config.hud.show_vram, t.get("linux_vram"))
+                        .changed();
+                    hud_changed |= ui
+                        .checkbox(&mut self.config.hud.show_ram, t.get("memory"))
+                        .changed();
+                });
+                right.add_space(6.0);
+                if right.button(t.get("hud_node_editor")).clicked() {
+                    self.node_editor_open = !self.node_editor_open;
+                }
+                if self.node_editor_open {
+                    hud_changed |= draw_linux_node_editor(
+                        right,
+                        &mut self.config.hud.graphs,
+                        &mut self.node_selected_metric,
+                        t,
+                    );
+                }
+                right.add_space(4.0);
+                right.horizontal(|ui| {
+                    ui.label(t.get("hud_corner"));
+                    let corner_label = match self.config.hud.corner {
+                        stutter_watch::config::HudCorner::TopLeft => t.get("hud_corner_tl"),
+                        stutter_watch::config::HudCorner::TopRight => t.get("hud_corner_tr"),
+                        stutter_watch::config::HudCorner::BottomLeft => t.get("hud_corner_bl"),
+                        stutter_watch::config::HudCorner::BottomRight => t.get("hud_corner_br"),
+                    };
+                    egui::ComboBox::from_id_salt("hud_corner_combo")
+                        .selected_text(corner_label)
+                        .show_ui(ui, |ui| {
+                            for (val, key) in [
+                                (stutter_watch::config::HudCorner::TopLeft, "hud_corner_tl"),
+                                (stutter_watch::config::HudCorner::TopRight, "hud_corner_tr"),
+                                (
+                                    stutter_watch::config::HudCorner::BottomLeft,
+                                    "hud_corner_bl",
+                                ),
+                                (
+                                    stutter_watch::config::HudCorner::BottomRight,
+                                    "hud_corner_br",
+                                ),
+                            ] {
+                                if ui
+                                    .selectable_value(&mut self.config.hud.corner, val, t.get(key))
+                                    .changed()
+                                {
+                                    hud_changed = true;
+                                }
                             }
-                        }
-                    });
+                        });
+                });
+                right.horizontal(|ui| {
+                    ui.label(t.get("rate_mode"));
+                    let rate_label = match self.config.collection.rate_mode {
+                        stutter_watch::config::RateMode::AutoGame => t.get("rate_mode_auto"),
+                        stutter_watch::config::RateMode::High => t.get("rate_mode_high"),
+                        stutter_watch::config::RateMode::Standard => t.get("rate_mode_standard"),
+                    };
+                    egui::ComboBox::from_id_salt("rate_mode_combo")
+                        .selected_text(rate_label)
+                        .show_ui(ui, |ui| {
+                            for (val, key) in [
+                                (stutter_watch::config::RateMode::AutoGame, "rate_mode_auto"),
+                                (stutter_watch::config::RateMode::High, "rate_mode_high"),
+                                (
+                                    stutter_watch::config::RateMode::Standard,
+                                    "rate_mode_standard",
+                                ),
+                            ] {
+                                if ui
+                                    .selectable_value(
+                                        &mut self.config.collection.rate_mode,
+                                        val,
+                                        t.get(key),
+                                    )
+                                    .changed()
+                                {
+                                    hud_changed = true;
+                                }
+                            }
+                        });
+                });
+                if hud_changed {
+                    self.apply_tray();
+                }
             });
-            if hud_changed {
-                self.apply_tray();
-            }
         });
         ui.add_space(10.0);
         if ui
@@ -930,8 +1092,8 @@ impl eframe::App for App {
             self.config.hud.enabled = !self.config.hud.enabled;
             self.apply_tray();
         }
-        super::hud::push_frame_samples(
-            &mut self.hud_frames,
+        super::hud::push_live_sample(
+            &mut self.hud_live,
             snapshot.as_ref().and_then(|s| s.latest.as_ref()),
             &mut self.hud_last_ts,
         );
@@ -939,13 +1101,8 @@ impl eframe::App for App {
             &self.config,
             snapshot.as_ref().is_some_and(|s| s.game_active),
         ) {
-            super::hud::show(
-                root,
-                &self.config,
-                snapshot.as_ref(),
-                &self.hud_frames,
-                &text,
-            );
+            super::hud::show(root, &self.config, &self.hud_live, &text);
+            root.ctx().request_repaint_after(Duration::from_millis(33));
         }
         if self.work.poll() {
             root.request_repaint();
@@ -1827,4 +1984,134 @@ fn chart(
         FontId::proportional(design::SMALL_SIZE as f32),
         color(design::MUTED),
     );
+}
+
+fn draw_linux_node_editor(
+    ui: &mut egui::Ui,
+    graphs: &mut Vec<stutter_watch::config::HudGraphConfig>,
+    selected_metric: &mut Option<stutter_watch::config::HudMetric>,
+    t: &Text,
+) -> bool {
+    use stutter_watch::config::{HudGraphConfig, HudGraphStyle, HudMetric};
+    let mut changed = false;
+    egui::Frame::NONE
+        .fill(color(design::FIELD))
+        .stroke(egui::Stroke::new(1.0, color(design::BORDER)))
+        .inner_margin(8.0)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(t.get("hud_node_hint"));
+                if ui.button(t.get("hud_add_graph")).clicked() && graphs.len() < 16 {
+                    graphs.push(HudGraphConfig {
+                        id: format!("g{}", graphs.len() + 1),
+                        style: HudGraphStyle::Line,
+                        metrics: Vec::new(),
+                    });
+                    changed = true;
+                }
+            });
+            ui.add_space(6.0);
+            let mut metric_ports = Vec::<(HudMetric, egui::Pos2)>::new();
+            let mut graph_ports = Vec::<(usize, egui::Pos2)>::new();
+            let mut remove_idx = None;
+            ui.columns(2, |cols| {
+                for &m in &HudMetric::ALL {
+                    let supported = !matches!(
+                        m,
+                        HudMetric::DpcPct | HudMetric::PresentWorkMs | HudMetric::WindowResponseMs
+                    );
+                    let active = *selected_metric == Some(m);
+                    let resp = cols[0].add_enabled_ui(supported, |ui| {
+                        ui.selectable_label(active, t.get(m.key()))
+                    });
+                    if supported && resp.inner.clicked() {
+                        *selected_metric = if active { None } else { Some(m) };
+                    }
+                    if !supported {
+                        resp.response.on_hover_text(t.get("linux_platform_source"));
+                    }
+                    let r = resp.inner.rect;
+                    metric_ports.push((m, egui::pos2(r.right() + 2.0, r.center().y)));
+                }
+                for (gi, g) in graphs.iter_mut().enumerate() {
+                    let frame_resp = egui::Frame::NONE
+                        .fill(color(design::BUTTON))
+                        .stroke(egui::Stroke::new(1.0, color(design::BORDER)))
+                        .inner_margin(4.0)
+                        .show(&mut cols[1], |ui| {
+                            ui.horizontal(|ui| {
+                                if ui.button(format!("G{}", gi + 1)).clicked()
+                                    && let Some(m) = *selected_metric
+                                {
+                                    if !g.metrics.contains(&m) {
+                                        g.metrics.push(m);
+                                        changed = true;
+                                    }
+                                    *selected_metric = None;
+                                }
+                                let style_txt = match g.style {
+                                    HudGraphStyle::Line => "Line",
+                                    HudGraphStyle::Area => "Area",
+                                    HudGraphStyle::Bars => "Bars",
+                                };
+                                if ui.button(style_txt).clicked() {
+                                    g.style = match g.style {
+                                        HudGraphStyle::Line => HudGraphStyle::Area,
+                                        HudGraphStyle::Area => HudGraphStyle::Bars,
+                                        HudGraphStyle::Bars => HudGraphStyle::Line,
+                                    };
+                                    changed = true;
+                                }
+                                if ui.button("×").clicked() {
+                                    remove_idx = Some(gi);
+                                }
+                            });
+                            ui.horizontal_wrapped(|ui| {
+                                let mut drop_m = None;
+                                for &m in &g.metrics {
+                                    if ui.small_button(format!("{} ×", m.short_label())).clicked()
+                                    {
+                                        drop_m = Some(m);
+                                    }
+                                }
+                                if let Some(m) = drop_m {
+                                    g.metrics.retain(|x| *x != m);
+                                    changed = true;
+                                }
+                            });
+                        });
+                    let r = frame_resp.response.rect;
+                    graph_ports.push((gi, egui::pos2(r.left() - 2.0, r.center().y)));
+                }
+            });
+            if let Some(idx) = remove_idx {
+                graphs.remove(idx);
+                changed = true;
+            }
+            let painter = ui.painter();
+            let colors = [
+                Color32::from_rgb(255, 152, 40),
+                Color32::from_rgb(118, 173, 255),
+                Color32::from_rgb(114, 220, 150),
+                Color32::from_rgb(255, 200, 72),
+            ];
+            for (gi, g) in graphs.iter().enumerate() {
+                let Some(&(_, gp)) = graph_ports.iter().find(|(i, _)| *i == gi) else {
+                    continue;
+                };
+                for (mi, &m) in g.metrics.iter().enumerate() {
+                    if let Some(&(_, mp)) = metric_ports.iter().find(|(mm, _)| *mm == m) {
+                        let c1 = egui::pos2(mp.x + 28.0, mp.y);
+                        let c2 = egui::pos2(gp.x - 28.0, gp.y);
+                        painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
+                            [mp, c1, c2, gp],
+                            false,
+                            Color32::TRANSPARENT,
+                            egui::Stroke::new(1.5, colors[mi % colors.len()]),
+                        ));
+                    }
+                }
+            }
+        });
+    changed
 }
