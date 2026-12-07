@@ -215,7 +215,7 @@ pub fn show(root: &egui::Ui, config: &Config, live: &HudLiveBuffer, _t: &Text) {
         egui::CentralPanel::default().frame(frame).show(ui, |ui| {
             let font_px = ((cfg.font_size as f32) * scale).clamp(8.0, 28.0);
             let mono = FontId::monospace(font_px);
-            let small = FontId::monospace((font_px - 2.0).max(7.0));
+            let small = FontId::monospace((font_px - 3.0).max(7.0));
             let outline = cfg.text_outline;
             if compact {
                 ui.horizontal(|ui| {
@@ -486,43 +486,68 @@ fn draw_multi_graph(
     }
 
     if show_labels {
-        let title = if graph.metrics.is_empty() {
-            "—".to_string()
-        } else {
-            graph
-                .metrics
-                .iter()
-                .map(|m| m.short_label())
-                .collect::<Vec<_>>()
-                .join("+")
-        };
-        if outline {
-            painter.text(
-                Pos2::new(rect.left() + 4.0, rect.top() + 2.0),
-                egui::Align2::LEFT_TOP,
-                &title,
-                small_font.clone(),
-                OUTLINE,
-            );
-        }
-        painter.text(
-            Pos2::new(rect.left() + 3.0, rect.top() + 1.0),
-            egui::Align2::LEFT_TOP,
-            &title,
-            small_font.clone(),
-            MUTED,
-        );
-        if let Some(&first_m) = graph.metrics.first()
-            && let Some(&val) = live.series[first_m as usize].back()
-        {
-            let txt = format!("{val:.0}");
-            painter.text(
-                Pos2::new(rect.right() - 3.0, rect.top() + 1.0),
-                egui::Align2::RIGHT_TOP,
-                txt,
-                small_font.clone(),
+        let val_txt = graph
+            .metrics
+            .first()
+            .and_then(|&m| live.series[m as usize].back().map(|&v| format!("{v:.0}")));
+        let val_w = if let Some(ref txt) = val_txt {
+            let g = painter.layout_no_wrap(txt.clone(), small_font.clone(), Color32::WHITE);
+            let w = g.size().x + 6.0;
+            painter.galley(
+                Pos2::new(rect.right() - 3.0 - g.size().x, rect.top() + 1.0),
+                g,
                 Color32::WHITE,
             );
+            w
+        } else {
+            0.0
+        };
+        let max_x = rect.right() - 3.0 - val_w;
+        let mut lx = rect.left() + 3.0;
+        if graph.metrics.is_empty() {
+            painter.text(
+                Pos2::new(lx, rect.top() + 1.0),
+                egui::Align2::LEFT_TOP,
+                "—",
+                small_font.clone(),
+                MUTED,
+            );
+        } else {
+            for (idx, &m) in graph.metrics.iter().enumerate() {
+                if idx > 0 {
+                    let sg = painter.layout_no_wrap("+".to_owned(), small_font.clone(), MUTED);
+                    if lx + sg.size().x + 4.0 > max_x {
+                        break;
+                    }
+                    let sw = sg.size().x;
+                    painter.galley(Pos2::new(lx, rect.top() + 1.0), sg, MUTED);
+                    lx += sw;
+                }
+                let col = SERIES_COLORS[idx % SERIES_COLORS.len()];
+                let lg =
+                    painter.layout_no_wrap(m.short_label().to_owned(), small_font.clone(), col);
+                if lx + lg.size().x > max_x {
+                    painter.text(
+                        Pos2::new(lx, rect.top() + 1.0),
+                        egui::Align2::LEFT_TOP,
+                        "…",
+                        small_font.clone(),
+                        MUTED,
+                    );
+                    break;
+                }
+                let lw = lg.size().x;
+                if outline {
+                    let sh = painter.layout_no_wrap(
+                        m.short_label().to_owned(),
+                        small_font.clone(),
+                        OUTLINE,
+                    );
+                    painter.galley(Pos2::new(lx + 1.0, rect.top() + 2.0), sh, OUTLINE);
+                }
+                painter.galley(Pos2::new(lx, rect.top() + 1.0), lg, col);
+                lx += lw;
+            }
         }
     }
 }

@@ -104,7 +104,10 @@ impl HudLiveBuffer {
     }
 
     pub fn push_sample(&mut self, s: &Sample, has_live_frames: bool) {
-        if !has_live_frames {
+        let live_stale = self.last_frame_ts == 0
+            || s.ts_ms.saturating_sub(self.last_frame_ts) > 500
+            || self.display_fps.is_none();
+        if !has_live_frames || live_stale {
             if !s.frames.observations.is_empty() {
                 for obs in s
                     .frames

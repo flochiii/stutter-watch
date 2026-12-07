@@ -599,7 +599,7 @@ fn observe(
         + (time - context.qpc_origin) as f64 * 1000.0 / context.freq as f64;
     if kind == FrameKind::PresentInterval
         && duration_ms > 0.0
-        && let Ok(mut live) = context.live_hud_frames.try_lock()
+        && let Ok(mut live) = context.live_hud_frames.lock()
     {
         if live.len() >= 512 {
             live.pop_front();

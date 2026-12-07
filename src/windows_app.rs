@@ -432,21 +432,31 @@ fn run(
     let live_frames_slot = Arc::new(Mutex::new(Some(sources.frames.live_frames_handle())));
     let pacer_stop = Arc::new(AtomicBool::new(false));
     let pacer_thread = {
-        let hud_active = Arc::clone(&hud_active_flag);
         let flush_ctl = Arc::clone(&etw_flush_ctl);
         let frames_slot = Arc::clone(&live_frames_slot);
-        let hud_live = Arc::clone(&dashboard.lock().unwrap_or_else(|p| p.into_inner()).hud_live);
+        let pacer_dash = Arc::clone(&dashboard);
         let stop = Arc::clone(&pacer_stop);
-        let pacer_hwnd_notify = Arc::new(Mutex::new(Some(ui.hwnd_handle())));
+        let pacer_hwnd = ui.hwnd_handle();
         std::thread::Builder::new()
             .name("hud-pacer".into())
             .stack_size(256 * 1024)
             .spawn(move || {
+                let mut ticks = 0u32;
                 while !stop.load(Ordering::Relaxed) {
-                    if hud_active.load(Ordering::Relaxed) {
-                        let ctl = flush_ctl.load(Ordering::Relaxed);
-                        if ctl != 0 {
-                            crate::collectors::etw_frames::flush_etw_session(ctl);
+                    let (hud_on, hud_live) = {
+                        let d = pacer_dash.lock().unwrap_or_else(|p| p.into_inner());
+                        let vis = !d.paused
+                            && (d.config.hud.enabled
+                                || (d.config.hud.auto_show_in_game && d.game_active));
+                        (vis, Arc::clone(&d.hud_live))
+                    };
+                    if hud_on {
+                        ticks = ticks.wrapping_add(1);
+                        if ticks.is_multiple_of(2) {
+                            let ctl = flush_ctl.load(Ordering::Relaxed);
+                            if ctl != 0 {
+                                crate::collectors::etw_frames::flush_etw_session(ctl);
+                            }
                         }
                         let drained: Vec<(u64, f64)> = frames_slot
                             .lock()
@@ -464,11 +474,7 @@ fn run(
                             }
                             live.expire_stale_frames(now);
                         }
-                        if let Ok(guard) = pacer_hwnd_notify.lock()
-                            && let Some(hwnd_raw) = *guard
-                        {
-                            tray::post_hud_tick(hwnd_raw);
-                        }
+                        tray::post_hud_tick(pacer_hwnd);
                         std::thread::sleep(Duration::from_millis(16));
                     } else {
                         std::thread::sleep(Duration::from_millis(100));

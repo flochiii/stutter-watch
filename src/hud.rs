@@ -74,7 +74,7 @@ impl Hud {
             let dpi = GetDpiForWindow(hwnd).max(96) as i32;
             let fonts = crate::theme::Fonts::new();
             let font = fonts.font(11, dpi, language);
-            let small_font = fonts.font(9, dpi, language);
+            let small_font = fonts.font(8, dpi, language);
             let screen = GetDC(None);
             let back_dc = CreateCompatibleDC(Some(screen));
             let fg_dc = CreateCompatibleDC(Some(screen));
@@ -126,7 +126,7 @@ impl Hud {
                 let main_sz = ((cfg.font_size as f64) * (cfg.scale_pct as f64 / 100.0))
                     .round()
                     .clamp(8.0, 28.0) as i32;
-                let small_sz = (main_sz - 2).max(7);
+                let small_sz = (main_sz - 3).max(7);
                 self.font = self.fonts.font(main_sz, self.dpi, &dash.config.language);
                 self.small_font = self.fonts.font(small_sz, self.dpi, &dash.config.language);
                 self.language = dash.config.language.clone();
@@ -889,22 +889,41 @@ unsafe fn draw_multi_graph(
 
         if show_labels {
             let old_f = SelectObject(dc, HGDIOBJ(small_font.0));
-            let title = if graph.metrics.is_empty() {
-                "—".to_string()
+            let val_s = graph
+                .metrics
+                .first()
+                .and_then(|&m| live.series[m as usize].back().map(|v| (m, *v)))
+                .map(|(m, v)| format_metric_value(m, v as f64));
+            let val_w = val_s.as_deref().map_or(0, |s| text_width(dc, s) + 6);
+            if let Some(ref vs) = val_s {
+                draw_right(dc, rect.right - 3, rect.top + 1, vs, TEXT, outline);
+            }
+            let max_x = rect.right - 3 - val_w;
+            let mut lx = rect.left + 3;
+            if graph.metrics.is_empty() {
+                draw_text(dc, lx, rect.top + 1, "—", MUTED, outline);
             } else {
-                graph
-                    .metrics
-                    .iter()
-                    .map(|m| m.short_label())
-                    .collect::<Vec<_>>()
-                    .join("+")
-            };
-            draw_text(dc, rect.left + 3, rect.top + 1, &title, MUTED, outline);
-            if let Some(&first_m) = graph.metrics.first()
-                && let Some(val) = live.series[first_m as usize].back()
-            {
-                let val_s = format_metric_value(first_m, *val as f64);
-                draw_right(dc, rect.right - 3, rect.top + 1, &val_s, TEXT, outline);
+                for (idx, &m) in graph.metrics.iter().enumerate() {
+                    if idx > 0 {
+                        let sep_w = text_width(dc, "+");
+                        if lx + sep_w + 4 > max_x {
+                            break;
+                        }
+                        draw_text(dc, lx, rect.top + 1, "+", MUTED, outline);
+                        lx += sep_w;
+                    }
+                    let lbl = m.short_label();
+                    let lw = text_width(dc, lbl);
+                    if lx + lw > max_x {
+                        if lx + text_width(dc, "…") <= max_x {
+                            draw_text(dc, lx, rect.top + 1, "…", MUTED, outline);
+                        }
+                        break;
+                    }
+                    let col = SERIES_COLORS[idx % SERIES_COLORS.len()];
+                    draw_text(dc, lx, rect.top + 1, lbl, col, outline);
+                    lx += lw;
+                }
             }
             SelectObject(dc, old_f);
         }
