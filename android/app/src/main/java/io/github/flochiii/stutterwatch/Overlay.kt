@@ -463,17 +463,45 @@ private class TelemetryGraphView(context: Context) : View(context) {
 
         if (showLabels) {
             val density = context.resources.displayMetrics.density
-            labelPaint.textSize = 8.5f * density
-            valPaint.textSize = 8.5f * density
+            labelPaint.textSize = 7.5f * density
+            valPaint.textSize = 7.5f * density
             if (outline) {
                 labelPaint.setShadowLayer(2f, 1f, 1f, Color.BLACK)
                 valPaint.setShadowLayer(2f, 1f, 1f, Color.BLACK)
             }
-            val title = spec.metrics.joinToString("+") { shortLabel(it) }.ifEmpty { "—" }
-            canvas.drawText(title, 4f * density, 10f * density, labelPaint)
             val firstVal = spec.metrics.firstOrNull()?.let { series[it]?.lastOrNull() }
-            if (firstVal != null) {
-                canvas.drawText(String.format(Locale.ROOT, "%.0f", firstVal), w - 4f * density, 10f * density, valPaint)
+            val valTxt = firstVal?.let { String.format(Locale.ROOT, "%.0f", it) }
+            val valW = valTxt?.let { valPaint.measureText(it) + 6f * density } ?: 0f
+            if (valTxt != null) {
+                canvas.drawText(valTxt, w - 4f * density, 9f * density, valPaint)
+            }
+            val maxX = w - 4f * density - valW
+            var lx = 4f * density
+            if (spec.metrics.isEmpty()) {
+                labelPaint.color = Color.rgb(183, 167, 156)
+                canvas.drawText("—", lx, 9f * density, labelPaint)
+            } else {
+                spec.metrics.forEachIndexed { idx, m ->
+                    if (idx > 0) {
+                        labelPaint.color = Color.rgb(183, 167, 156)
+                        val sw = labelPaint.measureText("+")
+                        if (lx + sw + 4f * density > maxX) return@forEachIndexed
+                        canvas.drawText("+", lx, 9f * density, labelPaint)
+                        lx += sw
+                    }
+                    val lbl = shortLabel(m)
+                    val lw = labelPaint.measureText(lbl)
+                    if (lx + lw > maxX) {
+                        labelPaint.color = Color.rgb(183, 167, 156)
+                        if (lx + labelPaint.measureText("…") <= maxX) {
+                            canvas.drawText("…", lx, 9f * density, labelPaint)
+                        }
+                        return
+                    }
+                    labelPaint.color = seriesColors[idx % seriesColors.size]
+                    canvas.drawText(lbl, lx, 9f * density, labelPaint)
+                    lx += lw
+                }
             }
         }
     }

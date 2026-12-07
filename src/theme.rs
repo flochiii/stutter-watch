@@ -497,23 +497,27 @@ unsafe fn paint_control(hwnd: HWND, style: &mut ControlStyle) {
             Kind::Button => {
                 let pressed =
                     SendMessageW(hwnd, BM_GETSTATE, None, None).0 as u32 & BST_PUSHED != 0;
-                FillRect(
-                    dc,
-                    &r,
-                    if style.active || pressed {
-                        theme.active
-                    } else if style.hover {
-                        theme.hover
-                    } else {
-                        theme.button
-                    },
-                );
-                FrameRect(dc, &r, theme.border);
+                FillRect(dc, &r, theme.background);
+                let fill = if style.active || pressed {
+                    theme.active
+                } else if style.hover {
+                    theme.hover
+                } else {
+                    theme.button
+                };
+                let pen = CreatePen(PS_SOLID, 1, if style.active { BLUE } else { BORDER });
+                let old_pen = SelectObject(dc, HGDIOBJ(pen.0));
+                let old_brush = SelectObject(dc, HGDIOBJ(fill.0));
+                let radius = (6 * dpi / 96).max(4);
+                let _ = RoundRect(dc, 0, 0, r.right, r.bottom, radius, radius);
+                SelectObject(dc, old_brush);
+                SelectObject(dc, old_pen);
+                let _ = DeleteObject(HGDIOBJ(pen.0));
                 if style.active {
                     let line = RECT {
-                        left: r.left + 1,
+                        left: r.left + radius / 2,
                         top: r.bottom - 3 * dpi / 96,
-                        right: r.right - 1,
+                        right: r.right - radius / 2,
                         bottom: r.bottom - 1,
                     };
                     let old = SetDCBrushColor(dc, BLUE);

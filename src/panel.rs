@@ -508,7 +508,7 @@ unsafe fn setup(hwnd: HWND, s: &mut State) {
             labels.get("collect_hint"),
             40,
             WINDOW_STYLE(0),
-            3,
+            1,
         );
         for (i, key) in SOURCE_KEYS.iter().enumerate() {
             let c = control(
@@ -518,7 +518,7 @@ unsafe fn setup(hwnd: HWND, s: &mut State) {
                 labels.get(key),
                 100 + i,
                 WINDOW_STYLE(BS_AUTOCHECKBOX as u32) | WS_TABSTOP,
-                3,
+                1,
             );
             let _ = send(
                 c,
@@ -534,7 +534,7 @@ unsafe fn setup(hwnd: HWND, s: &mut State) {
                 "ⓘ",
                 500 + i,
                 WINDOW_STYLE(windows::Win32::System::SystemServices::SS_NOTIFY.0),
-                3,
+                1,
             );
             s.help_texts.push(wide(labels.get(&format!("help_{key}"))));
             let info = TTTOOLINFOW {
@@ -858,15 +858,6 @@ unsafe fn setup(hwnd: HWND, s: &mut State) {
             w!("BUTTON"),
             labels.get("export_log_report"),
             657,
-            WS_TABSTOP,
-            3,
-        );
-        control(
-            hwnd,
-            s,
-            w!("BUTTON"),
-            labels.get("apply"),
-            658,
             WS_TABSTOP,
             3,
         );
@@ -1381,37 +1372,36 @@ unsafe fn layout(hwnd: HWND, s: &mut State) {
                 700 => (18, 64, (width - 296).max(160), 24),
                 701 => (width - 266, 58, 126, 30),
                 702 => (width - 132, 58, 114, 30),
-                40 => (18, 390 + b, 420, 22),
+                40 => (18, 76 + b, width - 36, 24),
                 100..=113 => {
                     let i = id - 100;
                     (
                         18 + (i / 7) as i32 * 210,
-                        416 + b + (i % 7) as i32 * 26,
+                        104 + b + (i % 7) as i32 * 30,
                         if i < 7 { 170 } else { 195 },
-                        24,
+                        26,
                     )
                 }
                 500..=513 => {
                     let i = id - 500;
                     (
                         if i < 7 { 196 } else { 431 },
-                        416 + b + (i % 7) as i32 * 26,
+                        104 + b + (i % 7) as i32 * 30,
                         24,
-                        24,
+                        26,
                     )
                 }
-                658 => (18, 604 + b, apply_w, 28),
-                46 => (18, 76 + b, label_widths[0], 22),
+                46 => (18, 368 + b, label_widths[0], 22),
                 47 => (settings_x, 108 + b, label_widths[1], 24),
-                200 => (mode_x, 72 + b, 230, 100),
-                42 => (18, 110 + b, label_widths[2], 22),
-                201 => (budget_x, 106 + b, 60, 30),
-                43 => (retention_label_x, 110 + b, label_widths[3], 22),
-                202 => (retention_x, 106 + b, 60, 30),
+                200 => (mode_x, 364 + b, 230, 100),
+                42 => (18, 402 + b, label_widths[2], 22),
+                201 => (budget_x, 398 + b, 60, 30),
+                43 => (retention_label_x, 402 + b, label_widths[3], 22),
+                202 => (retention_x, 398 + b, 60, 30),
                 203 => (language_x, 104 + b, 170, 202),
-                204 => (18, 150 + b, apply_w, 30),
-                205 => (18 + apply_w + 12, 150 + b, 170, 30),
-                44 => (18, 196 + b, width - 36, (height - 246 - b).max(80)),
+                204 => (18, 444 + b, apply_w.max(115), 30),
+                205 => (18, 486 + b, 180, 28),
+                44 => (18, 500 + b, width - 36, (height - 586 - b).max(35)),
                 45 => (18, 242 + b, width - 36, 80),
                 301 => (18, 72 + b, incident_action_widths[0], 30),
                 302 => (
@@ -1456,26 +1446,26 @@ unsafe fn layout(hwnd: HWND, s: &mut State) {
                 612 => (
                     18,
                     350 + b + theme::preview_height(&window_text(s.tray_preview)),
-                    apply_w,
+                    apply_w.max(115),
                     30,
                 ),
                 620 => (settings_x, 76 + b, (width - settings_x - 18).max(200), 22),
                 621 => (settings_x, 148 + b, (width - settings_x - 18).max(200), 26),
-                622 => (settings_x, 184 + b, 130, 30),
-                623 => (settings_x + 138, 184 + b, 150, 30),
+                622 => (settings_x, 184 + b, 155, 30),
+                623 => (settings_x + 165, 184 + b, 185, 30),
                 657 => (
-                    settings_x + 296,
+                    settings_x + 360,
                     184 + b,
-                    (width - settings_x - 314).max(140),
+                    (width - settings_x - 378).max(165),
                     30,
                 ),
                 624 => (settings_x, 224 + b, (width - settings_x - 18).max(200), 22),
                 625 => (settings_x, 250 + b, (width - settings_x - 18).max(200), 26),
-                626 => (settings_x, 282 + b, 155, 30),
+                626 => (settings_x, 282 + b, 175, 30),
                 627 => (
-                    settings_x + 165,
+                    settings_x + 185,
                     286 + b,
-                    (width - settings_x - 183).max(160),
+                    (width - settings_x - 203).max(160),
                     22,
                 ),
                 630 => (settings_x, 322 + b, (width - settings_x - 18).max(200), 22),
@@ -3763,44 +3753,48 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                     let cid = GetDlgCtrlID(ctrl);
                     if matches!(cid, 638 | 647 | 650) {
                         let pos = send(ctrl, TBM_GETPOS, WPARAM(0), LPARAM(0)).0 as i32;
-                        let mut d = s.shared.lock().unwrap_or_else(|p| p.into_inner());
+                        let (opacity, gw, scale, cfg_path, cfg_snap) = {
+                            let mut d = s.shared.lock().unwrap_or_else(|p| p.into_inner());
+                            match cid {
+                                638 => d.config.hud.opacity_pct = pos.clamp(0, 100) as u8,
+                                647 => d.config.hud.graph_width = pos.clamp(120, 600) as u16,
+                                650 => d.config.hud.scale_pct = pos.clamp(75, 200) as u8,
+                                _ => {}
+                            }
+                            (
+                                d.config.hud.opacity_pct,
+                                d.config.hud.graph_width,
+                                d.config.hud.scale_pct,
+                                d.config_path.clone(),
+                                d.config.clone(),
+                            )
+                        };
                         match cid {
                             638 => {
-                                d.config.hud.opacity_pct = pos.clamp(0, 100) as u8;
                                 if let Ok(lbl) = GetDlgItem(Some(hwnd), 639) {
                                     set_text(
                                         lbl,
-                                        &format!(
-                                            "{}: {}%",
-                                            s.text.get("hud_opacity"),
-                                            d.config.hud.opacity_pct
-                                        ),
+                                        &format!("{}: {}%", s.text.get("hud_opacity"), opacity),
                                     );
                                 }
                             }
                             647 => {
-                                d.config.hud.graph_width = pos.clamp(120, 600) as u16;
                                 if let Ok(ed) = GetDlgItem(Some(hwnd), 648) {
-                                    set_text(ed, &d.config.hud.graph_width.to_string());
+                                    set_text(ed, &gw.to_string());
                                 }
                             }
                             650 => {
-                                d.config.hud.scale_pct = pos.clamp(75, 200) as u8;
                                 if let Ok(lbl) = GetDlgItem(Some(hwnd), 651) {
                                     set_text(
                                         lbl,
-                                        &format!(
-                                            "{}: {}%",
-                                            s.text.get("hud_scale"),
-                                            d.config.hud.scale_pct
-                                        ),
+                                        &format!("{}: {}%", s.text.get("hud_scale"), scale),
                                     );
                                 }
                             }
                             _ => {}
                         }
-                        if !d.config_path.as_os_str().is_empty() {
-                            let _ = d.config.save(&d.config_path);
+                        if !cfg_path.as_os_str().is_empty() {
+                            let _ = cfg_snap.save(&cfg_path);
                         }
                         return LRESULT(0);
                     }
@@ -4139,68 +4133,84 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                                     .ok()
                                     .and_then(|c| window_text(c).trim().parse::<u16>().ok())
                             };
-                            let mut d = s.shared.lock().unwrap_or_else(|p| p.into_inner());
-                            d.config.hud.enabled = is_checked(631);
-                            d.config.hud.auto_show_in_game = is_checked(632);
-                            d.config.hud.text_outline = is_checked(653);
-                            d.config.hud.layout = if is_checked(634) {
-                                crate::config::HudLayout::CompactBar
+                            let gw_edit = if cid == 648 && (wp.0 >> 16) as u32 == EN_CHANGE {
+                                edit_u16(648).filter(|v| (120..=600).contains(v))
                             } else {
-                                crate::config::HudLayout::StackedGraph
+                                None
                             };
-                            d.config.hud.show_fps = is_checked(640);
-                            d.config.hud.show_low_1pct = is_checked(641);
-                            d.config.hud.show_frame_ms = is_checked(642);
-                            d.config.hud.show_cpu = is_checked(643);
-                            d.config.hud.show_gpu = is_checked(644);
-                            d.config.hud.show_ram = is_checked(645);
-                            d.config.hud.show_dpc_delay = is_checked(646);
-                            d.config.hud.show_gpu_temp = is_checked(660);
-                            d.config.hud.show_gpu_clock = is_checked(661);
-                            d.config.hud.show_gpu_power = is_checked(662);
-                            d.config.hud.show_vram = is_checked(663);
-                            d.config.hud.corner = match combo_sel(635) {
-                                1 => crate::config::HudCorner::TopRight,
-                                2 => crate::config::HudCorner::BottomLeft,
-                                3 => crate::config::HudCorner::BottomRight,
-                                _ => crate::config::HudCorner::TopLeft,
-                            };
-                            d.config.collection.rate_mode = match combo_sel(636) {
-                                1 => crate::config::RateMode::High,
-                                2 => crate::config::RateMode::Standard,
-                                _ => crate::config::RateMode::AutoGame,
-                            };
-                            d.config.hud.accent = match combo_sel(652) {
-                                1 => crate::config::HudAccent::Severity,
-                                2 => crate::config::HudAccent::Cyan,
-                                3 => crate::config::HudAccent::Green,
-                                4 => crate::config::HudAccent::White,
-                                _ => crate::config::HudAccent::RtssOrange,
-                            };
-                            if cid == 648
-                                && (wp.0 >> 16) as u32 == EN_CHANGE
-                                && let Some(gw) = edit_u16(648)
-                                && (120..=600).contains(&gw)
-                            {
-                                d.config.hud.graph_width = gw;
-                                if let Ok(sl) = GetDlgItem(Some(hwnd), 647) {
-                                    send(sl, TBM_SETPOS, WPARAM(1), LPARAM(gw as isize));
-                                }
-                            }
-                            if matches!(cid, 654 | 655) && (wp.0 >> 16) as u32 == EN_CHANGE {
-                                if let Some(mx) = edit_u16(654)
-                                    && mx <= 500
+                            let mx_edit =
+                                if matches!(cid, 654 | 655) && (wp.0 >> 16) as u32 == EN_CHANGE {
+                                    edit_u16(654).filter(|v| *v <= 500)
+                                } else {
+                                    None
+                                };
+                            let my_edit =
+                                if matches!(cid, 654 | 655) && (wp.0 >> 16) as u32 == EN_CHANGE {
+                                    edit_u16(655).filter(|v| *v <= 500)
+                                } else {
+                                    None
+                                };
+                            let (sync_slider_gw, cfg_path, cfg_snap) = {
+                                let mut d = s.shared.lock().unwrap_or_else(|p| p.into_inner());
+                                d.config.hud.enabled = is_checked(631);
+                                d.config.hud.auto_show_in_game = is_checked(632);
+                                d.config.hud.text_outline = is_checked(653);
+                                d.config.hud.layout = if is_checked(634) {
+                                    crate::config::HudLayout::CompactBar
+                                } else {
+                                    crate::config::HudLayout::StackedGraph
+                                };
+                                d.config.hud.show_fps = is_checked(640);
+                                d.config.hud.show_low_1pct = is_checked(641);
+                                d.config.hud.show_frame_ms = is_checked(642);
+                                d.config.hud.show_cpu = is_checked(643);
+                                d.config.hud.show_gpu = is_checked(644);
+                                d.config.hud.show_ram = is_checked(645);
+                                d.config.hud.show_dpc_delay = is_checked(646);
+                                d.config.hud.show_gpu_temp = is_checked(660);
+                                d.config.hud.show_gpu_clock = is_checked(661);
+                                d.config.hud.show_gpu_power = is_checked(662);
+                                d.config.hud.show_vram = is_checked(663);
+                                d.config.hud.corner = match combo_sel(635) {
+                                    1 => crate::config::HudCorner::TopRight,
+                                    2 => crate::config::HudCorner::BottomLeft,
+                                    3 => crate::config::HudCorner::BottomRight,
+                                    _ => crate::config::HudCorner::TopLeft,
+                                };
+                                d.config.collection.rate_mode = match combo_sel(636) {
+                                    1 => crate::config::RateMode::High,
+                                    2 => crate::config::RateMode::Standard,
+                                    _ => crate::config::RateMode::AutoGame,
+                                };
+                                d.config.hud.accent = match combo_sel(652) {
+                                    1 => crate::config::HudAccent::Severity,
+                                    2 => crate::config::HudAccent::Cyan,
+                                    3 => crate::config::HudAccent::Green,
+                                    4 => crate::config::HudAccent::White,
+                                    _ => crate::config::HudAccent::RtssOrange,
+                                };
+                                let mut sync_gw = None;
+                                if let Some(gw) = gw_edit
+                                    && d.config.hud.graph_width != gw
                                 {
+                                    d.config.hud.graph_width = gw;
+                                    sync_gw = Some(gw);
+                                }
+                                if let Some(mx) = mx_edit {
                                     d.config.hud.margin_x = mx;
                                 }
-                                if let Some(my) = edit_u16(655)
-                                    && my <= 500
-                                {
+                                if let Some(my) = my_edit {
                                     d.config.hud.margin_y = my;
                                 }
+                                (sync_gw, d.config_path.clone(), d.config.clone())
+                            };
+                            if let Some(gw) = sync_slider_gw
+                                && let Ok(sl) = GetDlgItem(Some(hwnd), 647)
+                            {
+                                send(sl, TBM_SETPOS, WPARAM(1), LPARAM(gw as isize));
                             }
-                            if !d.config_path.as_os_str().is_empty() {
-                                let _ = d.config.save(&d.config_path);
+                            if !cfg_path.as_os_str().is_empty() {
+                                let _ = cfg_snap.save(&cfg_path);
                             }
                         }
                         701 => {

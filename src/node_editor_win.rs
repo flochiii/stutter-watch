@@ -129,17 +129,14 @@ fn pt_in(r: RECT, x: i32, y: i32) -> bool {
 unsafe fn draw_box(dc: HDC, r: RECT, fill: COLORREF, border: COLORREF) {
     unsafe {
         let brush = CreateSolidBrush(fill);
-        let _ = FillRect(dc, &r, brush);
-        let _ = DeleteObject(HGDIOBJ(brush.0));
         let pen = CreatePen(PS_SOLID, 1, border);
-        let old = SelectObject(dc, HGDIOBJ(pen.0));
-        let _ = MoveToEx(dc, r.left, r.top, None);
-        let _ = LineTo(dc, r.right - 1, r.top);
-        let _ = LineTo(dc, r.right - 1, r.bottom - 1);
-        let _ = LineTo(dc, r.left, r.bottom - 1);
-        let _ = LineTo(dc, r.left, r.top);
-        SelectObject(dc, old);
+        let old_pen = SelectObject(dc, HGDIOBJ(pen.0));
+        let old_brush = SelectObject(dc, HGDIOBJ(brush.0));
+        let _ = RoundRect(dc, r.left, r.top, r.right, r.bottom, 6, 6);
+        SelectObject(dc, old_brush);
+        SelectObject(dc, old_pen);
         let _ = DeleteObject(HGDIOBJ(pen.0));
+        let _ = DeleteObject(HGDIOBJ(brush.0));
     }
 }
 
@@ -173,8 +170,8 @@ unsafe fn paint_nodes(hwnd: HWND, s: &mut NodeState) {
         let pad = (14.0 * k) as i32;
         draw_label(mem, pad, pad, s.text.get("hud_node_hint"), theme::MUTED);
 
-        let add_w = (120.0 * k) as i32;
-        let add_h = (26.0 * k) as i32;
+        let add_w = (145.0 * k) as i32;
+        let add_h = (28.0 * k) as i32;
         s.add_rect = RECT {
             left: w - pad - add_w,
             top: pad - 2,
@@ -261,8 +258,8 @@ unsafe fn paint_nodes(hwnd: HWND, s: &mut NodeState) {
             let style_r = RECT {
                 left: card.left + (44.0 * k) as i32,
                 top: card.top + (4.0 * k) as i32,
-                right: card.left + (104.0 * k) as i32,
-                bottom: card.top + (24.0 * k) as i32,
+                right: card.left + (116.0 * k) as i32,
+                bottom: card.top + (26.0 * k) as i32,
             };
             let style_s = match g.style {
                 HudGraphStyle::Line => "Line",

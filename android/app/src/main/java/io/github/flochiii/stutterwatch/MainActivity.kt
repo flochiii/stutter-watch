@@ -248,7 +248,35 @@ class MainActivity : ComponentActivity() {
             when(tab) {
                 0 -> MonitorCharts(state.snapshot.optJSONArray("points") ?: JSONArray(),tr,prefs,state,Modifier.weight(1f))
                 1 -> LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)) {
-                    item { HistoryEditor(prefs,tr) { save(it) } }
+                    item { Section(tr["access"]) }
+                    item { Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) { Access.entries.forEach { access ->
+                        FilterChip(selected=prefs.access==access,onClick={save(prefs.copy(access=access),access==Access.Root)},label={Text(tr[access.name.lowercase()],maxLines=1)},shape=RoundedCornerShape(6.dp),modifier=Modifier.weight(1f).height(42.dp))
+                    } } }
+                    item { Text(tr[state.helper],color=Ink.copy(alpha=.7f),fontSize=12.sp) }
+                    if(prefs.access==Access.Shizuku) item {
+                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                            Control(tr["setup_shizuku"],Modifier.weight(1f),onClick=shizuku)
+                            OutlinedButton(
+                                onClick = {
+                                    if (state.running) MonitorRuntime.action(context, RecordingService.RECONNECT, true)
+                                    else save(prefs.copy(access = Access.Shizuku), true)
+                                },
+                                modifier = Modifier.weight(1f).height(42.dp),
+                                shape = RoundedCornerShape(6.dp)
+                            ) { Text(tr["shizuku_retry"], maxLines = 1, fontSize = 12.sp) }
+                        }
+                        Text(tr["shizuku_help"],fontSize=12.sp,color=Ink.copy(alpha=.7f))
+                    }
+                    if(prefs.access==Access.Root) item { Text(tr["root_help"],fontSize=12.sp,color=Ink.copy(alpha=.7f)) }
+                    item { Section(tr["collection"]) }
+                    item { SourceRow(tr["cpu_total"],prefs.cpu,{save(prefs.copy(cpu=it))}) { information="cpu_help" } }
+                    item { SourceRow(tr["memory"],prefs.memory,{save(prefs.copy(memory=it))}) { information="memory_help" } }
+                    item { SourceRow(tr["fps"],prefs.frames,{save(prefs.copy(frames=it))}) { information="frames_help" } }
+                    item { SourceRow(tr["battery"],prefs.battery,{save(prefs.copy(battery=it))}) { information="battery_help" } }
+                    item { SourceRow(tr["thermal"],prefs.thermal,{save(prefs.copy(thermal=it))}) { information="thermal_help" } }
+                    item { SourceRow(tr["gpu_sensors"],prefs.gpu,{save(prefs.copy(gpu=it))}) { information="gpu_help" } }
+                    item { SourceRow(tr["detailed"],prefs.detailed,{save(prefs.copy(detailed=it))}) { information="trace_help" } }
+                    item { TargetEditor(prefs,tr) { save(it) } }
                     item { Section(tr["source_status"]) }
                     val statuses=state.snapshot.optJSONObject("status") ?: JSONObject()
                     items(statuses.keys().asSequence().toList().sorted(),key={it}) { name ->
@@ -339,37 +367,8 @@ class MainActivity : ComponentActivity() {
                 4 -> LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)) {
                     item { Section(tr["language"]) }
                     item { LanguagePicker(prefs,tr) { save(prefs.copy(language=it)) } }
-                    item { Section(tr["access"]) }
-                    item { Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) { Access.entries.forEach { access ->
-                        FilterChip(selected=prefs.access==access,onClick={save(prefs.copy(access=access),access==Access.Root)},label={Text(tr[access.name.lowercase()],maxLines=1)},shape=RoundedCornerShape(3.dp),modifier=Modifier.weight(1f).height(42.dp))
-                    } } }
-                    item { Text(tr[state.helper],color=Ink.copy(alpha=.7f),fontSize=12.sp) }
-                    if(prefs.access==Access.Shizuku) item {
-                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                            Control(tr["setup_shizuku"],Modifier.weight(1f),onClick=shizuku)
-                            OutlinedButton(
-                                onClick = {
-                                    if (state.running) MonitorRuntime.action(context, RecordingService.RECONNECT, true)
-                                    else save(prefs.copy(access = Access.Shizuku), true)
-                                },
-                                modifier = Modifier.weight(1f).height(42.dp),
-                                shape = RoundedCornerShape(3.dp)
-                            ) { Text(tr["shizuku_retry"], maxLines = 1, fontSize = 12.sp) }
-                        }
-                        Text(tr["shizuku_help"],fontSize=12.sp,color=Ink.copy(alpha=.7f))
-                    }
-                    if(prefs.access==Access.Root) item { Text(tr["root_help"],fontSize=12.sp,color=Ink.copy(alpha=.7f)) }
-                    item { Section(tr["collection"]) }
-                    item { SourceRow(tr["cpu_total"],prefs.cpu,{save(prefs.copy(cpu=it))}) { information="cpu_help" } }
-                    item { SourceRow(tr["memory"],prefs.memory,{save(prefs.copy(memory=it))}) { information="memory_help" } }
-                    item { SourceRow(tr["fps"],prefs.frames,{save(prefs.copy(frames=it))}) { information="frames_help" } }
-                    item { SourceRow(tr["battery"],prefs.battery,{save(prefs.copy(battery=it))}) { information="battery_help" } }
-                    item { SourceRow(tr["thermal"],prefs.thermal,{save(prefs.copy(thermal=it))}) { information="thermal_help" } }
-                    item { SourceRow(tr["gpu_sensors"],prefs.gpu,{save(prefs.copy(gpu=it))}) { information="gpu_help" } }
-                    item { SourceRow(tr["detailed"],prefs.detailed,{save(prefs.copy(detailed=it))}) { information="trace_help" } }
-                    item { TargetEditor(prefs,tr) { save(it) } }
                     item { Section(tr["energy"]) }
-                    item { Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) { Energy.entries.forEach { mode -> FilterChip(selected=prefs.energy==mode,onClick={save(prefs.copy(energy=mode))},label={Text(tr[mode.name.lowercase()])},shape=RoundedCornerShape(3.dp),modifier=Modifier.weight(1f).height(42.dp)) } } }
+                    item { Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) { Energy.entries.forEach { mode -> FilterChip(selected=prefs.energy==mode,onClick={save(prefs.copy(energy=mode))},label={Text(tr[mode.name.lowercase()])},shape=RoundedCornerShape(6.dp),modifier=Modifier.weight(1f).height(42.dp)) } } }
                     item { Text(tr[if(prefs.energy==Energy.Eco) "eco_help" else "full_help"],fontSize=12.sp,color=Ink.copy(alpha=.7f)) }
                     item { SourceRow(tr["autostart"],prefs.autostart,{save(prefs.copy(autostart=it))}) { information="bg_settings" } }
                     item { Control(tr["unrestricted"]) { context.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:${context.packageName}"))) } }
@@ -425,7 +424,7 @@ class MainActivity : ComponentActivity() {
                                     selected = prefs.overlayAccent == id,
                                     onClick = { save(prefs.copy(overlayAccent = id)) },
                                     label = { Text(label, fontSize = 11.sp) },
-                                    shape = RoundedCornerShape(3.dp)
+                                    shape = RoundedCornerShape(6.dp)
                                 )
                             }
                         }
@@ -458,6 +457,7 @@ class MainActivity : ComponentActivity() {
                     }
                     item { Section(tr["diag_logs_section"]) }
                     item { Control(tr["export_log_report"], Modifier.fillMaxWidth()) { shareLogReport() } }
+                    item { HistoryEditor(prefs,tr) { save(it) } }
                     item { Section(tr["settings_updates"]) }
                     item {
                         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
@@ -501,7 +501,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable private fun ButtonLabel(text:String) { BasicText(text,maxLines=1,style=MaterialTheme.typography.labelLarge.copy(color=Ink),autoSize=TextAutoSize.StepBased(minFontSize=10.sp,maxFontSize=12.sp,stepSize=0.5.sp)) }
-@Composable private fun Control(text: String,modifier:Modifier=Modifier,onClick:()->Unit) { FilledTonalButton(onClick=onClick,modifier=modifier.heightIn(min=42.dp),shape=RoundedCornerShape(3.dp),contentPadding=PaddingValues(horizontal=8.dp,vertical=6.dp)) {ButtonLabel(text)} }
+@Composable private fun Control(text: String,modifier:Modifier=Modifier,onClick:()->Unit) { FilledTonalButton(onClick=onClick,modifier=modifier.heightIn(min=42.dp),shape=RoundedCornerShape(6.dp),contentPadding=PaddingValues(horizontal=14.dp,vertical=8.dp)) {ButtonLabel(text)} }
 @Composable private fun Section(text:String) { Text(text,style=MaterialTheme.typography.titleMedium,modifier=Modifier.padding(top=14.dp,bottom=6.dp)) }
 @Composable private fun SourceRow(label:String,checked:Boolean,change:(Boolean)->Unit,info:()->Unit) {
     Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -699,8 +699,8 @@ private data class PlotSeries(val name:String,val color:Color,val get:(JSONObjec
     Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
         OutlinedButton(
             onClick = { expanded = !expanded },
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(4.dp)
+            modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp),
+            shape = RoundedCornerShape(6.dp)
         ) {
             Text(tr["hud_node_editor"], fontSize = 13.sp)
         }

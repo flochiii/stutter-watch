@@ -497,6 +497,65 @@ impl App {
         });
     }
     fn data_page(&mut self, ui: &mut egui::Ui, t: &Text, snapshot: Option<&Snapshot>) {
+        ui.label(t.get("collect_hint"));
+        let mut flags = self.config.collection.flags();
+        let keys = [
+            "cpu_total",
+            "cpu_cores",
+            "memory",
+            "disks",
+            "process_cpu",
+            "process_memory",
+            "process_io",
+            "window_response",
+            "frames",
+            "gpu",
+            "gpu_details",
+            "dpc",
+            "dpc_events",
+            "boot",
+        ];
+        egui::Grid::new("sources")
+            .num_columns(4)
+            .spacing([8.0, 4.0])
+            .show(ui, |ui| {
+                for row in 0..7 {
+                    for col in 0..2 {
+                        let i = col * 7 + row;
+                        let key = keys[i];
+                        let supported = !matches!(i, 7 | 8 | 11 | 12 | 13);
+                        ui.add_enabled_ui(supported, |ui| {
+                            check_row(
+                                ui,
+                                &mut flags[i],
+                                t.get(key),
+                                if col == 0 { 170.0 } else { 195.0 },
+                                26.0,
+                            );
+                        });
+                        let help = t.get(&format!("help_{key}")).to_owned();
+                        let status = snapshot
+                            .and_then(|s| s.latest.as_ref())
+                            .and_then(|s| s.source_status.get(key));
+                        let reason = status
+                            .filter(|s| !s.available || s.partial)
+                            .map(|s| t.get(&s.reason))
+                            .unwrap_or("");
+                        ui.add_sized([24.0, 26.0], egui::Label::new("ⓘ"))
+                            .on_hover_text(format!("{help}\n{reason}"));
+                    }
+                    ui.end_row();
+                }
+            });
+        self.config.collection.set_flags(flags);
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut self.config.linux.pressure, t.get("linux_pressure"));
+            ui.label("ⓘ").on_hover_text(t.get("linux_pressure_help"));
+        });
+        ui.checkbox(
+            &mut self.config.linux.global_shortcut,
+            t.get("linux_global_shortcut"),
+        );
         ui.horizontal(|ui| {
             ui.label(t.get("history_mode"));
             egui::ComboBox::from_id_salt("history-mode")
@@ -723,47 +782,7 @@ impl App {
                 if let Some(msg) = &self.diag_feedback {
                     right.colored_label(color(design::GREEN), msg);
                 }
-                right.add_space(10.0);
-                egui::CollapsingHeader::new(t.get("collect_hint"))
-                    .default_open(false)
-                    .show(right, |ui| {
-                        let mut flags = self.config.collection.flags();
-                        let keys = [
-                            "cpu_total",
-                            "cpu_cores",
-                            "memory",
-                            "disks",
-                            "process_cpu",
-                            "process_memory",
-                            "process_io",
-                            "window_response",
-                            "frames",
-                            "gpu",
-                            "gpu_details",
-                            "dpc",
-                            "dpc_events",
-                            "boot",
-                        ];
-                        for i in 0..keys.len() {
-                            let key = keys[i];
-                            let supported = !matches!(i, 7 | 8 | 11 | 12 | 13);
-                            ui.horizontal(|ui| {
-                                ui.add_enabled_ui(supported, |ui| {
-                                    ui.checkbox(&mut flags[i], t.get(key));
-                                });
-                                if !supported {
-                                    ui.colored_label(color(design::MUTED), "ⓘ")
-                                        .on_hover_text(t.get("linux_platform_source"));
-                                }
-                            });
-                        }
-                        self.config.collection.set_flags(flags);
-                        ui.checkbox(&mut self.config.linux.pressure, t.get("linux_pressure"));
-                        ui.checkbox(
-                            &mut self.config.linux.global_shortcut,
-                            t.get("linux_global_shortcut"),
-                        );
-                    });
+                right.add_space(16.0);
                 right.add_space(16.0);
                 right.colored_label(color(design::BLUE), t.get("settings_updates"));
                 right.add_space(6.0);
