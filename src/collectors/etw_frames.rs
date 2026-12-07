@@ -96,6 +96,7 @@ struct Context {
     driver_events: bool,
     process_events: bool,
     hard_faults: Option<Arc<Mutex<hard_faults::State>>>,
+    live_hud_frames: Arc<Mutex<VecDeque<(u64, f64)>>>,
 }
 
 struct Session {
@@ -284,6 +285,26 @@ impl Drop for Session {
     }
 }
 
+/// Flushes an active real-time ETW trace session so events arrive without waiting for FlushTimer.
+pub fn flush_etw_session(control_value: u64) {
+    if control_value == 0 {
+        return;
+    }
+    let mut props = vec![0u64; (size_of::<EVENT_TRACE_PROPERTIES>() + 256).div_ceil(8)];
+    let ptr = props.as_mut_ptr().cast::<EVENT_TRACE_PROPERTIES>();
+    unsafe {
+        (*ptr).Wnode.BufferSize = (props.len() * 8) as u32;
+        let _ = ControlTraceW(
+            CONTROLTRACE_HANDLE {
+                Value: control_value,
+            },
+            PCWSTR::null(),
+            ptr,
+            EVENT_TRACE_CONTROL_FLUSH,
+        );
+    }
+}
+
 pub struct Collector {
     frames: Arc<Mutex<FrameState>>,
     pub kernel: Arc<Mutex<KernelData>>,
@@ -291,6 +312,7 @@ pub struct Collector {
     lost: Arc<AtomicU32>,
     kernel_lost: Arc<AtomicU32>,
     hard_faults: Option<Arc<Mutex<hard_faults::State>>>,
+    live_hud_frames: Arc<Mutex<VecDeque<(u64, f64)>>>,
     freq: i64,
     previous_lost: u32,
     pub status: String,
@@ -298,6 +320,23 @@ pub struct Collector {
     pub warnings: Vec<String>,
 }
 impl Collector {
+    pub fn flush_handle(&self) -> Option<u64> {
+        self._sessions
+            .iter()
+            .find(|s| !s.kernel)
+            .map(|s| s.control.Value)
+    }
+    pub fn live_frames_handle(&self) -> Arc<Mutex<VecDeque<(u64, f64)>>> {
+        Arc::clone(&self.live_hud_frames)
+    }
+    #[allow(dead_code)]
+    pub fn drain_live_frames(&self) -> Vec<(u64, f64)> {
+        let mut q = self
+            .live_hud_frames
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        q.drain(..).collect()
+    }
     pub fn pause(&mut self) {
         self._sessions.clear();
         *self.frames.lock().unwrap_or_else(|p| p.into_inner()) = FrameState::default();
@@ -320,6 +359,7 @@ impl Collector {
             .diagnostics
             .hard_faults
             .then(|| Arc::new(Mutex::new(hard_faults::State::default())));
+        let live_hud_frames = Arc::new(Mutex::new(VecDeque::with_capacity(512)));
         let freq = frequency();
         let mut this = Self {
             frames,
@@ -328,6 +368,7 @@ impl Collector {
             lost,
             kernel_lost,
             hard_faults,
+            live_hud_frames: Arc::clone(&live_hud_frames),
             freq,
             previous_lost: 0,
             status: "disabled".into(),
@@ -367,6 +408,7 @@ impl Collector {
                 } else {
                     None
                 },
+                live_hud_frames: Arc::clone(&this.live_hud_frames),
             });
             let name = format!(
                 "stutter-watch-{}-{}-{}",
@@ -553,9 +595,19 @@ fn observe(
         state.observation_drops += 1;
     }
     let lost = context.lost.load(Ordering::Relaxed) as u64;
+    let ts_ms = context.utc_origin as f64
+        + (time - context.qpc_origin) as f64 * 1000.0 / context.freq as f64;
+    if kind == FrameKind::PresentInterval
+        && duration_ms > 0.0
+        && let Ok(mut live) = context.live_hud_frames.try_lock()
+    {
+        if live.len() >= 512 {
+            live.pop_front();
+        }
+        live.push_back((ts_ms.max(0.0) as u64, duration_ms));
+    }
     state.observations.push_back(FrameObservation {
-        timestamp_ms: context.utc_origin as f64
-            + (time - context.qpc_origin) as f64 * 1000.0 / context.freq as f64,
+        timestamp_ms: ts_ms,
         time_basis: FrameTimeBasis::UnixEpoch,
         source: source.into(),
         process_id: Some(pid),
@@ -935,6 +987,7 @@ mod tests {
             driver_events: true,
             process_events: true,
             hard_faults: None,
+            live_hud_frames: Arc::new(Mutex::new(VecDeque::new())),
         };
         let mut start = Vec::new();
         start.extend_from_slice(&1234u64.to_le_bytes());
@@ -1010,6 +1063,7 @@ mod tests {
             driver_events: false,
             process_events: false,
             hard_faults: None,
+            live_hud_frames: Arc::new(Mutex::new(VecDeque::new())),
         };
         let mut state = collector.frames.lock().unwrap();
         for time in 0..16_400 {

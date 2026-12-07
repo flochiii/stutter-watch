@@ -371,6 +371,9 @@ fn run(
         .unwrap_or_else(|p| p.into_inner())
         .autostart = autostart_on;
     let mut sources = sources::Sources::new(&config, boot_trace)?;
+    stutter_watch::diag_log::init(&config.logs_dir);
+    stutter_watch::diag_log::install_panic_hook();
+    stutter_watch::diag_log::info("recorder", "Windows recorder initialized");
     startup::phase("writer.initializing");
     let store = recorder::Recorder::new(&config)?;
     let mut detector = detector::Detector::new(&config);
@@ -393,6 +396,7 @@ fn run(
         })?;
     for warning in &sources.warnings {
         eprintln!("Warning: {warning}");
+        stutter_watch::diag_log::warn("sources", warning);
     }
     store.append(Record::Session {
         ts_ms: now_ms(),
@@ -419,6 +423,59 @@ fn run(
     let mut last_recording_error = String::new();
     let mut last_recording_notice: Option<Instant> = None;
     let mut report_worker: Option<std::thread::JoinHandle<Result<PathBuf>>> = None;
+    let hud_active_flag = Arc::new(AtomicBool::new(
+        config.hud.enabled || config.hud.auto_show_in_game,
+    ));
+    let etw_flush_ctl = Arc::new(std::sync::atomic::AtomicU64::new(
+        sources.frames.flush_handle().unwrap_or(0),
+    ));
+    let live_frames_slot = Arc::new(Mutex::new(Some(sources.frames.live_frames_handle())));
+    let pacer_stop = Arc::new(AtomicBool::new(false));
+    let pacer_thread = {
+        let hud_active = Arc::clone(&hud_active_flag);
+        let flush_ctl = Arc::clone(&etw_flush_ctl);
+        let frames_slot = Arc::clone(&live_frames_slot);
+        let hud_live = Arc::clone(&dashboard.lock().unwrap_or_else(|p| p.into_inner()).hud_live);
+        let stop = Arc::clone(&pacer_stop);
+        let pacer_hwnd_notify = Arc::new(Mutex::new(Some(ui.hwnd_handle())));
+        std::thread::Builder::new()
+            .name("hud-pacer".into())
+            .stack_size(256 * 1024)
+            .spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    if hud_active.load(Ordering::Relaxed) {
+                        let ctl = flush_ctl.load(Ordering::Relaxed);
+                        if ctl != 0 {
+                            crate::collectors::etw_frames::flush_etw_session(ctl);
+                        }
+                        let drained: Vec<(u64, f64)> = frames_slot
+                            .lock()
+                            .ok()
+                            .and_then(|g| g.as_ref().cloned())
+                            .map(|q| {
+                                let mut lock = q.lock().unwrap_or_else(|p| p.into_inner());
+                                lock.drain(..).collect()
+                            })
+                            .unwrap_or_default();
+                        let now = now_ms();
+                        if let Ok(mut live) = hud_live.lock() {
+                            for (ts, ft) in drained {
+                                live.push_frame(ts, ft);
+                            }
+                            live.expire_stale_frames(now);
+                        }
+                        if let Ok(guard) = pacer_hwnd_notify.lock()
+                            && let Some(hwnd_raw) = *guard
+                        {
+                            tray::post_hud_tick(hwnd_raw);
+                        }
+                        std::thread::sleep(Duration::from_millis(16));
+                    } else {
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                }
+            })?
+    };
     let result = (|| -> Result<()> {
         loop {
             if STOP.load(Ordering::Relaxed)
@@ -503,6 +560,13 @@ fn run(
                             if ui.paused.load(Ordering::Relaxed) {
                                 sources.pause();
                             }
+                            etw_flush_ctl.store(
+                                sources.frames.flush_handle().unwrap_or(0),
+                                Ordering::Relaxed,
+                            );
+                            if let Ok(mut slot) = live_frames_slot.lock() {
+                                *slot = Some(sources.frames.live_frames_handle());
+                            }
                             store.configure(&config);
                             detector = detector::Detector::new(&config);
                             calibration = Instant::now();
@@ -528,8 +592,16 @@ fn run(
                                 flush(&store, &mut batch);
                                 detector.clear_history();
                                 sources.pause();
+                                etw_flush_ctl.store(0, Ordering::Relaxed);
                             } else {
                                 sources = sources::Sources::new(&config, false)?;
+                                etw_flush_ctl.store(
+                                    sources.frames.flush_handle().unwrap_or(0),
+                                    Ordering::Relaxed,
+                                );
+                                if let Ok(mut slot) = live_frames_slot.lock() {
+                                    *slot = Some(sources.frames.live_frames_handle());
+                                }
                                 next_tick = Instant::now();
                                 last = Instant::now();
                             }
@@ -634,7 +706,10 @@ fn run(
                 d.recording = store.status();
                 d.warnings = sources.warnings.clone();
                 d.game_active = game_active;
-                d.publish(Arc::clone(&sample));
+                let hud_visible = !d.paused
+                    && (d.config.hud.enabled || (d.config.hud.auto_show_in_game && game_active));
+                hud_active_flag.store(hud_visible, Ordering::Relaxed);
+                d.publish_with_live(Arc::clone(&sample), hud_visible);
             }
             let recording_error = store.status().error;
             ui.set_warning(!recording_error.is_empty() || !sources.warnings.is_empty());
@@ -673,6 +748,8 @@ fn run(
         }
         Ok(())
     })();
+    pacer_stop.store(true, Ordering::Relaxed);
+    let _ = pacer_thread.join();
     if seconds.is_some() {
         detector.mark("self_test");
     } else {

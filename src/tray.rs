@@ -24,6 +24,7 @@ const NOTIFY: u32 = WM_APP + 1;
 const UPDATE: u32 = WM_APP + 2;
 const OPEN_PANEL: u32 = WM_APP + 3;
 const STOP_RECORDER: u32 = WM_APP + 4;
+const HUD_TICK: u32 = WM_APP + 5;
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Endpoint {
     pid: u32,
@@ -62,6 +63,14 @@ pub fn signal(config: &Path, shutdown: bool) -> Result<()> {
         )?;
     }
     Ok(())
+}
+pub fn post_hud_tick(hwnd: usize) {
+    if hwnd == 0 {
+        return;
+    }
+    unsafe {
+        let _ = PostMessageW(Some(HWND(hwnd as *mut _)), HUD_TICK, WPARAM(0), LPARAM(0));
+    }
 }
 #[derive(Debug)]
 pub enum Command {
@@ -328,6 +337,13 @@ impl Ui {
             );
         }
     }
+    pub fn hwnd_handle(&self) -> usize {
+        self.hwnd
+    }
+    #[allow(dead_code)]
+    pub fn tick_hud(&self) {
+        post_hud_tick(self.hwnd);
+    }
     pub fn set_warning(&self, warning: bool) {
         if self.warning.swap(warning, Ordering::Relaxed) == warning {
             return;
@@ -535,6 +551,13 @@ unsafe extern "system" fn window_proc(
                         return LRESULT(0);
                     }
                     update_icon(context, NIM_MODIFY);
+                    return LRESULT(0);
+                }
+                HUD_TICK => {
+                    let d = context.dashboard.lock().unwrap_or_else(|p| p.into_inner());
+                    if let Some(hud) = context.hud.as_mut() {
+                        hud.update(&d);
+                    }
                     return LRESULT(0);
                 }
                 STOP_RECORDER => {

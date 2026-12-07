@@ -99,6 +99,9 @@ pub fn run(config: Config, path: &Path, seconds: Option<u64>, no_tray: bool) -> 
         libc::signal(libc::SIGINT, stop_signal as *const () as libc::sighandler_t);
     }
     let mut c = config;
+    stutter_watch::diag_log::init(&c.logs_dir);
+    stutter_watch::diag_log::install_panic_hook();
+    stutter_watch::diag_log::info("recorder", "Linux daemon initialized");
     let store = Recorder::new(&c)?;
     let mut detector = Detector::new(&c);
     let mut sampler = stutter_watch::procfs::Procfs::new(

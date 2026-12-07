@@ -1,9 +1,202 @@
 use crate::{
-    config::{Config, RateMode},
+    config::{Config, HudMetric, RateMode},
     model::*,
     recorder::Status,
 };
-use std::{collections::VecDeque, path::PathBuf, sync::Arc};
+use std::{
+    collections::VecDeque,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+
+pub const HUD_HISTORY_CAP: usize = 360;
+
+#[derive(Clone, Debug)]
+pub struct HudLiveBuffer {
+    pub series: [VecDeque<f32>; 13],
+    pub latest: [Option<f64>; 13],
+    pub display_fps: Option<f64>,
+    pub display_ft_ms: Option<f64>,
+    pub display_low_1pct: Option<f64>,
+    recent_frames: VecDeque<(u64, f64)>,
+    last_frame_ts: u64,
+}
+
+impl Default for HudLiveBuffer {
+    fn default() -> Self {
+        Self {
+            series: std::array::from_fn(|_| VecDeque::with_capacity(HUD_HISTORY_CAP)),
+            latest: [None; 13],
+            display_fps: None,
+            display_ft_ms: None,
+            display_low_1pct: None,
+            recent_frames: VecDeque::with_capacity(256),
+            last_frame_ts: 0,
+        }
+    }
+}
+
+impl HudLiveBuffer {
+    fn push_ring(&mut self, metric: HudMetric, value: f64) {
+        if !value.is_finite() {
+            return;
+        }
+        let idx = metric as usize;
+        self.latest[idx] = Some(value);
+        let ring = &mut self.series[idx];
+        if ring.len() >= HUD_HISTORY_CAP {
+            ring.pop_front();
+        }
+        ring.push_back(value as f32);
+    }
+
+    pub fn push_frame(&mut self, ts_ms: u64, ft_ms: f64) {
+        if !ft_ms.is_finite() || ft_ms <= 0.0 || ft_ms > 5000.0 {
+            return;
+        }
+        self.last_frame_ts = ts_ms;
+        self.push_ring(HudMetric::FrametimeMs, ft_ms);
+        let inst_fps = (1000.0 / ft_ms).min(999.0);
+        self.push_ring(HudMetric::Fps, inst_fps);
+
+        self.recent_frames.push_back((ts_ms, ft_ms));
+        let cutoff_2s = ts_ms.saturating_sub(2_000);
+        while self
+            .recent_frames
+            .front()
+            .is_some_and(|(t, _)| *t < cutoff_2s)
+            || self.recent_frames.len() > 600
+        {
+            self.recent_frames.pop_front();
+        }
+        let cutoff_avg = ts_ms.saturating_sub(350);
+        let mut sum_avg = 0.0;
+        let mut cnt_avg = 0usize;
+        let mut all_ft = Vec::with_capacity(self.recent_frames.len());
+        for &(t, ft) in &self.recent_frames {
+            all_ft.push(ft);
+            if t >= cutoff_avg {
+                sum_avg += ft;
+                cnt_avg += 1;
+            }
+        }
+        if cnt_avg > 0 {
+            let avg_ft = sum_avg / cnt_avg as f64;
+            self.display_ft_ms = Some(avg_ft);
+            self.display_fps = Some(1000.0 / avg_ft);
+        }
+        if !all_ft.is_empty() {
+            all_ft.sort_by(|a, b| b.total_cmp(a));
+            let n = ((all_ft.len() as f64 * 0.01).ceil() as usize).max(1);
+            let mean_worst = all_ft[..n].iter().sum::<f64>() / n as f64;
+            self.display_low_1pct = (mean_worst > 0.0).then_some(1000.0 / mean_worst);
+        }
+    }
+
+    pub fn expire_stale_frames(&mut self, now_ms: u64) {
+        if self.last_frame_ts > 0 && now_ms.saturating_sub(self.last_frame_ts) > 2_000 {
+            self.display_fps = None;
+            self.display_ft_ms = None;
+            self.display_low_1pct = None;
+            self.latest[HudMetric::Fps as usize] = None;
+            self.latest[HudMetric::FrametimeMs as usize] = None;
+        }
+    }
+
+    pub fn push_sample(&mut self, s: &Sample, has_live_frames: bool) {
+        if !has_live_frames {
+            if !s.frames.observations.is_empty() {
+                for obs in s
+                    .frames
+                    .observations
+                    .iter()
+                    .filter(|o| o.kind != FrameKind::WorkDuration && o.duration_ms.is_finite())
+                {
+                    self.push_frame(s.ts_ms, obs.duration_ms);
+                }
+            } else if let Some(ft) = s.frames.frame_time_ms.filter(|v| v.is_finite() && *v > 0.0) {
+                self.push_frame(s.ts_ms, ft);
+            } else if let Some(fps) = s.frames.fps.filter(|v| v.is_finite() && *v > 0.0) {
+                self.push_frame(s.ts_ms, 1000.0 / fps);
+            }
+            if let Some(fps) = s.frames.fps {
+                self.display_fps = Some(fps);
+            }
+            if let Some(low1) = s.frames.low_1pct_fps {
+                self.display_low_1pct = Some(low1);
+            }
+            if let Some(ft) = s.frames.frame_time_ms {
+                self.display_ft_ms = Some(ft);
+            }
+        }
+        if let Some(v) = s.cpu.usage_pct {
+            self.push_ring(HudMetric::CpuPct, v);
+        }
+        if let Some(v) = s
+            .gpu
+            .adapters
+            .iter()
+            .filter_map(|a| a.usage_pct)
+            .max_by(f64::total_cmp)
+        {
+            self.push_ring(HudMetric::GpuPct, v);
+        }
+        if let Some(nv) = s
+            .gpu
+            .adapters
+            .iter()
+            .find_map(|a| a.nvml.as_ref().or(a.sensors.as_ref()))
+        {
+            if let Some(t) = nv.temperature_c {
+                self.push_ring(HudMetric::GpuTempC, t as f64);
+            }
+            if let Some(c) = nv.core_mhz {
+                self.push_ring(HudMetric::GpuClockMHz, c as f64);
+            }
+            if let Some(p) = nv.power_w {
+                self.push_ring(HudMetric::GpuPowerW, p);
+            }
+            if let (Some(used), Some(total)) = (nv.vram_used_bytes, nv.vram_total_bytes)
+                && total > 0
+            {
+                self.push_ring(HudMetric::VramPct, used as f64 / total as f64 * 100.0);
+            }
+        }
+        if s.memory.total_bytes > 0 {
+            self.push_ring(
+                HudMetric::RamPct,
+                s.memory.used_bytes as f64 / s.memory.total_bytes as f64 * 100.0,
+            );
+        }
+        if let Some(v) = s.dpc.time_pct {
+            self.push_ring(HudMetric::DpcPct, v);
+        }
+        if let Some(v) = s
+            .disk
+            .devices
+            .iter()
+            .filter_map(|d| match (d.read_latency_ms, d.write_latency_ms) {
+                (Some(r), Some(w)) => Some(r.max(w)),
+                (Some(r), None) => Some(r),
+                (None, Some(w)) => Some(w),
+                (None, None) => None,
+            })
+            .max_by(f64::total_cmp)
+        {
+            self.push_ring(HudMetric::DiskLatencyMs, v);
+        }
+        if let Some(v) = s.frames.present_work_ms {
+            self.push_ring(HudMetric::PresentWorkMs, v);
+        }
+        if let Some(v) = s.foreground.response_peak_ms.map(|x| x as f64).or_else(|| {
+            s.foreground
+                .responsive
+                .map(|_| s.foreground.unresponsive_ms as f64)
+        }) {
+            self.push_ring(HudMetric::WindowResponseMs, v);
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct Point {
@@ -59,6 +252,7 @@ pub struct Dashboard {
     pub samples: u64,
     pub history_loading: bool,
     pub hud_frames: VecDeque<f32>,
+    pub hud_live: Arc<Mutex<HudLiveBuffer>>,
     pub game_active: bool,
 }
 impl Dashboard {
@@ -77,10 +271,11 @@ impl Dashboard {
             samples: 0,
             history_loading: true,
             hud_frames: VecDeque::with_capacity(420),
+            hud_live: Arc::new(Mutex::new(HudLiveBuffer::default())),
             game_active: false,
         }
     }
-    pub fn publish(&mut self, s: Arc<Sample>) {
+    pub fn publish_with_live(&mut self, s: Arc<Sample>, has_live_frames: bool) {
         self.samples += 1;
         let point = Point::from_sample(&s, &self.config);
         let cutoff = point.ts.saturating_sub(600_000);
@@ -106,7 +301,13 @@ impl Dashboard {
             }
             self.hud_frames.push_back(ms as f32);
         }
+        if let Ok(mut live) = self.hud_live.lock() {
+            live.push_sample(&s, has_live_frames);
+        }
         self.latest = Some(s);
+    }
+    pub fn publish(&mut self, s: Arc<Sample>) {
+        self.publish_with_live(s, false);
     }
     pub fn merge_history(&mut self, history: Vec<Point>) {
         let mut points = std::collections::BTreeMap::new();
