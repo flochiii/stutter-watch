@@ -37,6 +37,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.draw.clip
@@ -114,6 +116,22 @@ class MainActivity : ComponentActivity() {
     var updateInfo by remember { mutableStateOf<AndroidUpdateInfo?>(null) }
     var updateBusy by remember { mutableStateOf(false) }
     var updateStatus by remember { mutableStateOf("") }
+    var pendingCrash by remember { mutableStateOf<String?>(null) }
+    var customReasonDialog by remember { mutableStateOf<String?>(null) }
+    fun shareLogReport() {
+        scope.launch {
+            val file = withContext(Dispatchers.IO) { runCatching { DiagnosticLog.exportReportFile(context) }.getOrNull() }
+            if (file != null) {
+                val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                val share = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(Intent.createChooser(share, tr["export_log_report"]))
+            }
+        }
+    }
     fun checkUpdates(manual: Boolean) {
         if (updateBusy) return
         updateBusy = true
@@ -154,6 +172,7 @@ class MainActivity : ComponentActivity() {
         }
     }
     LaunchedEffect(Unit) {
+        pendingCrash = withContext(Dispatchers.IO) { DiagnosticLog.pendingCrash(context) }
         if (prefs.autoCheckUpdates && System.currentTimeMillis() - prefs.lastUpdateCheckMs >= 12L * 3600_000L) {
             checkUpdates(false)
         }
@@ -229,35 +248,7 @@ class MainActivity : ComponentActivity() {
             when(tab) {
                 0 -> MonitorCharts(state.snapshot.optJSONArray("points") ?: JSONArray(),tr,prefs,state,Modifier.weight(1f))
                 1 -> LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)) {
-                    item { Section(tr["access"]) }
-                    item { Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) { Access.entries.forEach { access ->
-                        FilterChip(selected=prefs.access==access,onClick={save(prefs.copy(access=access),access==Access.Root)},label={Text(tr[access.name.lowercase()],maxLines=1)},shape=RoundedCornerShape(3.dp),modifier=Modifier.weight(1f).height(42.dp))
-                    } } }
-                    item { Text(tr[state.helper],color=Ink.copy(alpha=.7f),fontSize=12.sp) }
-                    if(prefs.access==Access.Shizuku) item {
-                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                            Control(tr["setup_shizuku"],Modifier.weight(1f),onClick=shizuku)
-                            OutlinedButton(
-                                onClick = {
-                                    if (state.running) MonitorRuntime.action(context, RecordingService.RECONNECT, true)
-                                    else save(prefs.copy(access = Access.Shizuku), true)
-                                },
-                                modifier = Modifier.weight(1f).height(42.dp),
-                                shape = RoundedCornerShape(3.dp)
-                            ) { Text(tr["shizuku_retry"], maxLines = 1, fontSize = 12.sp) }
-                        }
-                        Text(tr["shizuku_help"],fontSize=12.sp,color=Ink.copy(alpha=.7f))
-                    }
-                    if(prefs.access==Access.Root) item { Text(tr["root_help"],fontSize=12.sp,color=Ink.copy(alpha=.7f)) }
-                    item { Section(tr["collection"]) }
-                    item { SourceRow(tr["cpu_total"],prefs.cpu,{save(prefs.copy(cpu=it))}) { information="cpu_help" } }
-                    item { SourceRow(tr["memory"],prefs.memory,{save(prefs.copy(memory=it))}) { information="memory_help" } }
-                    item { SourceRow(tr["fps"],prefs.frames,{save(prefs.copy(frames=it))}) { information="frames_help" } }
-                    item { SourceRow(tr["battery"],prefs.battery,{save(prefs.copy(battery=it))}) { information="battery_help" } }
-                    item { SourceRow(tr["thermal"],prefs.thermal,{save(prefs.copy(thermal=it))}) { information="thermal_help" } }
-                    item { SourceRow(tr["gpu_sensors"],prefs.gpu,{save(prefs.copy(gpu=it))}) { information="gpu_help" } }
-                    item { SourceRow(tr["detailed"],prefs.detailed,{save(prefs.copy(detailed=it))}) { information="trace_help" } }
-                    item { TargetEditor(prefs,tr) { save(it) } }
+                    item { HistoryEditor(prefs,tr) { save(it) } }
                     item { Section(tr["source_status"]) }
                     val statuses=state.snapshot.optJSONObject("status") ?: JSONObject()
                     items(statuses.keys().asSequence().toList().sorted(),key={it}) { name ->
@@ -348,6 +339,35 @@ class MainActivity : ComponentActivity() {
                 4 -> LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)) {
                     item { Section(tr["language"]) }
                     item { LanguagePicker(prefs,tr) { save(prefs.copy(language=it)) } }
+                    item { Section(tr["access"]) }
+                    item { Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) { Access.entries.forEach { access ->
+                        FilterChip(selected=prefs.access==access,onClick={save(prefs.copy(access=access),access==Access.Root)},label={Text(tr[access.name.lowercase()],maxLines=1)},shape=RoundedCornerShape(3.dp),modifier=Modifier.weight(1f).height(42.dp))
+                    } } }
+                    item { Text(tr[state.helper],color=Ink.copy(alpha=.7f),fontSize=12.sp) }
+                    if(prefs.access==Access.Shizuku) item {
+                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                            Control(tr["setup_shizuku"],Modifier.weight(1f),onClick=shizuku)
+                            OutlinedButton(
+                                onClick = {
+                                    if (state.running) MonitorRuntime.action(context, RecordingService.RECONNECT, true)
+                                    else save(prefs.copy(access = Access.Shizuku), true)
+                                },
+                                modifier = Modifier.weight(1f).height(42.dp),
+                                shape = RoundedCornerShape(3.dp)
+                            ) { Text(tr["shizuku_retry"], maxLines = 1, fontSize = 12.sp) }
+                        }
+                        Text(tr["shizuku_help"],fontSize=12.sp,color=Ink.copy(alpha=.7f))
+                    }
+                    if(prefs.access==Access.Root) item { Text(tr["root_help"],fontSize=12.sp,color=Ink.copy(alpha=.7f)) }
+                    item { Section(tr["collection"]) }
+                    item { SourceRow(tr["cpu_total"],prefs.cpu,{save(prefs.copy(cpu=it))}) { information="cpu_help" } }
+                    item { SourceRow(tr["memory"],prefs.memory,{save(prefs.copy(memory=it))}) { information="memory_help" } }
+                    item { SourceRow(tr["fps"],prefs.frames,{save(prefs.copy(frames=it))}) { information="frames_help" } }
+                    item { SourceRow(tr["battery"],prefs.battery,{save(prefs.copy(battery=it))}) { information="battery_help" } }
+                    item { SourceRow(tr["thermal"],prefs.thermal,{save(prefs.copy(thermal=it))}) { information="thermal_help" } }
+                    item { SourceRow(tr["gpu_sensors"],prefs.gpu,{save(prefs.copy(gpu=it))}) { information="gpu_help" } }
+                    item { SourceRow(tr["detailed"],prefs.detailed,{save(prefs.copy(detailed=it))}) { information="trace_help" } }
+                    item { TargetEditor(prefs,tr) { save(it) } }
                     item { Section(tr["energy"]) }
                     item { Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) { Energy.entries.forEach { mode -> FilterChip(selected=prefs.energy==mode,onClick={save(prefs.copy(energy=mode))},label={Text(tr[mode.name.lowercase()])},shape=RoundedCornerShape(3.dp),modifier=Modifier.weight(1f).height(42.dp)) } } }
                     item { Text(tr[if(prefs.energy==Energy.Eco) "eco_help" else "full_help"],fontSize=12.sp,color=Ink.copy(alpha=.7f)) }
@@ -365,28 +385,79 @@ class MainActivity : ComponentActivity() {
                     item { Text(tr["overlay_drag_hint"],fontSize=12.sp,color=Ink.copy(alpha=.7f)) }
                     item { Control(tr["overlay_reset_pos"]) { save(prefs.copy(overlayX=24,overlayY=140)) } }
                     item { SourceRow(tr["overlay_compact"],prefs.overlayCompact,{save(prefs.copy(overlayCompact=it))}) { information="overlay" } }
+                    item { SourceRow(tr["hud_text_outline"],prefs.overlayTextOutline,{save(prefs.copy(overlayTextOutline=it))}) { information="overlay" } }
                     item { SourceRow(tr["overlay_graph"],prefs.overlayGraph,{save(prefs.copy(overlayGraph=it))}) { information="frames_help" } }
                     item {
                         Column(Modifier.fillMaxWidth().padding(vertical=4.dp)) {
                             Text("${tr["overlay_opacity"]}: ${prefs.overlayOpacity}%",fontSize=13.sp,color=Ink)
                             Slider(
                                 value = prefs.overlayOpacity.toFloat(),
-                                onValueChange = { save(prefs.copy(overlayOpacity = it.toInt().coerceIn(25, 100))) },
-                                valueRange = 25f..100f
+                                onValueChange = { save(prefs.copy(overlayOpacity = it.toInt().coerceIn(0, 100))) },
+                                valueRange = 0f..100f
                             )
                         }
                     }
-                    item { SourceRow(tr["fps"],prefs.overlayFps,{save(prefs.copy(overlayFps=it))}) { information="frames_help" } }
-                    item { SourceRow(tr["frame_duration"],prefs.overlayFrameMs,{save(prefs.copy(overlayFrameMs=it))}) { information="frames_help" } }
-                    item { SourceRow("CPU",prefs.overlayCpu,{save(prefs.copy(overlayCpu=it))}) { information="cpu_help" } }
-                    item { SourceRow(tr["cpu_frequency"],prefs.overlayCpuFreq,{save(prefs.copy(overlayCpuFreq=it))}) { information="cpu_help" } }
-                    item { SourceRow(tr["cpu_headroom"],prefs.overlayCpuHeadroom,{save(prefs.copy(overlayCpuHeadroom=it))}) { information="cpu_help" } }
-                    item { SourceRow(tr["gpu_headroom"],prefs.overlayGpuHeadroom,{save(prefs.copy(overlayGpuHeadroom=it))}) { information="gpu_help" } }
-                    item { SourceRow("RAM",prefs.overlayRam,{save(prefs.copy(overlayRam=it))}) { information="memory_help" } }
-                    item { SourceRow(tr["battery"],prefs.overlayBatteryPct,{save(prefs.copy(overlayBatteryPct=it))}) { information="battery_help" } }
-                    item { SourceRow(tr["battery_temperature"],prefs.overlayBatteryTemp,{save(prefs.copy(overlayBatteryTemp=it))}) { information="battery_help" } }
-                    item { SourceRow(tr["battery_power"],prefs.overlayBatteryPower,{save(prefs.copy(overlayBatteryPower=it))}) { information="battery_power_help" } }
-                    item { HistoryEditor(prefs,tr) { save(it) } }
+                    item {
+                        Column(Modifier.fillMaxWidth().padding(vertical=4.dp)) {
+                            Text("${tr["hud_graph_width"]}: ${prefs.overlayGraphWidthDp} dp",fontSize=13.sp,color=Ink)
+                            Slider(
+                                value = prefs.overlayGraphWidthDp.toFloat(),
+                                onValueChange = { save(prefs.copy(overlayGraphWidthDp = it.toInt().coerceIn(120, 360))) },
+                                valueRange = 120f..360f
+                            )
+                        }
+                    }
+                    item {
+                        Column(Modifier.fillMaxWidth().padding(vertical=4.dp)) {
+                            Text("${tr["hud_scale"]}: ${prefs.overlayScalePct}%",fontSize=13.sp,color=Ink)
+                            Slider(
+                                value = prefs.overlayScalePct.toFloat(),
+                                onValueChange = { save(prefs.copy(overlayScalePct = it.toInt().coerceIn(75, 160))) },
+                                valueRange = 75f..160f
+                            )
+                        }
+                    }
+                    item {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            val accents = listOf("rtss_orange" to "RTSS Orange", "severity" to "Severity", "cyan" to "Cyan", "green" to "Green", "white" to "White")
+                            items(accents) { (id, label) ->
+                                FilterChip(
+                                    selected = prefs.overlayAccent == id,
+                                    onClick = { save(prefs.copy(overlayAccent = id)) },
+                                    label = { Text(label, fontSize = 11.sp) },
+                                    shape = RoundedCornerShape(3.dp)
+                                )
+                            }
+                        }
+                    }
+                    item {
+                        val hasPriv = prefs.access != Access.Standard
+                        val privReason = tr["system_access_required"]
+                        val headroomReason = if (Build.VERSION.SDK_INT < 36) "Android 16+ (API 36) required" else null
+                        Column {
+                            OverlayMetricRow(tr["fps"], prefs.overlayFps, hasPriv && prefs.frames, privReason, { customReasonDialog = it }) { save(prefs.copy(overlayFps = it)) }
+                            OverlayMetricRow(tr["frame_duration"], prefs.overlayFrameMs, hasPriv && prefs.frames, privReason, { customReasonDialog = it }) { save(prefs.copy(overlayFrameMs = it)) }
+                            OverlayMetricRow("CPU", prefs.overlayCpu, hasPriv && prefs.cpu, privReason, { customReasonDialog = it }) { save(prefs.copy(overlayCpu = it)) }
+                            OverlayMetricRow(tr["cpu_frequency"], prefs.overlayCpuFreq, prefs.cpu, privReason, { customReasonDialog = it }) { save(prefs.copy(overlayCpuFreq = it)) }
+                            OverlayMetricRow(tr["cpu_headroom"], prefs.overlayCpuHeadroom, headroomReason == null && prefs.cpu, headroomReason ?: privReason, { customReasonDialog = it }) { save(prefs.copy(overlayCpuHeadroom = it)) }
+                            OverlayMetricRow(tr["gpu_headroom"], prefs.overlayGpuHeadroom, headroomReason == null && prefs.gpu, headroomReason ?: privReason, { customReasonDialog = it }) { save(prefs.copy(overlayGpuHeadroom = it)) }
+                            OverlayMetricRow(tr["gpu_sensors"], prefs.overlayGpuFreq, prefs.gpu, privReason, { customReasonDialog = it }) { save(prefs.copy(overlayGpuFreq = it)) }
+                            OverlayMetricRow("RAM", prefs.overlayRam, prefs.memory, privReason, { customReasonDialog = it }) { save(prefs.copy(overlayRam = it)) }
+                            OverlayMetricRow(tr["battery"], prefs.overlayBatteryPct, prefs.battery, privReason, { customReasonDialog = it }) { save(prefs.copy(overlayBatteryPct = it)) }
+                            OverlayMetricRow(tr["battery_temperature"], prefs.overlayBatteryTemp, prefs.battery, privReason, { customReasonDialog = it }) { save(prefs.copy(overlayBatteryTemp = it)) }
+                            OverlayMetricRow(tr["battery_power"], prefs.overlayBatteryPower, prefs.battery, privReason, { customReasonDialog = it }) { save(prefs.copy(overlayBatteryPower = it)) }
+                        }
+                    }
+                    item {
+                        OverlayNodeGraphBuilder(
+                            prefs = prefs,
+                            tr = tr,
+                            onSave = { save(it) },
+                            onUnavailableClick = { reason -> customReasonDialog = reason }
+                        )
+                    }
+                    item { Section(tr["diag_logs_section"]) }
+                    item { Control(tr["export_log_report"], Modifier.fillMaxWidth()) { shareLogReport() } }
                     item { Section(tr["settings_updates"]) }
                     item {
                         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
@@ -408,6 +479,24 @@ class MainActivity : ComponentActivity() {
             Text("${tr["ordinary"]}: ${format(((usage?.optDouble("ordinary_bytes") ?: 0.0)+state.traceOrdinaryBytes)/1_000_000)} / ${prefs.budgetMb} MB · ${tr["protected"]}: ${format(((usage?.optDouble("protected_bytes") ?: 0.0)+state.traceProtectedBytes)/1_000_000)} MB",fontSize=11.sp,maxLines=1,modifier=Modifier.padding(vertical=8.dp),color=Ink.copy(alpha=.7f))
         }
         information?.let { key -> AlertDialog(onDismissRequest={information=null},title={Text(tr["info"])},text={Text(if(key=="technical") state.detail else tr[key])},confirmButton={TextButton(onClick={information=null}) {Text(tr["close"])} }) }
+        customReasonDialog?.let { msg -> AlertDialog(onDismissRequest={customReasonDialog=null},title={Text(tr["info"])},text={Text(msg)},confirmButton={TextButton(onClick={customReasonDialog=null}) {Text(tr["close"])} }) }
+        pendingCrash?.let {
+            AlertDialog(
+                onDismissRequest = { DiagnosticLog.acknowledgeCrash(context); pendingCrash = null },
+                title = { Text(tr["crash_detected"]) },
+                text = { Text(tr["crash_detected_hint"]) },
+                confirmButton = {
+                    TextButton(onClick = {
+                        shareLogReport()
+                        DiagnosticLog.acknowledgeCrash(context)
+                        pendingCrash = null
+                    }) { Text(tr["export_log_report"]) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { DiagnosticLog.acknowledgeCrash(context); pendingCrash = null }) { Text(tr["updates_dismiss"]) }
+                }
+            )
+        }
     }
 }
 
@@ -462,19 +551,14 @@ private data class PlotSeries(val name:String,val color:Color,val get:(JSONObjec
     val points=remember(data) {data.objects()}
     LazyColumn(modifier,verticalArrangement=Arrangement.spacedBy(12.dp)) {
         headerContent?.invoke(this)
-        item("cpu") { Plot(tr["graph_cpu"],points,listOf(PlotSeries("CPU",Blue) {it.number("cpu")},PlotSeries(tr["memory"],Orange) {it.number("ram")}),100.0,tr,alertMask=1 or 4) }
-        if(prefs.frames) item("fps") {
-            val unavailable = if(state.incident==null) {
-                val key = if(state.helper in setOf("helper_start_failed", "access_lost", "shizuku_required", "root_required")) state.helper
-                    else state.snapshot.optJSONObject("status")?.optJSONObject("frames")?.optString("reason").orEmpty()
-                key.takeIf { it.isNotBlank() }?.let { tr[it] }
-            } else null
-            Plot(tr["fps"],points,listOf(PlotSeries(tr["fps"],Blue) {it.metric("fps")}),null,tr,alertMask=8,emptyReason=unavailable)
+        if(points.any {it.number("cpu")!=null || it.number("ram")!=null}) item("cpu") { Plot(tr["graph_cpu"],points,listOf(PlotSeries("CPU",Blue) {it.number("cpu")},PlotSeries(tr["memory"],Orange) {it.number("ram")}),100.0,tr,alertMask=1 or 4) }
+        if(prefs.frames && points.any {it.metric("fps")!=null}) item("fps") {
+            Plot(tr["fps"],points,listOf(PlotSeries(tr["fps"],Blue) {it.metric("fps")}),null,tr,alertMask=8)
         }
         if(points.any {it.metric("frame_duration_ms")!=null}) item("duration") {Plot(tr["frame_duration"],points,listOf(PlotSeries(tr["frame_duration"],Orange) {it.metric("frame_duration_ms")}),null,tr,alertMask=8)}
         if(points.any {it.metric("frame_ms")!=null}) item("frames") {Plot(tr["frame_time"],points,listOf(PlotSeries(tr["frame_time"],Orange) {it.metric("frame_ms")}),null,tr,alertMask=8)}
-        if(prefs.battery) item("battery") { Plot(tr["battery"]+", %",points,listOf(PlotSeries(tr["battery"],Blue) {it.metric("battery_pct")}),100.0,tr) }
-        if(prefs.battery) item("temperature") { Plot(tr["temperature"],points,listOf(PlotSeries(tr["battery_temperature"],Orange) {it.metric("battery_temperature_c")}),null,tr) }
+        if(prefs.battery && points.any {it.metric("battery_pct")!=null}) item("battery") { Plot(tr["battery"]+", %",points,listOf(PlotSeries(tr["battery"],Blue) {it.metric("battery_pct")}),100.0,tr) }
+        if(prefs.battery && points.any {it.metric("battery_temperature_c")!=null}) item("temperature") { Plot(tr["temperature"],points,listOf(PlotSeries(tr["battery_temperature"],Orange) {it.metric("battery_temperature_c")}),null,tr) }
         if(points.any {it.metric("battery_power_w")!=null}) item("battery-power") {Plot(tr["battery_power"],points,listOf(PlotSeries(tr["battery_power"],Blue) {it.metric("battery_power_w")}),null,tr,allowNegative=true)}
         if(points.any {it.metric("battery_current_ma")!=null}) item("battery-current") {Plot(tr["battery_current"],points,listOf(PlotSeries(tr["battery_current"],Blue) {it.metric("battery_current_ma")}),null,tr,allowNegative=true)}
         if(points.any {it.metric("battery_voltage_v")!=null}) item("battery-voltage") {Plot(tr["battery_voltage"],points,listOf(PlotSeries(tr["battery_voltage"],Orange) {it.metric("battery_voltage_v")}),null,tr)}
@@ -545,6 +629,210 @@ private data class PlotSeries(val name:String,val color:Color,val get:(JSONObjec
             }
             drawContext.canvas.nativeCanvas.drawText(time(start),left,top+height+18.dp.toPx(),font)
             val endLabel=time(end);drawContext.canvas.nativeCanvas.drawText(endLabel,size.width-font.measureText(endLabel),top+height+18.dp.toPx(),font)
+        }
+    }
+}
+
+@Composable private fun OverlayMetricRow(
+    label: String,
+    checked: Boolean,
+    available: Boolean,
+    unavailableReason: String,
+    onUnavailableClick: (String) -> Unit,
+    onToggle: (Boolean) -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 42.dp)
+            .clip(RoundedCornerShape(3.dp))
+            .clickable {
+                if (available) onToggle(!checked)
+                else onUnavailableClick(unavailableReason)
+            },
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Checkbox(
+            checked = checked,
+            onCheckedChange = null,
+            enabled = available,
+            modifier = Modifier.padding(horizontal = 12.dp)
+        )
+        Text(
+            label,
+            modifier = Modifier.weight(1f),
+            fontSize = 13.sp,
+            color = if (available) Ink else Ink.copy(alpha = 0.4f)
+        )
+        if (!available) {
+            Text("ⓘ", fontSize = 14.sp, color = Ink.copy(alpha = 0.5f), modifier = Modifier.padding(end = 10.dp))
+        }
+    }
+}
+
+@Composable private fun OverlayNodeGraphBuilder(
+    prefs: Preferences,
+    tr: Translations,
+    onSave: (Preferences) -> Unit,
+    onUnavailableClick: (String) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    var selectedMetric by remember { mutableStateOf<String?>(null) }
+    val graphs = remember(prefs.overlayGraphsJson) { parseOverlayGraphs(prefs.overlayGraphsJson).toMutableList() }
+    val hasPriv = prefs.access != Access.Standard
+    val privReason = tr["system_access_required"]
+    val headroomReason = if (Build.VERSION.SDK_INT < 36) "Android 16+ (API 36) required" else privReason
+    val allMetrics = listOf(
+        Triple("frametime_ms", tr["frame_duration"], hasPriv && prefs.frames),
+        Triple("fps", tr["fps"], hasPriv && prefs.frames),
+        Triple("cpu_pct", "CPU %", hasPriv && prefs.cpu),
+        Triple("cpu_freq_mhz", tr["cpu_frequency"], prefs.cpu),
+        Triple("cpu_headroom", tr["cpu_headroom"], Build.VERSION.SDK_INT >= 36 && prefs.cpu),
+        Triple("gpu_freq_mhz", tr["gpu_sensors"], prefs.gpu),
+        Triple("gpu_headroom", tr["gpu_headroom"], Build.VERSION.SDK_INT >= 36 && prefs.gpu),
+        Triple("ram_pct", "RAM %", prefs.memory),
+        Triple("battery_pct", tr["battery"], prefs.battery),
+        Triple("battery_temp_c", tr["battery_temperature"], prefs.battery),
+        Triple("battery_power_w", tr["battery_power"], prefs.battery),
+    )
+
+    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        OutlinedButton(
+            onClick = { expanded = !expanded },
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(4.dp)
+        ) {
+            Text(tr["hud_node_editor"], fontSize = 13.sp)
+        }
+        if (expanded) {
+            Surface(
+                color = Panel,
+                shape = RoundedCornerShape(4.dp),
+                border = BorderStroke(1.dp, Line),
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
+            ) {
+                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text(tr["hud_node_hint"], fontSize = 11.sp, color = Ink.copy(alpha = 0.75f), modifier = Modifier.weight(1f))
+                        TextButton(onClick = {
+                            if (graphs.size < 16) {
+                                val next = graphs + OverlayGraphSpec("g${graphs.size + 1}", "line", emptyList())
+                                onSave(prefs.copy(overlayGraphsJson = encodeOverlayGraphs(next)))
+                            }
+                        }) { Text(tr["hud_add_graph"], fontSize = 12.sp, color = Blue) }
+                    }
+                    val metricPorts = remember { mutableStateMapOf<String, Offset>() }
+                    val graphPorts = remember { mutableStateMapOf<Int, Offset>() }
+                    var boxOrigin by remember { mutableStateOf(Offset.Zero) }
+                    Box(Modifier.fillMaxWidth().onGloballyPositioned { boxOrigin = it.positionInRoot() }) {
+                        Canvas(Modifier.matchParentSize()) {
+                            val wireColors = listOf(Color(0xffff9828), Blue, Color(0xff72dc96), Orange)
+                            graphs.forEachIndexed { gi, g ->
+                                val gp = graphPorts[gi] ?: return@forEachIndexed
+                                g.metrics.forEachIndexed { mi, m ->
+                                    val mp = metricPorts[m] ?: return@forEachIndexed
+                                    val path = Path().apply {
+                                        moveTo(mp.x, mp.y)
+                                        val midX = (mp.x + gp.x) / 2f
+                                        cubicTo(midX, mp.y, midX, gp.y, gp.x, gp.y)
+                                    }
+                                    drawPath(path, wireColors[mi % wireColors.size], style = Stroke(width = 2.5f))
+                                }
+                            }
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                allMetrics.forEach { (id, label, avail) ->
+                                    val sel = selectedMetric == id
+                                    Box(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(3.dp))
+                                            .background(if (sel) Color(0xff1c3048) else Background)
+                                            .border(1.dp, if (sel) Orange else Line, RoundedCornerShape(3.dp))
+                                            .onGloballyPositioned { coords ->
+                                                val p = coords.positionInRoot() - boxOrigin
+                                                metricPorts[id] = Offset(p.x + coords.size.width, p.y + coords.size.height / 2f)
+                                            }
+                                            .clickable {
+                                                if (avail) selectedMetric = if (sel) null else id
+                                                else onUnavailableClick(if ("headroom" in id) headroomReason else privReason)
+                                            }
+                                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                                    ) {
+                                        Text(label, fontSize = 11.sp, color = if (avail) Ink else Ink.copy(alpha = 0.4f), maxLines = 1)
+                                    }
+                                }
+                            }
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                graphs.forEachIndexed { gi, g ->
+                                    Column(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(3.dp))
+                                            .background(Background)
+                                            .border(1.dp, Line, RoundedCornerShape(3.dp))
+                                            .onGloballyPositioned { coords ->
+                                                val p = coords.positionInRoot() - boxOrigin
+                                                graphPorts[gi] = Offset(p.x, p.y + coords.size.height / 2f)
+                                            }
+                                            .clickable {
+                                                val m = selectedMetric
+                                                if (m != null && m !in g.metrics) {
+                                                    val next = graphs.toMutableList()
+                                                    next[gi] = g.copy(metrics = g.metrics + m)
+                                                    onSave(prefs.copy(overlayGraphsJson = encodeOverlayGraphs(next)))
+                                                    selectedMetric = null
+                                                }
+                                            }
+                                            .padding(6.dp)
+                                    ) {
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                            Text("G${gi + 1}", fontSize = 11.sp, color = Blue)
+                                            Text(
+                                                g.style.replaceFirstChar { it.uppercase() },
+                                                fontSize = 11.sp,
+                                                color = Ink,
+                                                modifier = Modifier.clickable {
+                                                    val nextStyle = when (g.style) {
+                                                        "line" -> "area"
+                                                        "area" -> "bars"
+                                                        else -> "line"
+                                                    }
+                                                    val next = graphs.toMutableList()
+                                                    next[gi] = g.copy(style = nextStyle)
+                                                    onSave(prefs.copy(overlayGraphsJson = encodeOverlayGraphs(next)))
+                                                }.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                            Text(
+                                                "×",
+                                                fontSize = 13.sp,
+                                                color = Red,
+                                                modifier = Modifier.clickable {
+                                                    val next = graphs.toMutableList().apply { removeAt(gi) }
+                                                    onSave(prefs.copy(overlayGraphsJson = encodeOverlayGraphs(next)))
+                                                }.padding(horizontal = 4.dp)
+                                            )
+                                        }
+                                        g.metrics.forEach { m ->
+                                            Text(
+                                                "$m ×",
+                                                fontSize = 10.sp,
+                                                color = Orange,
+                                                modifier = Modifier.clickable {
+                                                    val next = graphs.toMutableList()
+                                                    next[gi] = g.copy(metrics = g.metrics - m)
+                                                    onSave(prefs.copy(overlayGraphsJson = encodeOverlayGraphs(next)))
+                                                }.padding(vertical = 1.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

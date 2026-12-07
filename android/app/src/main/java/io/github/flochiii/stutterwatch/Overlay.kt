@@ -5,9 +5,13 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -18,16 +22,56 @@ import org.json.JSONArray
 import java.util.Locale
 import kotlin.math.roundToInt
 
+data class OverlayGraphSpec(
+    val id: String,
+    val style: String,
+    val metrics: List<String>,
+)
+
+fun parseOverlayGraphs(jsonText: String): List<OverlayGraphSpec> {
+    val arr = runCatching { JSONArray(jsonText) }.getOrNull() ?: return emptyList()
+    return (0 until arr.length()).mapNotNull { i ->
+        val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+        val id = obj.optString("id", "g${i + 1}")
+        val style = obj.optString("style", "line")
+        val metricsArr = obj.optJSONArray("metrics") ?: JSONArray()
+        val metrics = (0 until metricsArr.length()).mapNotNull { j ->
+            metricsArr.optString(j).takeIf { it.isNotBlank() }
+        }
+        OverlayGraphSpec(id, style, metrics)
+    }
+}
+
+fun encodeOverlayGraphs(graphs: List<OverlayGraphSpec>): String {
+    val arr = JSONArray()
+    for (g in graphs) {
+        arr.put(
+            org.json.JSONObject()
+                .put("id", g.id)
+                .put("style", g.style)
+                .put("metrics", JSONArray(g.metrics))
+        )
+    }
+    return arr.toString()
+}
+
 class Overlay(private val context: Context) : AutoCloseable {
     private val windowManager = context.getSystemService(WindowManager::class.java)
     private var container: LinearLayout? = null
-    private var headerText: TextView? = null
-    private var bodyText: TextView? = null
-    private var graphView: FrametimeGraphView? = null
+    private var textBlock: TextView? = null
+    private var graphsContainer: LinearLayout? = null
     private var layoutParams: WindowManager.LayoutParams? = null
     private var lastLocked: Boolean? = null
-    private val frameHistory = ArrayDeque<Float>(90)
+    private val metricHistory = mutableMapOf<String, ArrayDeque<Float>>()
     private var lastSampleTs: Long = -1L
+
+    private fun pushSample(key: String, value: Double?) {
+        val v = value?.toFloat() ?: return
+        if (!v.isFinite()) return
+        val q = metricHistory.getOrPut(key) { ArrayDeque(180) }
+        if (q.size >= 180) q.removeFirst()
+        q.addLast(v)
+    }
 
     @SuppressLint("ClickableViewAccessibility")
     fun update(prefs: Preferences, state: ViewState) {
@@ -36,64 +80,70 @@ class Overlay(private val context: Context) : AutoCloseable {
             return
         }
         val points = state.snapshot.optJSONArray("points")
-        val latest = points?.let { if (it.length() > 0) it.optJSONObject(it.length() - 1) else null }
+        val latest = state.snapshot.optJSONObject("latest")
+            ?: points?.let { if (it.length() > 0) it.optJSONObject(it.length() - 1) else null }
         val metrics = latest?.optJSONObject("metrics")
-        val ts = latest?.optLong("timestamp_ms", -1L) ?: -1L
-        val fps = metrics?.optDouble("fps")?.takeIf { !it.isNaN() }
-        val frameMs = metrics?.optDouble("frame_duration_ms")?.takeIf { !it.isNaN() }
-            ?: metrics?.optDouble("frame_ms")?.takeIf { !it.isNaN() }
-        if (ts > 0L && ts != lastSampleTs) {
-            lastSampleTs = ts
-            val sampleFt = frameMs?.toFloat() ?: fps?.takeIf { it > 0.0 }?.let { (1000.0 / it).toFloat() }
-            if (sampleFt != null && sampleFt.isFinite() && sampleFt > 0f) {
-                if (frameHistory.size >= 90) frameHistory.removeFirst()
-                frameHistory.addLast(sampleFt)
-            }
-        }
+        val ts = latest?.optLong("ts", -1L)?.takeIf { it > 0L }
+            ?: latest?.optLong("timestamp_ms", -1L)
+            ?: -1L
 
+        val fps = metrics?.optDouble("fps")?.takeIf { !it.isNaN() }
+        val rawFrameMs = metrics?.optDouble("frame_duration_ms")?.takeIf { !it.isNaN() }
+            ?: metrics?.optDouble("frame_ms")?.takeIf { !it.isNaN() }
+        val frameMs = rawFrameMs ?: fps?.takeIf { it > 0.0 }?.let { 1000.0 / it }
         val cpu = latest?.optDouble("cpu")?.takeIf { !it.isNaN() }
         val ram = latest?.optDouble("ram")?.takeIf { !it.isNaN() }
         val cpuFreq = metrics?.optDouble("cpu_frequency_mhz")?.takeIf { !it.isNaN() }
+        val cpuTemp = metrics?.optDouble("cpu_temperature_c")?.takeIf { !it.isNaN() }
         val cpuHeadroom = metrics?.optDouble("cpu_headroom")?.takeIf { !it.isNaN() }
+        val gpuFreq = metrics?.optDouble("gpu_frequency_mhz")?.takeIf { !it.isNaN() }
+        val gpuTemp = metrics?.optDouble("gpu_temperature_c")?.takeIf { !it.isNaN() }
         val gpuHeadroom = metrics?.optDouble("gpu_headroom")?.takeIf { !it.isNaN() }
         val batPct = metrics?.optDouble("battery_pct")?.takeIf { !it.isNaN() }
         val batTemp = metrics?.optDouble("battery_temperature_c")?.takeIf { !it.isNaN() }
         val batPower = metrics?.optDouble("battery_power_w")?.takeIf { !it.isNaN() }
 
-        val density = context.resources.displayMetrics.density
-        val alpha = (prefs.overlayOpacity.coerceIn(25, 100) * 242 / 100)
+        if (ts > 0L && ts != lastSampleTs) {
+            lastSampleTs = ts
+            pushSample("frametime_ms", frameMs)
+            pushSample("fps", fps)
+            pushSample("cpu_pct", cpu)
+            pushSample("cpu_freq_mhz", cpuFreq)
+            pushSample("cpu_temp_c", cpuTemp)
+            pushSample("cpu_headroom", cpuHeadroom)
+            pushSample("gpu_freq_mhz", gpuFreq)
+            pushSample("gpu_temp_c", gpuTemp)
+            pushSample("gpu_headroom", gpuHeadroom)
+            pushSample("ram_pct", ram)
+            pushSample("battery_pct", batPct)
+            pushSample("battery_temp_c", batTemp)
+            pushSample("battery_power_w", batPower)
+        }
+
+        val dm = context.resources.displayMetrics
+        val density = dm.density
+        val screenWidthDp = (dm.widthPixels / density).toInt()
+        val scale = prefs.overlayScalePct.coerceIn(75, 160) / 100f
+        val alpha = (prefs.overlayOpacity.coerceIn(0, 100) * 232 / 100)
 
         if (container == null || lastLocked != prefs.overlayLocked) {
             close()
             lastLocked = prefs.overlayLocked
             val root = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
-                val padH = (8 * density).roundToInt()
-                val padV = (5 * density).roundToInt()
+                val padH = (6 * density).roundToInt()
+                val padV = (4 * density).roundToInt()
                 setPadding(padH, padV, padH, padV)
             }
-            val header = TextView(context).apply {
+            val tv = TextView(context).apply {
                 typeface = Typeface.MONOSPACE
-                textSize = 11.5f
-                setTextColor(Color.rgb(255, 168, 56))
+                setLineSpacing(0f, 1.05f)
             }
-            val body = TextView(context).apply {
-                typeface = Typeface.MONOSPACE
-                textSize = 11f
-                setTextColor(Color.rgb(232, 238, 246))
+            val gBox = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
             }
-            val graph = FrametimeGraphView(context).apply {
-                val lp = LinearLayout.LayoutParams(
-                    (176 * density).roundToInt(),
-                    (36 * density).roundToInt()
-                ).apply {
-                    topMargin = (4 * density).roundToInt()
-                }
-                layoutParams = lp
-            }
-            root.addView(header)
-            root.addView(body)
-            root.addView(graph)
+            root.addView(tv)
+            root.addView(gBox)
 
             val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 if (prefs.overlayLocked) WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE else 0
@@ -117,10 +167,8 @@ class Overlay(private val context: Context) : AutoCloseable {
                 root.setOnTouchListener { _, event ->
                     when (event.actionMasked) {
                         MotionEvent.ACTION_DOWN -> {
-                            startX = params.x
-                            startY = params.y
-                            touchX = event.rawX
-                            touchY = event.rawY
+                            startX = params.x; startY = params.y
+                            touchX = event.rawX; touchY = event.rawY
                             true
                         }
                         MotionEvent.ACTION_MOVE -> {
@@ -141,18 +189,19 @@ class Overlay(private val context: Context) : AutoCloseable {
 
             runCatching { windowManager.addView(root, params) }.onSuccess {
                 container = root
-                headerText = header
-                bodyText = body
-                graphView = graph
+                textBlock = tv
+                graphsContainer = gBox
                 layoutParams = params
+            }.onFailure { e ->
+                DiagnosticLog.error("Overlay", "Failed to add WindowManager overlay", e)
             }
         }
 
         val root = container ?: return
         root.background = GradientDrawable().apply {
-            setColor(Color.argb(alpha, 12, 16, 22))
-            setStroke((1 * density).roundToInt().coerceAtLeast(1), Color.argb(alpha, 54, 68, 90))
-            cornerRadius = 4 * density
+            setColor(if (alpha == 0) Color.TRANSPARENT else Color.argb(alpha, 14, 17, 22))
+            if (alpha > 20) setStroke((1 * density).roundToInt().coerceAtLeast(1), Color.argb(alpha, 54, 62, 74))
+            cornerRadius = 2 * density
         }
 
         val params = layoutParams
@@ -162,34 +211,111 @@ class Overlay(private val context: Context) : AutoCloseable {
             runCatching { windowManager.updateViewLayout(root, params) }
         }
 
-        val headerParts = buildList {
-            if (prefs.overlayFps) add("FPS ${fps?.let { String.format(Locale.ROOT, "%.0f", it) } ?: "—"}")
+        val labelCol = when (prefs.overlayAccent) {
+            "severity" -> Color.rgb(183, 167, 156)
+            "cyan" -> Color.rgb(118, 173, 255)
+            "green" -> Color.rgb(114, 220, 150)
+            "white" -> Color.WHITE
+            else -> Color.rgb(255, 152, 40)
+        }
+        val valCol = Color.rgb(235, 229, 225)
+        val tv = textBlock ?: return
+        tv.textSize = 10.5f * scale
+        if (prefs.overlayTextOutline) tv.setShadowLayer(2.2f, 1f, 1f, Color.BLACK)
+        else tv.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+
+        val sb = SpannableStringBuilder()
+        fun appendSpan(text: String, color: Int) {
+            val start = sb.length
+            sb.append(text)
+            sb.setSpan(ForegroundColorSpan(color), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        fun appendLine(label: String, valueText: String, valueColor: Int = valCol) {
+            if (sb.isNotEmpty()) sb.append("\n")
+            appendSpan(label, labelCol)
+            appendSpan(" ", valCol)
+            appendSpan(valueText, valueColor)
+        }
+
+        val fpsParts = buildList {
+            if (prefs.overlayFps) add(fps?.let { String.format(Locale.ROOT, "%.0f", it) } ?: "—")
             if (prefs.overlayFrameMs) add("${frameMs?.let { String.format(Locale.ROOT, "%.1f", it) } ?: "—"}ms")
         }
-        val metricParts = buildList {
-            if (prefs.overlayCpu) add("CPU ${cpu?.let { String.format(Locale.ROOT, "%.0f%%", it) } ?: "—"}")
+        val cpuParts = buildList {
+            if (prefs.overlayCpu) add(cpu?.let { String.format(Locale.ROOT, "%.0f%%", it) } ?: "—%")
             if (prefs.overlayCpuFreq) add("${cpuFreq?.let { String.format(Locale.ROOT, "%.0f", it) } ?: "—"}MHz")
-            if (prefs.overlayCpuHeadroom) add("CH ${cpuHeadroom?.let { String.format(Locale.ROOT, "%.0f%%", it) } ?: "—"}")
-            if (prefs.overlayGpuHeadroom) add("GH ${gpuHeadroom?.let { String.format(Locale.ROOT, "%.0f%%", it) } ?: "—"}")
-            if (prefs.overlayRam) add("RAM ${ram?.let { String.format(Locale.ROOT, "%.0f%%", it) } ?: "—"}")
-            if (prefs.overlayBatteryPct) add("BAT ${batPct?.let { String.format(Locale.ROOT, "%.0f%%", it) } ?: "—"}")
-            if (prefs.overlayBatteryTemp) add("${batTemp?.let { String.format(Locale.ROOT, "%.1f°C", it) } ?: "—"}")
-            if (prefs.overlayBatteryPower) add("${batPower?.let { String.format(Locale.ROOT, "%.1fW", it) } ?: "—"}")
+            if (prefs.overlayCpuTemp) add("${cpuTemp?.let { String.format(Locale.ROOT, "%.0f°C", it) } ?: "—°C"}")
+            if (prefs.overlayCpuHeadroom) add("CH:${cpuHeadroom?.let { String.format(Locale.ROOT, "%.0f%%", it) } ?: "—"}")
+        }
+        val gpuParts = buildList {
+            if (prefs.overlayGpuFreq) add("${gpuFreq?.let { String.format(Locale.ROOT, "%.0f", it) } ?: "—"}MHz")
+            if (prefs.overlayGpuTemp) add("${gpuTemp?.let { String.format(Locale.ROOT, "%.0f°C", it) } ?: "—°C"}")
+            if (prefs.overlayGpuHeadroom) add("GH:${gpuHeadroom?.let { String.format(Locale.ROOT, "%.0f%%", it) } ?: "—"}")
+        }
+        val batParts = buildList {
+            if (prefs.overlayBatteryPct) add(batPct?.let { String.format(Locale.ROOT, "%.0f%%", it) } ?: "—%")
+            if (prefs.overlayBatteryTemp) add(batTemp?.let { String.format(Locale.ROOT, "%.1f°C", it) } ?: "—°C")
+            if (prefs.overlayBatteryPower) add(batPower?.let { String.format(Locale.ROOT, "%.1fW", it) } ?: "—W")
         }
 
         if (prefs.overlayCompact) {
-            headerText?.visibility = View.VISIBLE
-            headerText?.text = (headerParts + metricParts).joinToString(" · ").ifEmpty { "Stutter Watch" }
-            bodyText?.visibility = View.GONE
-            graphView?.visibility = View.GONE
+            val inline = buildList {
+                if (fpsParts.isNotEmpty()) add("FPS " + fpsParts.joinToString(" "))
+                if (cpuParts.isNotEmpty()) add("CPU " + cpuParts.joinToString(" "))
+                if (gpuParts.isNotEmpty()) add("GPU " + gpuParts.joinToString(" "))
+                if (prefs.overlayRam) add("RAM ${ram?.let { String.format(Locale.ROOT, "%.0f%%", it) } ?: "—"}")
+                if (batParts.isNotEmpty()) add("BAT " + batParts.joinToString(" "))
+            }
+            appendSpan(inline.joinToString("  ").ifEmpty { "Stutter Watch" }, valCol)
         } else {
-            headerText?.visibility = if (headerParts.isNotEmpty()) View.VISIBLE else View.GONE
-            headerText?.text = headerParts.joinToString("  ")
-            bodyText?.visibility = if (metricParts.isNotEmpty()) View.VISIBLE else View.GONE
-            bodyText?.text = metricParts.chunked(2).joinToString("\n") { it.joinToString("  ") }
-            graphView?.visibility = if (prefs.overlayGraph) View.VISIBLE else View.GONE
-            if (prefs.overlayGraph) {
-                graphView?.setSamples(frameHistory.toList())
+            if (fpsParts.isNotEmpty()) {
+                val fCol = if (prefs.overlayAccent == "severity" && fps != null) {
+                    when {
+                        fps < 30.0 -> Color.rgb(255, 88, 96)
+                        fps < 60.0 -> Color.rgb(255, 200, 72)
+                        else -> Color.rgb(114, 220, 150)
+                    }
+                } else valCol
+                appendLine("FPS", fpsParts.joinToString("  "), fCol)
+            }
+            if (cpuParts.isNotEmpty()) appendLine("CPU", cpuParts.joinToString("  "))
+            if (gpuParts.isNotEmpty()) appendLine("GPU", gpuParts.joinToString("  "))
+            if (prefs.overlayRam) appendLine("RAM", ram?.let { String.format(Locale.ROOT, "%.0f%%", it) } ?: "—")
+            if (batParts.isNotEmpty()) appendLine("BAT", batParts.joinToString("  "))
+        }
+        tv.visibility = if (sb.isNotEmpty()) View.VISIBLE else View.GONE
+        tv.text = sb
+
+        val gBox = graphsContainer ?: return
+        val specs = if (prefs.overlayGraph) parseOverlayGraphs(prefs.overlayGraphsJson) else emptyList()
+        if (specs.isEmpty()) {
+            gBox.visibility = View.GONE
+            gBox.removeAllViews()
+        } else {
+            gBox.visibility = View.VISIBLE
+            val maxDp = (screenWidthDp * 0.72f).roundToInt().coerceAtLeast(120)
+            val gwPx = (prefs.overlayGraphWidthDp.coerceIn(120, maxDp) * density * scale).roundToInt()
+            val ghPx = ((if (prefs.overlayCompact) 26 else 40) * density * scale).roundToInt()
+            gBox.orientation = if (prefs.overlayCompact) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+            while (gBox.childCount < specs.size) {
+                gBox.addView(TelemetryGraphView(context))
+            }
+            while (gBox.childCount > specs.size) {
+                gBox.removeViewAt(gBox.childCount - 1)
+            }
+            val eachW = if (prefs.overlayCompact) (gwPx / specs.size.coerceAtLeast(1)).coerceAtLeast(48) else gwPx
+            specs.forEachIndexed { idx, spec ->
+                val gv = gBox.getChildAt(idx) as TelemetryGraphView
+                val lp = LinearLayout.LayoutParams(eachW, ghPx).apply {
+                    if (prefs.overlayCompact) {
+                        if (idx > 0) marginStart = (4 * density).roundToInt()
+                    } else {
+                        topMargin = (3 * density).roundToInt()
+                    }
+                }
+                gv.layoutParams = lp
+                val seriesMap = spec.metrics.associateWith { m -> metricHistory[m]?.toList().orEmpty() }
+                gv.setData(spec, seriesMap, !prefs.overlayCompact, prefs.overlayTextOutline)
             }
         }
     }
@@ -197,27 +323,57 @@ class Overlay(private val context: Context) : AutoCloseable {
     override fun close() {
         container?.let { runCatching { windowManager.removeView(it) } }
         container = null
-        headerText = null
-        bodyText = null
-        graphView = null
+        textBlock = null
+        graphsContainer = null
         layoutParams = null
         lastLocked = null
     }
 }
 
-private class FrametimeGraphView(context: Context) : View(context) {
-    private var samples: List<Float> = emptyList()
-    private val bgPaint = Paint().apply { color = Color.argb(180, 8, 11, 16) }
-    private val linePaint = Paint().apply {
-        color = Color.argb(130, 106, 158, 216)
-        strokeWidth = 2f
-    }
-    private val greenPaint = Paint().apply { color = Color.rgb(86, 204, 132) }
-    private val amberPaint = Paint().apply { color = Color.rgb(255, 168, 56) }
-    private val redPaint = Paint().apply { color = Color.rgb(235, 92, 92) }
+private class TelemetryGraphView(context: Context) : View(context) {
+    private var spec: OverlayGraphSpec = OverlayGraphSpec("g1", "line", emptyList())
+    private var series: Map<String, List<Float>> = emptyMap()
+    private var showLabels: Boolean = true
+    private var outline: Boolean = true
 
-    fun setSamples(values: List<Float>) {
-        samples = values
+    private val borderPaint = Paint().apply {
+        color = Color.rgb(54, 62, 74)
+        style = Paint.Style.STROKE
+        strokeWidth = 1.5f
+    }
+    private val ref60Paint = Paint().apply {
+        color = Color.argb(120, 118, 173, 255)
+        strokeWidth = 1.5f
+    }
+    private val ref30Paint = Paint().apply {
+        color = Color.argb(120, 255, 200, 72)
+        strokeWidth = 1.5f
+    }
+    private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(183, 167, 156)
+        typeface = Typeface.MONOSPACE
+        textSize = 22f
+    }
+    private val valPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(235, 229, 225)
+        typeface = Typeface.MONOSPACE
+        textSize = 22f
+        textAlign = Paint.Align.RIGHT
+    }
+    private val seriesColors = intArrayOf(
+        Color.rgb(255, 152, 40),
+        Color.rgb(118, 173, 255),
+        Color.rgb(114, 220, 150),
+        Color.rgb(255, 200, 72),
+        Color.rgb(255, 88, 96),
+        Color.WHITE
+    )
+
+    fun setData(spec: OverlayGraphSpec, series: Map<String, List<Float>>, showLabels: Boolean, outline: Boolean) {
+        this.spec = spec
+        this.series = series
+        this.showLabels = showLabels
+        this.outline = outline
         invalidate()
     }
 
@@ -225,24 +381,117 @@ private class FrametimeGraphView(context: Context) : View(context) {
         super.onDraw(canvas)
         val w = width.toFloat()
         val h = height.toFloat()
-        if (w <= 0f || h <= 0f) return
-        canvas.drawRect(0f, 0f, w, h, bgPaint)
-        val maxFt = (samples.maxOrNull() ?: 33.3f).coerceIn(33.3f, 80f)
-        val budgetY = h - (16.67f / maxFt) * h
-        canvas.drawLine(0f, budgetY, w, budgetY, linePaint)
-        if (samples.isEmpty()) return
-        val step = w / samples.size.coerceAtLeast(1)
-        samples.forEachIndexed { idx, ft ->
-            val frac = (ft / maxFt).coerceIn(0.05f, 1f)
-            val x0 = idx * step
-            val x1 = (x0 + (step - 1f).coerceAtLeast(1f)).coerceAtMost(w)
-            val y0 = h - frac * (h - 2f)
-            val paint = when {
-                ft <= 16.7f -> greenPaint
-                ft <= 33.3f -> amberPaint
-                else -> redPaint
+        if (w <= 2f || h <= 2f) return
+        canvas.drawRect(0.5f, 0.5f, w - 0.5f, h - 0.5f, borderPaint)
+
+        var minV = Float.MAX_VALUE
+        var maxV = -Float.MAX_VALUE
+        for (vals in series.values) {
+            for (v in vals) {
+                if (v < minV) minV = v
+                if (v > maxV) maxV = v
             }
-            canvas.drawRect(x0, y0, x1, h, paint)
         }
+        if (minV > maxV) {
+            minV = 0f; maxV = 100f
+        }
+        val isPctOnly = spec.metrics.isNotEmpty() && spec.metrics.all {
+            it in setOf("cpu_pct", "ram_pct", "battery_pct", "cpu_headroom", "gpu_headroom")
+        }
+        val lo = if (isPctOnly) 0f else minOf(minV * 0.9f, 0f)
+        val hi = if (isPctOnly) 100f else maxOf(maxV * 1.1f, lo + 10f)
+        val span = (hi - lo).coerceAtLeast(1f)
+
+        if ("frametime_ms" in spec.metrics) {
+            if (16.67f <= hi) {
+                val y = h - ((16.67f - lo) / span).coerceIn(0f, 1f) * (h - 2f)
+                canvas.drawLine(1f, y, w - 1f, y, ref60Paint)
+            }
+            if (33.3f <= hi) {
+                val y = h - ((33.3f - lo) / span).coerceIn(0f, 1f) * (h - 2f)
+                canvas.drawLine(1f, y, w - 1f, y, ref30Paint)
+            }
+        } else if ("fps" in spec.metrics && 60f <= hi) {
+            val y = h - ((60f - lo) / span).coerceIn(0f, 1f) * (h - 2f)
+            canvas.drawLine(1f, y, w - 1f, y, ref60Paint)
+        }
+
+        val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 2.2f
+        }
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+        }
+
+        spec.metrics.forEachIndexed { idx, m ->
+            val vals = series[m].orEmpty()
+            if (vals.isEmpty()) return@forEachIndexed
+            val col = seriesColors[idx % seriesColors.size]
+            linePaint.color = col
+            fillPaint.color = Color.argb(64, Color.red(col), Color.green(col), Color.blue(col))
+            val n = vals.size
+            val path = Path()
+            val area = Path()
+            vals.forEachIndexed { i, v ->
+                val x = if (n <= 1) w - 2f else 1f + (i.toFloat() / (n - 1)) * (w - 2f)
+                val norm = ((v - lo) / span).coerceIn(0.02f, 1f)
+                val y = h - 1f - norm * (h - 2f)
+                if (spec.style == "bars") {
+                    canvas.drawLine(x, y, x, h - 1f, linePaint)
+                } else {
+                    if (i == 0) {
+                        path.moveTo(x, y)
+                        area.moveTo(x, h - 1f)
+                        area.lineTo(x, y)
+                    } else {
+                        path.lineTo(x, y)
+                        area.lineTo(x, y)
+                    }
+                }
+            }
+            if (spec.style != "bars") {
+                if (spec.style == "area") {
+                    val lastX = if (n <= 1) w - 2f else w - 1f
+                    area.lineTo(lastX, h - 1f)
+                    area.close()
+                    canvas.drawPath(area, fillPaint)
+                }
+                canvas.drawPath(path, linePaint)
+            }
+        }
+
+        if (showLabels) {
+            val density = context.resources.displayMetrics.density
+            labelPaint.textSize = 8.5f * density
+            valPaint.textSize = 8.5f * density
+            if (outline) {
+                labelPaint.setShadowLayer(2f, 1f, 1f, Color.BLACK)
+                valPaint.setShadowLayer(2f, 1f, 1f, Color.BLACK)
+            }
+            val title = spec.metrics.joinToString("+") { shortLabel(it) }.ifEmpty { "—" }
+            canvas.drawText(title, 4f * density, 10f * density, labelPaint)
+            val firstVal = spec.metrics.firstOrNull()?.let { series[it]?.lastOrNull() }
+            if (firstVal != null) {
+                canvas.drawText(String.format(Locale.ROOT, "%.0f", firstVal), w - 4f * density, 10f * density, valPaint)
+            }
+        }
+    }
+
+    private fun shortLabel(m: String): String = when (m) {
+        "frametime_ms" -> "FT"
+        "fps" -> "FPS"
+        "cpu_pct" -> "CPU"
+        "cpu_freq_mhz" -> "FREQ"
+        "cpu_temp_c" -> "CTMP"
+        "cpu_headroom" -> "CH"
+        "gpu_freq_mhz" -> "GCLK"
+        "gpu_temp_c" -> "GTMP"
+        "gpu_headroom" -> "GH"
+        "ram_pct" -> "RAM"
+        "battery_pct" -> "BAT"
+        "battery_temp_c" -> "BTMP"
+        "battery_power_w" -> "BPWR"
+        else -> m
     }
 }

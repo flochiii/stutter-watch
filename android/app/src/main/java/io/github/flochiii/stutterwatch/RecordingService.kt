@@ -113,6 +113,7 @@ class RecordingService : Service() {
     }
     private suspend fun runRecorder(prompt: Boolean) {
         try {
+            DiagnosticLog.info("RecordingService", "runRecorder starting (prompt=$prompt)")
             NativeCore.open(this)
             helper.connect(PreferenceStore(this).read().access,prompt)
             connectedAccess=PreferenceStore(this).read().access
@@ -146,10 +147,11 @@ class RecordingService : Service() {
                     }
                     overlay.update(prefs,MonitorRuntime.view.value)
                 }
-                withTimeoutOrNull(if(ecoSleep) 60_000L else 1000L) {wake.receive()}
+                withTimeoutOrNull(if(ecoSleep) 60_000L else if(prefs.overlay && interactive) 333L else 1000L) {wake.receive()}
             }
         } catch(e: CancellationException) { throw e }
         catch(e: Exception) {
+            DiagnosticLog.error("RecordingService", "runRecorder failed", e)
             PreferenceStore(this).save(PreferenceStore(this).read().copy(desired=false))
             failed=true
             closing=true

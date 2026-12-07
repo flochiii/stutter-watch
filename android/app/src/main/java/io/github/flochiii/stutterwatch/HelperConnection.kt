@@ -68,6 +68,7 @@ class HelperConnection(private val context: Context) {
             else -> false
         }
         if (!allowed) {
+            DiagnosticLog.warn("HelperConnection", "Permission/access not granted for $access")
             MonitorRuntime.update { it.copy(helper = if (access == Access.Root) "root_required" else "shizuku_required") }
             return@withLock
         }
@@ -138,11 +139,13 @@ class HelperConnection(private val context: Context) {
     fun accessLost(error: Throwable) { scope.launch { mutex.withLock { failure("access_lost", error, immediateRetry = true) } } }
 
     private suspend fun failure(reason: String, error: Throwable?, immediateRetry: Boolean = false) {
+        DiagnosticLog.error("HelperConnection", "Helper failure ($current): $reason", error)
         detach(removeService = current == Access.Shizuku)
         val denied = current == Access.Root && Shell.isAppGrantedRoot() == false
         if (denied) PreferenceStore(context).rememberRootAuthorization(false)
         retryAt = SystemClock.elapsedRealtime() + if (immediateRetry && !denied) 2_000 else 15_000
-        MonitorRuntime.update { it.copy(helper = if (denied) "root_required" else reason, detail = error?.javaClass?.simpleName.orEmpty()) }
+        val errText = listOfNotNull(error?.javaClass?.simpleName, error?.message).joinToString(": ")
+        MonitorRuntime.update { it.copy(helper = if (denied) "root_required" else reason, detail = errText) }
     }
 
     private suspend fun detach(removeService: Boolean = false) {

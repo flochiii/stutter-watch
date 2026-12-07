@@ -31,12 +31,20 @@ data class Preferences(
     val overlayCompact: Boolean = false,
     val overlayGraph: Boolean = true,
     val overlayOpacity: Int = 85,
+    val overlayScalePct: Int = 100,
+    val overlayAccent: String = "rtss_orange",
+    val overlayTextOutline: Boolean = true,
+    val overlayGraphWidthDp: Int = 180,
+    val overlayGraphsJson: String = """[{"id":"g1","style":"line","metrics":["frametime_ms"]},{"id":"g2","style":"line","metrics":["fps"]}]""",
     val overlayCpu: Boolean = true,
     val overlayRam: Boolean = true,
     val overlayFps: Boolean = true,
     val overlayFrameMs: Boolean = true,
     val overlayCpuFreq: Boolean = false,
+    val overlayCpuTemp: Boolean = false,
     val overlayCpuHeadroom: Boolean = false,
+    val overlayGpuFreq: Boolean = false,
+    val overlayGpuTemp: Boolean = false,
     val overlayGpuHeadroom: Boolean = false,
     val overlayBatteryPct: Boolean = false,
     val overlayBatteryTemp: Boolean = false,
@@ -71,13 +79,22 @@ class PreferenceStore(private val context: Context) {
         overlayY = prefs.getInt("overlayY", 140),
         overlayCompact = prefs.getBoolean("overlayCompact", false),
         overlayGraph = prefs.getBoolean("overlayGraph", true),
-        overlayOpacity = prefs.getInt("overlayOpacity", 85),
+        overlayOpacity = prefs.getInt("overlayOpacity", 85).coerceIn(0, 100),
+        overlayScalePct = prefs.getInt("overlayScalePct", 100).coerceIn(75, 160),
+        overlayAccent = prefs.getString("overlayAccent", "rtss_orange") ?: "rtss_orange",
+        overlayTextOutline = prefs.getBoolean("overlayTextOutline", true),
+        overlayGraphWidthDp = prefs.getInt("overlayGraphWidthDp", 180).coerceIn(120, 360),
+        overlayGraphsJson = prefs.getString("overlayGraphsJson", null)
+            ?: """[{"id":"g1","style":"line","metrics":["frametime_ms"]},{"id":"g2","style":"line","metrics":["fps"]}]""",
         overlayCpu = prefs.getBoolean("overlayCpu", true),
         overlayRam = prefs.getBoolean("overlayRam", true),
         overlayFps = prefs.getBoolean("overlayFps", true),
         overlayFrameMs = prefs.getBoolean("overlayFrameMs", true),
         overlayCpuFreq = prefs.getBoolean("overlayCpuFreq", false),
+        overlayCpuTemp = prefs.getBoolean("overlayCpuTemp", false),
         overlayCpuHeadroom = prefs.getBoolean("overlayCpuHeadroom", false),
+        overlayGpuFreq = prefs.getBoolean("overlayGpuFreq", false),
+        overlayGpuTemp = prefs.getBoolean("overlayGpuTemp", false),
         overlayGpuHeadroom = prefs.getBoolean("overlayGpuHeadroom", false),
         overlayBatteryPct = prefs.getBoolean("overlayBatteryPct", false),
         overlayBatteryTemp = prefs.getBoolean("overlayBatteryTemp", false),
@@ -100,12 +117,20 @@ class PreferenceStore(private val context: Context) {
             putBoolean("overlayCompact", value.overlayCompact)
             putBoolean("overlayGraph", value.overlayGraph)
             putInt("overlayOpacity", value.overlayOpacity)
+            putInt("overlayScalePct", value.overlayScalePct)
+            putString("overlayAccent", value.overlayAccent)
+            putBoolean("overlayTextOutline", value.overlayTextOutline)
+            putInt("overlayGraphWidthDp", value.overlayGraphWidthDp)
+            putString("overlayGraphsJson", value.overlayGraphsJson)
             putBoolean("overlayCpu", value.overlayCpu)
             putBoolean("overlayRam", value.overlayRam)
             putBoolean("overlayFps", value.overlayFps)
             putBoolean("overlayFrameMs", value.overlayFrameMs)
             putBoolean("overlayCpuFreq", value.overlayCpuFreq)
+            putBoolean("overlayCpuTemp", value.overlayCpuTemp)
             putBoolean("overlayCpuHeadroom", value.overlayCpuHeadroom)
+            putBoolean("overlayGpuFreq", value.overlayGpuFreq)
+            putBoolean("overlayGpuTemp", value.overlayGpuTemp)
             putBoolean("overlayGpuHeadroom", value.overlayGpuHeadroom)
             putBoolean("overlayBatteryPct", value.overlayBatteryPct)
             putBoolean("overlayBatteryTemp", value.overlayBatteryTemp)
@@ -182,7 +207,10 @@ object MonitorRuntime {
     }
     fun load(context: Context) = io.launch {
         TraceArchive.recover(context.applicationContext)
-        runCatching { NativeCore.open(context); refresh(true) }.onFailure { e -> update { it.copy(detail = e.message ?: "", status = "recorder_error") } }
+        runCatching { NativeCore.open(context); refresh(true) }.onFailure { e ->
+            DiagnosticLog.error("MonitorRuntime", "NativeCore.open failed", e)
+            update { it.copy(detail = e.message ?: "", status = "recorder_error") }
+        }
     }
     fun selectIncident(id: String) = io.launch {
         val payload = JSONObject()
@@ -205,6 +233,8 @@ object MonitorRuntime {
 class MonitorApplication : Application() {
     override fun onCreate() {
         super.onCreate()
+        DiagnosticLog.installCrashHandler(this)
+        DiagnosticLog.info("App", "MonitorApplication started v${BuildConfig.VERSION_NAME}")
         val store = PreferenceStore(this)
         store.respectUserStop()
         MonitorRuntime.preferences.value = store.read()
