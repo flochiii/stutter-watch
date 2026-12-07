@@ -1,6 +1,6 @@
 [package]
 name = "stutter-watch"
-version = "0.6.2"
+version = "0.6.21"
 edition = "2024"
 rust-version = "1.97"
 description = "Cross-platform stutter recorder with local charts, protected incident captures, and system telemetry"
