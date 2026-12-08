@@ -6,7 +6,7 @@
   <a href="https://github.com/flochiii/stutter-watch/actions/workflows/ci.yml"><img src="https://github.com/flochiii/stutter-watch/actions/workflows/ci.yml/badge.svg?branch=main" alt="Windows CI"></a>
   <a href="https://github.com/flochiii/stutter-watch/actions/workflows/linux.yml"><img src="https://github.com/flochiii/stutter-watch/actions/workflows/linux.yml/badge.svg?branch=main" alt="Linux CI"></a>
   <a href="https://github.com/flochiii/stutter-watch/actions/workflows/android.yml"><img src="https://github.com/flochiii/stutter-watch/actions/workflows/android.yml/badge.svg?branch=main" alt="Android CI"></a>
-  <a href="https://github.com/flochiii/stutter-watch/releases"><img src="https://img.shields.io/github/v/release/flochiii/stutter-watch" alt="Release"></a>
+  <a href="https://github.com/flochiii/stutter-watch/releases"><img src="https://img.shields.io/badge/Release-v0.6.21-4f93e6" alt="Release v0.6.21"></a>
   <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-1.97.1-orange?logo=rust" alt="Rust 1.97.1"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPLv3-6a9ed8" alt="License"></a>
 </p>
@@ -15,7 +15,7 @@
   <a href="https://github.com/flochiii/stutter-watch/releases">Download</a> · <a href="https://flochiii.github.io/stutter-watch/">Website</a> · <a href="docs/WINDOWS_PORTABLE.md">Windows</a> · <a href="docs/LINUX.md">Linux</a> · <a href="docs/ANDROID.md">Android</a> · <a href="docs/GETTING_STARTED.md">Documentation</a>
 </p>
 
-Stutter Watch runs quietly in the background, keeps a compressed rolling ring buffer, and protects **30 seconds before and 10 seconds after** a freeze when you press **Ctrl+Shift+F12**. Open **Incidents** to inspect coinciding drivers, top CPU/I/O/GPU processes, and charts, then copy a privacy-safe Markdown summary or save a PNG card in one click. No accounts, no Electron/WebView2, and zero uploads.
+Stutter Watch runs quietly in the background, keeps a compressed rolling ring buffer, and protects **30 seconds before and 10 seconds after** a freeze when you press **Ctrl+Shift+F12**. When a game launches, its click-through FPS HUD can appear automatically without DLL hooks or process injection, backed by ~60 Hz ETW frame pacing and a visual node graph builder. Open **Incidents** to inspect coinciding drivers, top CPU/I/O/GPU processes, and charts, then copy a privacy-safe Markdown summary or save a PNG card in one click. No accounts, no Electron/WebView2, and zero uploads.
 
 ![Demo](docs/images/demo.gif)
 
@@ -26,7 +26,7 @@ Stutter Watch runs quietly in the background, keeps a compressed rolling ring bu
 | Primary focus | Live resource usage | Kernel DPC/ISR latency | Game frame benchmarking | Continuous stutter capture |
 | Recording model | Live view only | Manual trace session | Timed capture run | Rolling ring + manual |
 | System &amp; driver timing | Basic counters | Detailed DPC/ISR stats | Hardware sensors | System, DPC/ISR &amp; GPU |
-| Frame pacing &amp; overlay | No | No | Full overlay &amp; analysis | Frame graphs &amp; imports |
+| Frame pacing &amp; overlay | No | No | Full overlay &amp; analysis | Click-through HUD &amp; graphs |
 | Before/after comparison | No | Session reports | Run comparison &amp; stats | Run comparison &amp; stats |
 | Platforms | Windows | Windows | Windows | Windows, Linux &amp; Android |
 | License | Proprietary | Freeware | MIT | GPL-3.0-only |
@@ -35,10 +35,11 @@ Stutter Watch runs quietly in the background, keeps a compressed rolling ring bu
 
 ## Features
 
-- **System &amp; latency telemetry:** CPU, memory, disk latency/queue, GPU activity, Present/DWM timing, window responsiveness, and DPC/ISR driver spikes.
+- **System &amp; latency telemetry:** CPU, memory, disk latency/queue, GPU activity, Present/DWM timing, window responsiveness, and DPC/ISR driver spikes with automatic high-rate sampling in games.
+- **Click-through FPS HUD &amp; node graph builder:** anti-cheat-safe overlay (no DLL hooks or injection) with auto-game detection, RTSS-style compact or stacked layouts, ~60 Hz ETW frame streaming, and a visual node editor to wire up to 16 live multi-metric graphs.
 - **Incident suspect analysis:** surfaces coinciding `.sys` drivers, top CPU/I/O/GPU processes, page reads, and GPU wake transitions directly in **Incidents**.
 - **One-click sharing:** **Copy summary** produces a privacy-safe Discord/Reddit Markdown block (&le; 1950 chars, omitting window titles and local paths); **Save PNG card** previews and exports a clean incident card.
-- **Capture analysis & comparison:** searchable sessions, named scenes, saved profiles, frame statistics and before/after reports. Import local PresentMon or MangoHud CSV and export JSON, Markdown or PNG. See the [analysis guide](docs/ANALYSIS.md).
+- **Capture analysis &amp; comparison:** searchable sessions, named scenes, saved profiles, frame statistics, and before/after reports. Import local PresentMon or MangoHud CSV and export JSON, Markdown, or PNG. See the [analysis guide](docs/ANALYSIS.md).
 - **Protected captures &amp; compression:** manual bookmarks stay protected from ordinary rotation (`500 MB / 24 hours` default).
 - **Desktop &amp; mobile parity:** native Win32/GDI on Windows, X11/Wayland (`egui`) + MangoHud CSV import on Linux, and ten interface languages.
 
