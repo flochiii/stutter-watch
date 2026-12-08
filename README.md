@@ -17,7 +17,7 @@
 
 Stutter Watch runs quietly in the background, keeps a compressed rolling ring buffer, and protects **30 seconds before and 10 seconds after** a freeze when you press **Ctrl+Shift+F12**. When a game launches, its click-through FPS HUD can appear automatically without DLL hooks or process injection, backed by ~60 Hz ETW frame pacing and a visual node graph builder. Open **Incidents** to inspect coinciding drivers, top CPU/I/O/GPU processes, and charts, then copy a privacy-safe Markdown summary or save a PNG card in one click. No accounts, no Electron/WebView2, and zero uploads.
 
-![Demo](docs/images/demo.gif)
+<p align="center"><img src="docs/images/demo.gif" alt="Demo"></p>
 
 ## Why Stutter Watch
 
