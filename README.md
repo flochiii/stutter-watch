@@ -15,8 +15,7 @@
   <a href="https://github.com/flochiii/stutter-watch/releases/latest">Download</a> · <a href="https://flochiii.github.io/stutter-watch/">Website</a> · <a href="docs/WINDOWS_PORTABLE.md">Windows</a> · <a href="docs/LINUX.md">Linux</a> · <a href="docs/ANDROID.md">Android</a> · <a href="docs/README.md">Documentation</a>
 </p>
 
-> **The problem:** Random freezes and micro-stutters vanish the moment you start a manual trace.
-> **Stutter Watch** runs quietly in an LZ4-compressed rolling ring buffer and overlays a click-through ~60 Hz FPS HUD using standard read-only OS APIs. Press **`Ctrl+Shift+F12`** after a hitch to lock **30 seconds before + 10 seconds after**, inspect coinciding `.sys` drivers and top processes in **Incidents**, and copy a privacy-safe report or PNG card in one click.
+**Stutter Watch** runs quietly in the background with an LZ4-compressed rolling ring buffer and overlays a click-through ~60 Hz FPS HUD using standard read-only OS APIs. Press **`Ctrl+Shift+F12`** after a hitch to lock **30 seconds before + 10 seconds after**, inspect coinciding `.sys` drivers and top processes in **Incidents**, and copy a privacy-safe report or PNG card in one click.
 
 <p align="center"><img src="docs/images/demo.gif" alt="Stutter Watch workflow demo"></p>
 
