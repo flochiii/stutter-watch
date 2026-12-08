@@ -1,8 +1,16 @@
 name: Linux CI
 on:
   pull_request:
+    paths-ignore:
+      - 'docs/**'
+      - 'website/**'
+      - '*.md'
   push:
     branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - 'website/**'
+      - '*.md'
   workflow_dispatch:
 permissions:
   contents: read

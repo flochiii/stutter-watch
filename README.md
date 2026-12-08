@@ -1,6 +1,6 @@
 <p align="center"><img src="assets/app.svg" width="72" alt="Stutter Watch"></p>
 <h1 align="center">Stutter Watch</h1>
-<p align="center">Local flight recorder for PC &amp; Android freezes and micro-stutters. Native Rust, zero telemetry.</p>
+<p align="center">24/7 stutter flight recorder, hook-free FPS HUD, and frame-time analyzer for Windows, Linux, and Android. Native Rust, zero telemetry.</p>
 
 <p align="center">
   <a href="https://github.com/flochiii/stutter-watch/actions/workflows/ci.yml"><img src="https://github.com/flochiii/stutter-watch/actions/workflows/ci.yml/badge.svg?branch=main" alt="Windows CI"></a>
@@ -12,80 +12,122 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/flochiii/stutter-watch/releases">Download</a> · <a href="https://flochiii.github.io/stutter-watch/">Website</a> · <a href="docs/WINDOWS_PORTABLE.md">Windows</a> · <a href="docs/LINUX.md">Linux</a> · <a href="docs/ANDROID.md">Android</a> · <a href="docs/GETTING_STARTED.md">Documentation</a>
+  <a href="https://github.com/flochiii/stutter-watch/releases/latest">Download</a> · <a href="https://flochiii.github.io/stutter-watch/">Website</a> · <a href="docs/WINDOWS_PORTABLE.md">Windows</a> · <a href="docs/LINUX.md">Linux</a> · <a href="docs/ANDROID.md">Android</a> · <a href="docs/README.md">Documentation</a>
 </p>
 
-Stutter Watch runs quietly in the background, keeps a compressed rolling ring buffer, and protects **30 seconds before and 10 seconds after** a freeze when you press **Ctrl+Shift+F12**. When a game launches, its click-through FPS HUD can appear automatically without DLL hooks or process injection, backed by ~60 Hz ETW frame pacing and a visual node graph builder. Open **Incidents** to inspect coinciding drivers, top CPU/I/O/GPU processes, and charts, then copy a privacy-safe Markdown summary or save a PNG card in one click. No accounts, no Electron/WebView2, and zero uploads.
+> **The problem:** Random freezes and micro-stutters vanish the moment you start a manual trace.
+> **Stutter Watch** runs quietly in an LZ4-compressed rolling ring buffer and overlays a click-through ~60 Hz FPS HUD using standard read-only OS APIs. Press **`Ctrl+Shift+F12`** after a hitch to lock **30 seconds before + 10 seconds after**, inspect coinciding `.sys` drivers and top processes in **Incidents**, and copy a privacy-safe report or PNG card in one click.
 
-<p align="center"><img src="docs/images/demo.gif" alt="Demo"></p>
+<p align="center"><img src="docs/images/demo.gif" alt="Stutter Watch workflow demo"></p>
 
 ## Why Stutter Watch
 
-| Capability | Task Manager | LatencyMon | CapFrameX | Stutter Watch |
-| --- | --- | --- | --- | --- |
-| Primary focus | Live resource usage | Kernel DPC/ISR latency | Game frame benchmarking | Continuous stutter capture |
-| Recording model | Live view only | Manual trace session | Timed capture run | Rolling ring + manual |
-| System &amp; driver timing | Basic counters | Detailed DPC/ISR stats | Hardware sensors | System, DPC/ISR &amp; GPU |
-| Frame pacing &amp; overlay | No | No | Full overlay &amp; analysis | Click-through HUD &amp; graphs |
-| Before/after comparison | No | Session reports | Run comparison &amp; stats | Run comparison &amp; stats |
-| Platforms | Windows | Windows | Windows | Windows, Linux &amp; Android |
-| License | Proprietary | Freeware | MIT | GPL-3.0-only |
+- **24/7 Flight Recorder (`Ctrl+Shift+F12`)** — Keeps a compressed rolling ring buffer (`500 MB / 24 hours` default). Bookmarking a freeze protects **30s before + 10s after** from rotation and correlates coinciding `.sys` drivers (DPC/ISR), top CPU/I/O/GPU processes, page reads, and GPU wake transitions.
+- **Click-Through FPS HUD & Node Graph Builder** — ~60 Hz ETW frame-pacing overlay with automatic game detection, compact RTSS-style or stacked layouts, and a visual node editor to wire up to **16 synchronized live charts** (Line, Area, or Bars).
+- **Capture Library, Comparisons & 1-Click Share** — Organize sessions by named scene and hardware profile, run before/after frame comparisons, import **PresentMon** or **MangoHud** CSVs, and export JSON, redacted Markdown, or PNG cards.
+- **Native Across Windows, Linux & Android** — Native **Win32/GDI** on Windows (x64/ARM64), native **egui** (X11/Wayland + PSI) on Linux (x64/ARM64), and **Android 10+** with Standard, Shizuku (no root), and optional Root modes plus local Perfetto trace analysis.
 
-![Monitor](docs/images/windows-monitor.png)
+<details>
+<summary><strong>Platform capability matrix (Windows · Linux · Android)</strong></summary>
 
-## Features
+| Capability | Windows (x64 / ARM64) | Linux (x64 / ARM64) | Android 10+ |
+| :--- | :---: | :---: | :---: |
+| UI stack | Native Win32 / GDI | Native `egui` (X11 &amp; Wayland) | Native Android + Rust core |
+| 24/7 rolling ring &amp; protected bookmarks | Yes (`Ctrl+Shift+F12`) | Yes | Yes (App / Notification / QS Tile) |
+| Stutter &amp; frame correlation | ETW (`DxgKrnl`/DXGI/DWM) + DPC/ISR `.sys` | `procfs`, PSI, task-delay &amp; DRM GPU | FrameTimeline &amp; Perfetto traces |
+| Click-through HUD &amp; Node Graph Builder | Yes (~60 Hz ETW, up to 16 charts) | Live charts &amp; desktop HUD | Floating metrics overlay |
+| Access model | Standard user or Admin (for kernel ETW/DPC) | Standard user | Standard, Shizuku (no root), or Root |
+| Imports &amp; exports | PresentMon / MangoHud CSV · MD / PNG / JSON | MangoHud / PresentMon CSV · MD / PNG / JSON | Local Perfetto · MD / PNG / JSON |
 
-- **System &amp; latency telemetry:** CPU, memory, disk latency/queue, GPU activity, Present/DWM timing, window responsiveness, and DPC/ISR driver spikes with automatic high-rate sampling in games.
-- **Click-through FPS HUD &amp; node graph builder:** anti-cheat-safe overlay (no DLL hooks or injection) with auto-game detection, RTSS-style compact or stacked layouts, ~60 Hz ETW frame streaming, and a visual node editor to wire up to 16 live multi-metric graphs.
-- **Incident suspect analysis:** surfaces coinciding `.sys` drivers, top CPU/I/O/GPU processes, page reads, and GPU wake transitions directly in **Incidents**.
-- **One-click sharing:** **Copy summary** produces a privacy-safe Discord/Reddit Markdown block (&le; 1950 chars, omitting window titles and local paths); **Save PNG card** previews and exports a clean incident card.
-- **Capture analysis &amp; comparison:** searchable sessions, named scenes, saved profiles, frame statistics, and before/after reports. Import local PresentMon or MangoHud CSV and export JSON, Markdown, or PNG. See the [analysis guide](docs/ANALYSIS.md).
-- **Protected captures &amp; compression:** manual bookmarks stay protected from ordinary rotation (`500 MB / 24 hours` default).
-- **Desktop &amp; mobile parity:** native Win32/GDI on Windows, X11/Wayland (`egui`) + MangoHud CSV import on Linux, and ten interface languages.
+</details>
+
+## What a real capture looks like
+
+Click **Copy summary** to paste a privacy-safe Markdown block into Discord, Reddit, or GitHub Issues (auto-trimmed to **&le; 1950 characters** with window titles and local paths omitted), or click **Save PNG card** to export a clean incident card.
+
+```text
+Stutter Watch Incident — 2026-12-08 21:14:32 UTC
+Window: -30s .. +10s (Protected) | Trigger: Manual (Ctrl+Shift+F12)
+Target: game_dx12.exe (DXGI / Fullscreen Borderless)
+
+Frame Pacing (40s window):
+• Avg: 138.4 FPS (7.2 ms) | 1% Low: 64.2 FPS | 0.1% Low: 11.8 FPS
+• Peak frame time: 184.6 ms | Stutters (>33ms): 2
+
+Top Correlated Suspects:
+1. [DPC/ISR]  nvlddmkm.sys      peak 6.84 ms
+2. [Disk I/O] Storage queue 14  read latency 48.3 ms
+3. [Process]  MsMpEng.exe       CPU +24.1% | Disk R 118 MB/s
+
+Privacy: window titles, usernames & local paths omitted.
+```
 
 ![Incidents](docs/images/windows-incidents.png)
 
 ![Analysis and comparison](docs/images/windows-analysis.png)
 
-![Data](docs/images/windows-data.png)
+## Trust, Compatibility &amp; Verification
 
-![Settings](docs/images/windows-settings.png)
+> [!IMPORTANT]
+> **Read-only OS APIs — no DLL injection:** Stutter Watch uses strictly standard OS telemetry and windowing APIs (Windows ETW / PDH / Win32 layered overlay, Linux `procfs` / PSI / `sysfs`, Android FrameTimeline / Perfetto). It never injects DLLs into games, hooks DirectX/Vulkan/OpenGL, reads game memory, or installs third-party kernel drivers.
 
-## Android
-
-Android 10+ builds support Standard, Shizuku, and optional Root providers, Eco/Full recording modes, optional floating metrics, and local Perfetto trace analysis.
-
-While recording, you can mark a stutter directly in the app (**Mark stutter**), from the persistent recording notification (**Mark stutter**, **Pause**, **Stop**), or with the **Quick Settings tile** without leaving your current app. See the [Android guide](docs/ANDROID.md).
-
-<p>
-  <img src="docs/images/android-monitor.png" width="240" alt="Android monitor">
-  <img src="docs/images/android-data.png" width="240" alt="Android data">
-  <img src="docs/images/android-incidents.png" width="240" alt="Android incidents">
-</p>
-
-## Use
-
-1. Open Stutter Watch and leave it running (on Android, tap **Start recording**).
-2. When a freeze happens, press **Ctrl+Shift+F12** or **Mark stutter** (or use the notification / Quick Settings tile on Android).
-3. Open **Incidents** to inspect suspects and charts, **Copy summary**, or **Save PNG card**.
-
-Closing the window keeps recording. **Quit** stops the application.
-
-## Build &amp; Verify
-
-Requires Rust 1.97.1 and the [Windows](docs/WINDOWS_PORTABLE.md) or [Linux](docs/LINUX.md) build dependencies.
-
-```sh
-cargo build --locked --release
-```
-
-Official releases include `SHA256SUMS.txt` and GitHub build provenance:
+- **No Electron or WebView2:** Native binaries with minimal background footprint. Closing the window keeps recording in the tray; **Quit** stops the application.
+- **Privileges explained:** General telemetry runs as a standard user. Run as Administrator (or join `Performance Log Users`) on Windows only when you want kernel-level ETW providers (DPC/ISR `.sys` attribution and cross-process frame pacing). On Android, **Shizuku** unlocks deeper FrameTimeline/Perfetto telemetry without root.
+- **Zero telemetry:** Recordings, profiles, and configs stay strictly on your device. Optional update checks only query public GitHub Releases metadata when enabled.
+- **Windows SmartScreen:** Community builds are not EV code-signed, so Windows may show *"Windows protected your PC"* on first launch. Click **More info → Run anyway**, or verify every release against `SHA256SUMS.txt` and GitHub build provenance:
 
 ```sh
 gh attestation verify PACKAGE --repo flochiii/stutter-watch
 ```
 
-[Data &amp; privacy](docs/DATA_AND_PRIVACY.md) · [Contributing](CONTRIBUTING.md) · [Roadmap](docs/ROADMAP.md)
+## How Stutter Watch compares
+
+| Capability | Task Manager | LatencyMon | Intel PresentMon | CapFrameX | Stutter Watch |
+| --- | --- | --- | --- | --- | --- |
+| Recording model | Live view only | Manual session | Timed capture | Timed benchmark | **24/7 rolling ring (-30s/+10s)** |
+| System &amp; driver timing | Basic counters | Detailed DPC/ISR | GPU/frame focus | Hardware sensors | **System, DPC/ISR, disk &amp; GPU** |
+| Read-only OS APIs (no hooks) | Yes | Yes (ETW) | Yes (ETW) | Optional (RTSS/hooks) | **Always (no DLL injection)** |
+| Live HUD &amp; custom graphs | No | No | Overlay graphs | Full overlay | **~60 Hz HUD + 16-node graph editor** |
+| Before/after comparison | No | Session reports | CSV export | Run comparison | **Run comparison (+ PM/MH import)** |
+| 1-click Discord/PNG report | No | Text report | No | Screenshots | **Redacted Markdown + PNG card** |
+| Platforms | Windows | Windows | Windows | Windows (.NET 10) | **Windows, Linux &amp; Android** |
+| License | Proprietary | Freeware | MIT | MIT | **GPL-3.0-only** |
+
+## Linux &amp; Android
+
+![Linux monitor](docs/images/linux-monitor.png)
+
+![Android overview](docs/images/android-collage.png)
+
+## Quick Install
+
+Download pre-built binaries from [**GitHub Releases**](https://github.com/flochiii/stutter-watch/releases/latest) or the [**Downloads page**](https://flochiii.github.io/stutter-watch/#downloads).
+
+- **Windows (x64 &amp; ARM64):** Run `stutter-watch-*-setup.exe` or extract `stutter-watch-*-windows-*.zip`. See the [Windows guide](docs/WINDOWS_PORTABLE.md).
+- **Linux (x64 &amp; ARM64 · X11/Wayland):** Install `.deb`, `.rpm`, `.AppImage`, or `.tar.gz`. See the [Linux guide](docs/LINUX.md).
+- **Android 10+:** Install `-arm64.apk` or `-universal.apk`, choose **Standard** or **Shizuku**, and mark stutters via the notification or **Quick Settings tile**. See the [Android guide](docs/ANDROID.md).
+
+<details>
+<summary><strong>Build from source (Rust 1.97.1+)</strong></summary>
+
+Requires Rust 1.97.1 and the [Windows](docs/WINDOWS_PORTABLE.md) or [Linux](docs/LINUX.md) build dependencies:
+
+```sh
+cargo build --locked --release
+```
+
+</details>
+
+<details>
+<summary><strong>FAQ</strong></summary>
+
+- **Why does the HUD update at ~60 Hz when my game runs at 240 FPS?** The overlay *repaints* at ~60 Hz to keep compositor overhead near zero, while the ETW collector still records individual frame timestamps accurately at 240+ FPS.
+- **Does the HUD work in Exclusive Fullscreen?** Legacy Exclusive Fullscreen may hide external OS layered windows; use Borderless Windowed mode for HUD visibility. Background flight recording works in all display modes.
+- **Can I import existing captures?** Yes — import **PresentMon** and **MangoHud** CSV logs directly into **Analysis** for side-by-side before/after comparisons.
+
+</details>
+
+[Documentation Index](docs/README.md) · [Data &amp; privacy](docs/DATA_AND_PRIVACY.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/ROADMAP.md)
 
 ## License
 

@@ -10,7 +10,11 @@ Do not attach unreviewed logs, window titles, tokens, full command lines, or pri
 
 ## Work on the code
 
-Build on Windows x64 with Rust 1.97+ (MSVC), C++ Build Tools, and the Windows SDK. Use a dedicated config and log directory. `scripts/run-dev.ps1` creates these under ignored `.verification/` and uses a separate hotkey.
+- **Windows (x64 / ARM64):** Build with Rust 1.97.1+ (MSVC), C++ Build Tools, and the Windows SDK. `scripts/run-dev.ps1` creates an isolated config and log directory under ignored `.verification/` and uses a separate hotkey.
+- **Linux (x64 / ARM64):** Install the X11/Wayland/OpenGL development packages listed in [the Linux guide](docs/LINUX.md) and `.github/workflows/linux.yml`.
+- **Android (10+):** Install JDK 21, Rust 1.97.1, Android SDK 37, and NDK 28.2.13676358 as described in [the Android guide](docs/ANDROID.md).
+
+See [Architecture](docs/ARCHITECTURE.md) for the module overview and measurement limits.
 
 Before submitting a pull request:
 

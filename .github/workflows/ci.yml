@@ -3,7 +3,15 @@ name: Windows CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - 'website/**'
+      - '*.md'
   pull_request:
+    paths-ignore:
+      - 'docs/**'
+      - 'website/**'
+      - '*.md'
   workflow_dispatch:
 
 permissions:

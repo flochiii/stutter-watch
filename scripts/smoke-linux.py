@@ -15,6 +15,17 @@ EXE = Path(os.environ.get("STUTTER_WATCH_TEST_EXECUTABLE", ROOT / "target/releas
 def run(*args, **kw):
     return subprocess.run([str(x) for x in args], check=True, **kw)
 
+def wait_for_window(gui, timeout=45):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        result = subprocess.run(["xdotool", "search", "--name", "^Stutter Watch$"], capture_output=True, text=True)
+        if result.returncode == 0 and result.stdout.strip():
+            return result.stdout.strip().splitlines()[-1]
+        if gui.poll() is not None:
+            raise RuntimeError("Linux GUI exited before showing a window")
+        time.sleep(.5)
+    raise RuntimeError("No Linux app window appeared before timeout")
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     config = OUT / "config.toml"
@@ -26,16 +37,7 @@ def main():
     gui = subprocess.Popen([str(x) for x in base], stdout=open(OUT / "gui.log", "w"), stderr=subprocess.STDOUT)
     window = None
     try:
-        deadline = time.monotonic() + 35
-        while time.monotonic() < deadline:
-            result = subprocess.run(["xdotool", "search", "--name", "^Stutter Watch$"], capture_output=True, text=True)
-            if result.returncode == 0 and result.stdout.strip():
-                window = result.stdout.strip().splitlines()[-1]
-                break
-            if gui.poll() is not None:
-                raise RuntimeError("Linux GUI exited before showing a window")
-            time.sleep(.5)
-        assert window, "No Linux app window appeared"
+        window = wait_for_window(gui, timeout=45)
         activate_deadline = time.monotonic() + 15
         while True:
             act = subprocess.run(["xdotool", "windowactivate", "--sync", window], capture_output=True, text=True)
@@ -72,10 +74,9 @@ def main():
         imported = subprocess.check_output([str(x) for x in base] + ["import-mangohud", str(csv)], text=True).strip()
         assert Path(imported).exists()
         # Reopening restores the existing history, rather than starting at zero.
-        gui = subprocess.Popen([str(x) for x in base], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        time.sleep(5)
-        windows = subprocess.check_output(["xdotool", "search", "--name", "^Stutter Watch$"], text=True).splitlines()
-        window = windows[-1]
+        gui = subprocess.Popen([str(x) for x in base], stdout=open(OUT / "gui-restore.log", "w"), stderr=subprocess.STDOUT)
+        window = wait_for_window(gui, timeout=45)
+        time.sleep(1)
         screenshot("linux-history-restored.png")
         click(314, 34)
         screenshot("linux-mangohud.png")
@@ -85,13 +86,19 @@ def main():
         time.sleep(2)
         # Verify non-Latin glyphs without depending on machine-installed fonts.
         config.write_text(config.read_text().replace('language = "en"', 'language = "ja"'))
-        gui = subprocess.Popen([str(x) for x in base], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        time.sleep(6)
-        window = subprocess.check_output(["xdotool", "search", "--name", "^Stutter Watch$"], text=True).splitlines()[-1]
+        gui = subprocess.Popen([str(x) for x in base], stdout=open(OUT / "gui-ja.log", "w"), stderr=subprocess.STDOUT)
+        window = wait_for_window(gui, timeout=45)
+        time.sleep(1)
         click(194, 34)
         screenshot("linux-japanese.png")
         (OUT / "result.json").write_text(json.dumps({"desktop": "X11 / Xvfb / Mesa", "gui_close_keeps_recording": True,
             "history_reopened": True, "mangohud_import": True, "report": True, "screenshots": sorted(p.name for p in OUT.glob("*.png"))}, indent=2))
+    except Exception:
+        for log_name in ("gui.log", "gui-restore.log", "gui-ja.log"):
+            log_path = OUT / log_name
+            if log_path.exists():
+                print(f"=== {log_name} ===\n{log_path.read_text(errors='replace')}")
+        raise
     finally:
         if gui.poll() is None:
             gui.terminate()

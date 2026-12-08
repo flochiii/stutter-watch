@@ -2,6 +2,10 @@ name: Android CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - 'website/**'
+      - '*.md'
   workflow_dispatch:
 permissions:
   contents: read
@@ -116,7 +120,7 @@ jobs:
             adb logcat -d > android-logcat.log
             adb logcat -d -b crash > android-crashes.log
             cat android-crashes.log
-            grep -q 'OK (5 tests)' android-instrumentation.log
+            grep -q 'OK (5 tests)' android-instrumentation.log || { cat android-instrumentation.log; exit 1; }
       - name: Keep device test results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

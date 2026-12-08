@@ -15,3 +15,5 @@
 *.otf binary
 packaging/licenses/** text eol=lf
 packaging/appimage/** text eol=lf
+scripts/** linguist-vendored
+packaging/** linguist-vendored

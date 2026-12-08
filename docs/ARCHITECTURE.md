@@ -24,7 +24,7 @@ flowchart LR
 
 Samples are shared using `Arc` across recent history, pending captures, and the writer. Overlapping marks retain independent finite capture windows. Summary mode aggregates only ordinary history; incident samples remain full.
 
-`history.rs` maintains a chart projection independently of the panel. Recent recovery is bounded by time, points, files, and bytes read. `panel.rs` draws four charts with min/max-preserving downsampling and gaps between unavailable intervals. `theme.rs` and `tray_popup.rs` paint buffered native controls and a persistent hover popup. Closing the panel frees its graphics resources while collection continues.
+`history.rs` maintains a chart projection independently of the panel. Recent recovery is bounded by time, points, files, and bytes read. `panel.rs` draws the four-chart live monitor with min/max-preserving downsampling and gaps between unavailable intervals. `hud.rs` and `node_editor_win.rs` provide the click-through ~60 Hz ETW FPS HUD and node-based multi-metric graph builder (up to 16 charts), while `incident_card.rs` and `analysis_card.rs` render shareable PNG cards. `theme.rs` and `tray_popup.rs` paint buffered native controls and a persistent hover popup. Closing the panel frees its graphics resources while collection continues. Android lives under `android/` with a shared Rust native core in `android/native/`.
 
 ## Measurement limits
 

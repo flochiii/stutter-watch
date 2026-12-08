@@ -1,0 +1,47 @@
+# Changelog
+
+All notable changes to Stutter Watch are documented here. Full per-release notes live in [`docs/releases/`](docs/releases/).
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+- Root `CHANGELOG.md` and `CODE_OF_CONDUCT.md`.
+- `.github/dependabot.yml` and suspect-attribution issue template (`false_positive_suspect.yml`).
+- Dedicated `website/` source for GitHub Pages deployment via GitHub Actions.
+
+### Changed
+- Moved Windows manifest template to `packaging/windows/app.manifest` and marked `scripts/**` and `packaging/**` as `linguist-vendored` in `.gitattributes`.
+- Updated `Cargo.toml` description and keywords (`stutter`, `frametime`, `etw`, `fps`, `latency`).
+- Hardened `scripts/smoke-linux.py` window polling and added `paths-ignore` to CI workflows for docs/website-only changes.
+
+## [0.6.21] - 2026-12-08
+- Restored **System Access** and **Collection Sources** to the **Data** tab across Windows, Linux, and Android.
+- Fixed mutex re-entrancy deadlock when adjusting the graph width slider on Windows.
+- Added sampled frame fallback for HUD FPS/frametime when ETW live queue is idle, matched legend colors to series, and clipped long legends cleanly.
+- Unified button corner radius and action button sizing across desktop and Android.
+- Details: [docs/releases/v0.6.21.md](docs/releases/v0.6.21.md)
+
+## [0.6.2] - 2026-12-07
+- Added Compact RTSS-Style HUD with 1 px dark outline, accent colors, font scaling, edge margins, and 0%–100% opacity slider.
+- Added visual node-based HUD Graph Builder (`0–16` custom graphs, Line/Area/Bars styles, shared graph panel width) across Windows, Linux, and Android.
+- Added dedicated ~60 Hz ETW HUD pacer thread on Windows for smooth real-time frame graphing.
+- Fixed Android overlay timestamp key mismatch and aligned Android multi-metric graph rendering with desktop.
+- Added rotating internal diagnostic/crash logging (100 MB cap) and one-click log report export.
+- Details: [docs/releases/v0.6.2.md](docs/releases/v0.6.2.md)
+
+## [0.6.1] - 2026-12-06
+- Refined game detection (`500 ms` enter / `1500 ms` exit, excluding browsers/IDEs/video calls).
+- Upgraded Desktop FPS HUD with `0%–100%` opacity, 420-frame history, dual Frametime + FPS graphs, and per-metric customization.
+- Improved Android Shizuku connection timeout and retry flow.
+- Details: [docs/releases/v0.6.1.md](docs/releases/v0.6.1.md)
+
+## [0.6.0] - 2026-12-05
+- Added click-through Desktop FPS HUD (`Ctrl+Shift+F11`) without DLL hooks or process injection.
+- Added high-frequency `100 ms` game telemetry mode and fast `.session-library/sidecar_cache.json` indexing.
+- Redesigned Android UI with scrollable navigation, collapsible Capture Library, and draggable floating overlay.
+- Details: [docs/releases/v0.6.0.md](docs/releases/v0.6.0.md)
+
+## [0.5.1] and Earlier
+- See [`docs/releases/`](docs/releases/) for full release notes from `v0.1.0` through `v0.5.1`.

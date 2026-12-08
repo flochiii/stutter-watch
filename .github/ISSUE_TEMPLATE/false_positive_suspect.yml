@@ -1,0 +1,48 @@
+name: Suspect attribution or missed stutter
+description: Report a false-positive driver/process suspect or a missed visible stutter with a redacted export.
+title: "[Detection]: "
+body:
+  - type: markdown
+    attributes:
+      value: Please write in English and paste only redacted Markdown summaries or synthetic/redacted PNG cards. Do not upload raw logs or private paths.
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Windows 11 / 10
+        - Linux (X11 / Wayland)
+        - Android 10+
+    validations:
+      required: true
+  - type: dropdown
+    id: case_type
+    attributes:
+      label: Case type
+      options:
+        - False-positive driver or process suspect
+        - Visible stutter was missed or under-scored
+        - Incorrect FPS / frame-time measurement
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Stutter Watch version
+      placeholder: e.g. v0.6.21
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: Redacted Markdown summary (Copy summary)
+      description: Paste the output of Copy summary here. Remove any local paths or window titles if you enabled them.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: What actually happened on screen
+      description: Describe the workload/game, display mode (Borderless / Exclusive Fullscreen), and why the attribution or detection looks wrong.
+    validations:
+      required: true

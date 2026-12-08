@@ -5,14 +5,13 @@ This is a direction, not a release schedule. [Issues](https://github.com/flochii
 ## Available
 
 - Native monitor, data controls, incident charts, and configurable tray preview.
-- Selectable collection lifecycles, recent chart recovery, protected manual capture windows.
-- Lossless compressed history, optional lossy summaries, retention and disk-space handling.
-- Automatic pressure/delay annotations with explicit measurement limits.
+- Click-through ~60 Hz ETW FPS HUD (`Ctrl+Shift+F11`) with automatic game detection and a visual node-based HUD graph builder (0–16 custom graphs).
+- Selectable collection lifecycles, recent chart recovery, protected manual capture windows (`-30s / +10s`).
+- Lossless LZ4-compressed history, optional summary mode, retention and disk-space handling, and rotating diagnostic/crash logging.
+- One-click privacy-safe Markdown summary (`Copy summary`) and PNG incident card export (`Save PNG card`).
 - English defaults and ten interface language catalogs.
 - Windows installers and portable builds (x64 and ARM64); Linux desktop packages for X11 and Wayland (x64 and ARM64); Android 10+ Universal and ARM64 builds.
-- Shared desktop styling and local MangoHud recording import on both platforms.
-- Capture library, named regions, profiles, local frame-capture imports, offline analysis and before/after comparisons.
-- Optional documented hard-fault/task-wait diagnostics, read-only sensors and explicit evidence quality.
+- Capture library, named regions, profiles, PresentMon and MangoHud CSV imports, offline analysis, and before/after comparisons.
 
 ## Compatibility work
 

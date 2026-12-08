@@ -1,6 +1,6 @@
 # Stutter Watch for Windows
 
-[Project](https://github.com/flochiii/stutter-watch) · [Releases](https://github.com/flochiii/stutter-watch/releases) · [License](https://github.com/flochiii/stutter-watch/blob/main/LICENSE)
+[Project](https://github.com/flochiii/stutter-watch) · [Docs](README.md) · [Releases](https://github.com/flochiii/stutter-watch/releases) · [License](https://github.com/flochiii/stutter-watch/blob/main/LICENSE)
 
 ## Start
 
@@ -14,7 +14,7 @@
 
 Opening the executable again shows the existing monitor. Closing the panel keeps recording in the tray; **Quit** stops it. Run normally first. Some ETW sources require administrator privileges; each unavailable source explains why in **Data**.
 
-This build is for **Windows x64** or **Windows ARM64** (matching the downloaded package). Windows 11 has been exercised; Windows 10 compatibility needs more testing. The C runtime is statically linked; no separate Visual C++ runtime installation is required. The app is unsigned, so Windows may show a publisher/reputation warning. Download only from this project's releases and verify the checksum before running.
+This build is for **Windows x64** or **Windows ARM64** (matching the downloaded package). Windows 11 has been exercised; Windows 10 compatibility needs more testing. The C runtime is statically linked; no separate Visual C++ runtime installation is required. The app is not EV code-signed, so Windows SmartScreen may show *"Windows protected your PC"* on first launch. Click **More info → Run anyway**, or verify the checksum and provenance below before running.
 
 English is the initial language. Ten interface languages are included. Ordinary history defaults to 500 MB / 24 hours; protected captures use additional space and are kept until you remove them. Window titles are off by default. No telemetry is uploaded.
 
@@ -23,14 +23,14 @@ English is the initial language. Ten interface languages are included. Ordinary 
 Download `SHA256SUMS.txt` alongside the installer or ZIP. In PowerShell, compare the package digest with the matching line in `SHA256SUMS.txt`:
 
 ```powershell
-Get-FileHash .\stutter-watch-0.3.0-windows-x64-setup.exe -Algorithm SHA256
-Select-String -Path .\SHA256SUMS.txt -Pattern "stutter-watch-0.3.0-windows-x64-setup.exe"
+Get-FileHash .\stutter-watch-0.6.21-windows-x64-setup.exe -Algorithm SHA256
+Select-String -Path .\SHA256SUMS.txt -Pattern "windows-x64-setup.exe"
 ```
 
 The hashes must match. Build identity, source commit, and executable checksum are in `BUILD.json`. GitHub build provenance is attached to official release archives; with GitHub CLI installed, verify it using:
 
 ```powershell
-gh attestation verify .\stutter-watch-0.3.0-windows-x64-setup.exe --repo flochiii/stutter-watch
+gh attestation verify .\stutter-watch-0.6.21-windows-x64-setup.exe --repo flochiii/stutter-watch
 ```
 
 ## Update

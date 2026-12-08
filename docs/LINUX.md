@@ -1,14 +1,16 @@
 # Stutter Watch for Linux
 
+[Docs](README.md) · [Getting Started](GETTING_STARTED.md) · [Releases](https://github.com/flochiii/stutter-watch/releases/latest)
+
 Download Debian, RPM, AppImage or portable tar packages from [Releases](https://github.com/flochiii/stutter-watch/releases/latest). Supported architectures: `x86_64` (`amd64` / `x64`) and `aarch64` (`arm64`), glibc 2.35 or later. Both X11 and Wayland are supported.
 
 ![Monitor](https://raw.githubusercontent.com/flochiii/stutter-watch/main/docs/images/linux-monitor.png)
 
 ## Install
 
-- Debian/Ubuntu: `sudo apt install ./stutter-watch_0.3.0_amd64.deb` (or `_arm64.deb`)
-- Fedora: `sudo dnf install ./stutter-watch-0.3.0-1.x86_64.rpm` (or `.aarch64.rpm`)
-- AppImage: make `stutter-watch-0.3.0-linux-x64.AppImage` (or `-linux-arm64.AppImage`) executable, then open it. Keep it at a stable path if you enable autostart. If FUSE is unavailable, use `./stutter-watch-0.3.0-linux-x64.AppImage --appimage-extract-and-run`.
+- Debian/Ubuntu: `sudo apt install ./stutter-watch_0.6.21_amd64.deb` (or `_arm64.deb`)
+- Fedora: `sudo dnf install ./stutter-watch-0.6.21-1.x86_64.rpm` (or `.aarch64.rpm`)
+- AppImage: make `stutter-watch-0.6.21-linux-x64.AppImage` (or `-linux-arm64.AppImage`) executable, then open it. Keep it at a stable path if you enable autostart. If FUSE is unavailable, use `./stutter-watch-0.6.21-linux-x64.AppImage --appimage-extract-and-run`.
 - Verify downloads against `SHA256SUMS.txt` (`sha256sum -c --ignore-missing SHA256SUMS.txt`).
 
 Run the desktop entry or `stutter-watch`. Closing the window leaves the recorder running; Quit stops it and flushes pending writes. Open it again to restore the last ten minutes. Desktop packages do not enable autostart automatically. Enable or disable it on the **Settings** tab.

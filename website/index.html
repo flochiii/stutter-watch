@@ -1,0 +1,909 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Stutter Watch — 24/7 PC &amp; Android Micro-Stutter, FPS HUD &amp; DPC Latency Recorder</title>
+  <meta name="description" content="Open-source 24/7 stutter flight recorder, hook-free ~60 Hz FPS HUD, and frame-time analyzer for Windows, Linux, and Android. Capture 30s before a freeze, pinpoint culprit drivers, and export privacy-safe reports.">
+  <link rel="canonical" href="https://flochiii.github.io/stutter-watch/">
+  <meta property="og:title" content="Stutter Watch — 24/7 PC &amp; Android Micro-Stutter &amp; DPC Latency Recorder">
+  <meta property="og:description" content="Press Ctrl+Shift+F12 after a freeze to lock -30s / +10s, correlate culprit .sys drivers and processes, run a read-only FPS HUD, and export Discord/Reddit cards. Native Rust, zero telemetry.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://flochiii.github.io/stutter-watch/">
+  <meta property="og:image" content="https://flochiii.github.io/stutter-watch/images/og-image.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Stutter Watch — 24/7 PC &amp; Android Micro-Stutter Recorder">
+  <meta name="twitter:description" content="Native Rust flight recorder, hook-free ~60 Hz FPS HUD, and frame-time analyzer for Windows, Linux, and Android.">
+  <meta name="twitter:image" content="https://flochiii.github.io/stutter-watch/images/og-image.png">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='4' y='18' width='6' height='10' fill='%236a9ed8'/%3E%3Crect x='13' y='11' width='6' height='17' fill='%236a9ed8'/%3E%3Crect x='22' y='4' width='6' height='24' fill='%236a9ed8'/%3E%3C/svg%3E">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "Stutter Watch",
+    "operatingSystem": "Windows 10, Windows 11, Linux, Android 10+",
+    "applicationCategory": "UtilitiesApplication",
+    "softwareVersion": "0.6.21",
+    "license": "https://www.gnu.org/licenses/gpl-3.0.html",
+    "url": "https://flochiii.github.io/stutter-watch/",
+    "downloadUrl": "https://github.com/flochiii/stutter-watch/releases/latest",
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "USD"
+    },
+    "description": "Local 24/7 stutter flight recorder, hook-free ~60 Hz FPS HUD, node graph builder, and frame-time analyzer in native Rust with zero telemetry."
+  }
+  </script>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    "mainEntity": [
+      {
+        "@type": "Question",
+        "name": "Does Stutter Watch inject DLLs or hook games?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "No. Stutter Watch uses strictly standard read-only OS APIs (Windows ETW/PDH/Win32 layered window, Linux procfs/PSI/sysfs, Android FrameTimeline/Perfetto). It never injects DLLs, hooks DirectX/Vulkan, or installs third-party kernel drivers."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Why does Windows SmartScreen show a warning?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Open-source community builds are not EV code-signed. Click More info -> Run anyway, or verify the SHA-256 checksum and GitHub Actions build provenance attestation."
+        }
+      }
+    ]
+  }
+  </script>
+  <style>
+    :root {
+      --bg: #14181f;
+      --surface: #1b2028;
+      --surface-2: #222832;
+      --button: #2a313d;
+      --hover: #353e4d;
+      --border: #3a4352;
+      --text: #e6ebf2;
+      --muted: #9aa6b8;
+      --blue: #7dadf5;
+      --amber: #dfb069;
+      --green: #72bc96;
+      --red: #e06c75;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", sans-serif;
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+      overflow-x: clip;
+    }
+    a { color: var(--blue); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    code, pre {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.88rem;
+    }
+    .wrap {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 24px 20px 68px;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding-bottom: 20px;
+      border-bottom: 1px solid var(--border);
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      font-weight: 700;
+      font-size: 1.12rem;
+      color: var(--text);
+    }
+    .nav {
+      display: flex;
+      gap: 18px;
+      flex-wrap: wrap;
+      font-size: 0.94rem;
+      align-items: center;
+    }
+    .nav a { color: var(--muted); }
+    .nav a:hover { color: var(--text); text-decoration: none; }
+    .hero {
+      padding: 40px 0 24px;
+      display: grid;
+      grid-template-columns: 1fr 1.05fr;
+      gap: 32px;
+      align-items: center;
+    }
+    .hero > *, .grid-3 > *, .grid-2 > *, .shot-grid > * { min-width: 0; }
+    @media (max-width: 900px) { .hero { grid-template-columns: 1fr; } }
+    .pill {
+      display: inline-block;
+      padding: 4px 10px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--blue);
+      font-size: 0.82rem;
+      border-radius: 6px;
+      margin-bottom: 14px;
+    }
+    h1 {
+      margin: 0 0 14px;
+      font-size: clamp(1.8rem, 4vw, 2.6rem);
+      line-height: 1.14;
+      letter-spacing: -0.02em;
+    }
+    .lead {
+      margin: 0 0 22px;
+      color: var(--muted);
+      font-size: 1.03rem;
+    }
+    .cta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 11px 18px;
+      border: 1px solid var(--border);
+      background: var(--button);
+      color: var(--text);
+      font-weight: 600;
+      font-size: 0.94rem;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    .btn:hover { background: var(--hover); text-decoration: none; }
+    .btn.primary {
+      background: var(--blue);
+      color: #0e1218;
+      border-color: var(--blue);
+    }
+    .btn.primary:hover { filter: brightness(1.07); }
+    .submeta {
+      color: var(--muted);
+      font-size: 0.86rem;
+    }
+    .trust-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 16px;
+      margin-top: 14px;
+      font-size: 0.85rem;
+      color: var(--green);
+    }
+    .preview-frame {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px;
+    }
+    .preview-frame img {
+      display: block;
+      width: 100%;
+      height: auto;
+      border-radius: 4px;
+    }
+    .section { margin-top: 52px; }
+    h2 {
+      margin: 0 0 14px;
+      font-size: 1.42rem;
+      letter-spacing: -0.01em;
+    }
+    .section-sub {
+      margin: 0 0 20px;
+      color: var(--muted);
+      font-size: 0.96rem;
+    }
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 14px;
+    }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 14px;
+    }
+    @media (max-width: 820px) {
+      .grid-3, .grid-2 { grid-template-columns: 1fr; }
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 18px;
+    }
+    .card h3 {
+      margin: 0 0 8px;
+      font-size: 1.04rem;
+      color: var(--text);
+    }
+    .card p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 0.92rem;
+    }
+    .step-num {
+      display: inline-block;
+      color: var(--blue);
+      font-weight: 700;
+      font-size: 0.82rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      margin-bottom: 6px;
+    }
+    .tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+    .tab-btn {
+      padding: 8px 14px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--muted);
+      border-radius: 6px;
+      font-size: 0.9rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .tab-btn.active {
+      background: var(--blue);
+      color: #0e1218;
+      border-color: var(--blue);
+    }
+    .tab-panel { display: none; }
+    .tab-panel.active { display: block; }
+    .showcase-box {
+      display: grid;
+      grid-template-columns: 1.25fr 0.75fr;
+      gap: 18px;
+      align-items: start;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 16px;
+    }
+    @media (max-width: 860px) { .showcase-box { grid-template-columns: 1fr; } }
+    .showcase-media img {
+      display: block;
+      width: 100%;
+      height: auto;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      cursor: zoom-in;
+    }
+    .md-preview {
+      background: #0d1117;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 14px;
+      margin: 0;
+      overflow-x: auto;
+      color: #d6deeb;
+      line-height: 1.45;
+      white-space: pre-wrap;
+    }
+    .dl-list {
+      margin: 12px 0 0;
+      padding: 0;
+      list-style: none;
+      display: grid;
+      gap: 8px;
+    }
+    .dl-list a {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      min-height: 44px;
+      padding: 9px 12px;
+      background: var(--button);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      color: var(--text);
+      font-size: 0.88rem;
+    }
+    .dl-list a:hover { background: var(--hover); text-decoration: none; }
+    .dl-tag { color: var(--muted); font-size: 0.8rem; flex-shrink: 0; }
+    .table-wrap {
+      width: 100%;
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--surface);
+    }
+    table {
+      width: 100%;
+      min-width: 640px;
+      border-collapse: collapse;
+      font-size: 0.9rem;
+    }
+    th, td {
+      padding: 11px 13px;
+      border-bottom: 1px solid var(--border);
+      text-align: left;
+    }
+    th { color: var(--muted); font-weight: 600; background: var(--surface-2); }
+    tr:last-child td { border-bottom: none; }
+    .yes { color: var(--green); font-weight: 600; }
+    .no { color: var(--muted); }
+    .verify-box {
+      position: relative;
+      background: #0d1117;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 14px;
+      overflow-x: auto;
+    }
+    .verify-box pre { margin: 0; white-space: pre-wrap; word-break: break-all; color: #d6deeb; }
+    .copy-btn {
+      position: absolute;
+      top: 10px;
+      right: 10px;
+      padding: 5px 10px;
+      font-size: 0.78rem;
+      background: var(--button);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 4px;
+      cursor: pointer;
+    }
+    .copy-btn:hover { background: var(--hover); }
+    details {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 12px 16px;
+      margin-bottom: 10px;
+    }
+    summary {
+      cursor: pointer;
+      font-weight: 600;
+      color: var(--text);
+    }
+    details p {
+      margin: 10px 0 0;
+      color: var(--muted);
+      font-size: 0.92rem;
+    }
+    .lightbox {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(8, 10, 14, 0.9);
+      z-index: 999;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      cursor: zoom-out;
+    }
+    .lightbox.open { display: flex; }
+    .lightbox img {
+      max-width: 96vw;
+      max-height: 92vh;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+    }
+    footer {
+      margin-top: 56px;
+      padding-top: 20px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 12px;
+      color: var(--muted);
+      font-size: 0.88rem;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="brand">
+        <svg width="24" height="24" viewBox="0 0 32 32" aria-hidden="true">
+          <rect x="4" y="18" width="6" height="10" fill="#6a9ed8"/>
+          <rect x="13" y="11" width="6" height="17" fill="#6a9ed8"/>
+          <rect x="22" y="4" width="6" height="24" fill="#6a9ed8"/>
+        </svg>
+        <span>Stutter Watch</span>
+      </div>
+      <nav class="nav">
+        <a href="#features">Features</a>
+        <a href="#comparison">Compare</a>
+        <a href="#downloads">Downloads</a>
+        <a href="#verify">Verify</a>
+        <a href="https://github.com/flochiii/stutter-watch/blob/main/docs/README.md">Docs</a>
+        <a href="https://github.com/flochiii/stutter-watch">GitHub</a>
+      </nav>
+    </header>
+
+    <section class="hero">
+      <div>
+        <span class="pill" id="release-pill">v0.6.21 · Native Rust · GPL-3.0-only · Windows / Linux / Android</span>
+        <h1>Catch the root cause of PC &amp; Android stutters with one hotkey.</h1>
+        <p class="lead">
+          Stutter Watch runs quietly in a compressed rolling ring buffer and overlays a click-through ~60 Hz FPS HUD using standard read-only OS APIs. Press <strong>Ctrl+Shift+F12</strong> after a freeze to lock <strong>30s before + 10s after</strong>, correlate culprit drivers and processes, and export a privacy-safe report.
+        </p>
+        <div class="cta-row">
+          <a class="btn primary" id="primary-dl" href="https://github.com/flochiii/stutter-watch/releases/download/v0.6.21/stutter-watch-0.6.21-windows-x64-setup.exe">Download for Windows x64 (.exe · 4.2 MB)</a>
+          <a class="btn" href="#downloads">All Platforms &amp; Checksums</a>
+        </div>
+        <div class="submeta" id="hero-submeta">
+          <a href="https://github.com/flochiii/stutter-watch">View source on GitHub</a> · Portable ZIP, Linux .deb/.rpm/AppImage &amp; Android APK available below
+        </div>
+        <div class="trust-strip">
+          <span>✓ Read-only OS APIs (no DLL hooks)</span>
+          <span>✓ Zero telemetry</span>
+          <span>✓ No Electron or WebView2</span>
+        </div>
+      </div>
+
+      <div class="preview-frame">
+        <img src="images/demo.gif" alt="Stutter Watch live monitor, incident capture, and analysis preview" class="zoomable">
+      </div>
+    </section>
+
+    <section class="section" id="how-it-works">
+      <h2>How it works in 3 steps</h2>
+      <div class="grid-3">
+        <div class="card">
+          <span class="step-num">Step 1 · Background</span>
+          <h3>Leave the flight recorder running</h3>
+          <p>Samples CPU, RAM, disk latency, GPU, ETW frame pacing, and DPC/ISR activity into an LZ4-compressed rolling ring buffer without touching game memory.</p>
+        </div>
+        <div class="card">
+          <span class="step-num">Step 2 · Hotkey</span>
+          <h3>Press Ctrl+Shift+F12 after a hitch</h3>
+          <p>Locks the <strong>30 seconds before and 10 seconds after</strong> your stutter from automatic rotation. On Android, tap the notification action or Quick Settings tile.</p>
+        </div>
+        <div class="card">
+          <span class="step-num">Step 3 · Forensics</span>
+          <h3>Inspect suspects &amp; share in 1 click</h3>
+          <p>Review coinciding <code>.sys</code> drivers, top CPU/I/O/GPU processes, and 4-chart timelines, then copy a redacted Markdown summary or save a PNG incident card.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="features">
+      <h2>Features &amp; inside the app</h2>
+      <p class="section-sub">Click any screenshot to inspect full-resolution details. All captures are generated strictly from local telemetry.</p>
+
+      <div class="tabs" data-tab-group="showcase">
+        <button class="tab-btn active" data-tab="incidents">Incident Suspects</button>
+        <button class="tab-btn" data-tab="markdown">1-Click Markdown &amp; Export</button>
+        <button class="tab-btn" data-tab="analysis">Before / After &amp; Node Graphs</button>
+        <button class="tab-btn" data-tab="platforms">Linux &amp; Android</button>
+      </div>
+
+      <div class="tab-panel active" data-panel="incidents" data-tab-group="showcase">
+        <div class="showcase-box">
+          <div class="showcase-media">
+            <img src="images/windows-incidents.png" alt="Stutter Watch Incidents tab showing driver and process suspects" class="zoomable">
+          </div>
+          <div>
+            <h3>Automated suspect correlation</h3>
+            <p style="color: var(--muted); font-size: 0.93rem;">
+              Instead of guessing why a frame spiked, <strong>Incidents</strong> aligns frame delays with kernel DPC/ISR driver spikes (such as <code>nvlddmkm.sys</code> or storage drivers), disk queue depth, page reads, GPU wake transitions, and top resource-consuming processes.
+            </p>
+            <p style="color: var(--muted); font-size: 0.93rem;">
+              Also includes a click-through <strong>~60 Hz ETW FPS HUD</strong> with automatic game detection and a visual <strong>Node Graph Builder</strong> (up to 16 live charts) without DLL injection.
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <div class="tab-panel" data-panel="markdown" data-tab-group="showcase">
+        <div class="showcase-box">
+          <div>
+            <pre class="md-preview">Stutter Watch Incident — 2026-12-08 21:14:32 UTC
+Window: -30s .. +10s (Protected) | Trigger: Manual (Ctrl+Shift+F12)
+Target: game_dx12.exe (DXGI / Fullscreen Borderless)
+
+Frame Pacing (40s window):
+• Avg: 138.4 FPS (7.2 ms) | 1% Low: 64.2 FPS | 0.1% Low: 11.8 FPS
+• Peak frame time: 184.6 ms | Stutters (&gt;33ms): 2
+
+Top Correlated Suspects:
+1. [DPC/ISR]  nvlddmkm.sys      peak 6.84 ms
+2. [Disk I/O] Storage queue 14  read latency 48.3 ms
+3. [Process]  MsMpEng.exe       CPU +24.1% | Disk R 118 MB/s
+
+Privacy: window titles, usernames &amp; local paths omitted.</pre>
+          </div>
+          <div>
+            <h3>Ready for Discord &amp; Reddit</h3>
+            <p style="color: var(--muted); font-size: 0.93rem;">
+              <strong>Copy summary</strong> formats a clean, privacy-safe Markdown block (&le; 1950 characters so it fits Discord limits without truncation), stripping local paths and window titles automatically.
+            </p>
+            <p style="color: var(--muted); font-size: 0.93rem;">
+              <strong>Save PNG card</strong> exports a self-contained dark diagnostic card ready to drop into troubleshooting threads.
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <div class="tab-panel" data-panel="analysis" data-tab-group="showcase">
+        <div class="showcase-box">
+          <div class="showcase-media">
+            <img src="images/windows-analysis.png" alt="Capture comparison and frame-time analysis" class="zoomable">
+          </div>
+          <div>
+            <h3>Capture library &amp; run comparison</h3>
+            <p style="color: var(--muted); font-size: 0.93rem;">
+              Tag sessions by game, scene, and hardware/driver profile. Compare before/after runs with 1% / 0.1% lows and frame-time percentiles, or import existing <strong>PresentMon</strong> and <strong>MangoHud</strong> CSV logs.
+            </p>
+            <p style="color: var(--muted); font-size: 0.93rem;">
+              Paired with the live 4-chart monitor and customizable node-wired HUD graphs (Line, Area, or Bars).
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <div class="tab-panel" data-panel="platforms" data-tab-group="showcase">
+        <div class="showcase-box">
+          <div class="showcase-media">
+            <img src="images/android-collage.png" alt="Stutter Watch Android telemetry, Shizuku access, and incidents" class="zoomable">
+          </div>
+          <div>
+            <h3>Native on Linux &amp; Android too</h3>
+            <p style="color: var(--muted); font-size: 0.93rem;">
+              <strong>Linux:</strong> Background daemon + native <code>egui</code> desktop for X11 and Wayland with PSI pressure stalls, task delays, DRM GPU counters, and MangoHud CSV import.
+            </p>
+            <p style="color: var(--muted); font-size: 0.93rem;">
+              <strong>Android 10+:</strong> Works out of the box in Standard mode, or via <strong>Shizuku</strong> (no root) and optional Root for FrameTimeline / Perfetto trace analysis.
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="comparison">
+      <h2>How tools compare</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Capability</th>
+              <th>Task Manager</th>
+              <th>LatencyMon</th>
+              <th>Intel PresentMon</th>
+              <th>CapFrameX</th>
+              <th>Stutter Watch</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Recording model</td>
+              <td class="no">Live view only</td>
+              <td class="no">Manual session</td>
+              <td class="no">Timed capture</td>
+              <td class="no">Timed benchmark</td>
+              <td class="yes">24/7 rolling ring (-30s/+10s)</td>
+            </tr>
+            <tr>
+              <td>System &amp; driver timing</td>
+              <td class="no">Basic counters</td>
+              <td class="yes">DPC/ISR stats</td>
+              <td class="no">GPU/frame focus</td>
+              <td class="no">Hardware sensors</td>
+              <td class="yes">System, DPC/ISR, disk &amp; GPU</td>
+            </tr>
+            <tr>
+              <td>Game-safe read-only APIs</td>
+              <td class="yes">Yes</td>
+              <td class="yes">Yes (ETW)</td>
+              <td class="yes">Yes (ETW)</td>
+              <td class="no">Optional (uses RTSS/hooks)</td>
+              <td class="yes">Always (no DLL hooks)</td>
+            </tr>
+            <tr>
+              <td>Live HUD &amp; custom graphs</td>
+              <td class="no">No</td>
+              <td class="no">No</td>
+              <td class="yes">Overlay graphs</td>
+              <td class="yes">Full overlay</td>
+              <td class="yes">~60 Hz HUD + 16-node graph editor</td>
+            </tr>
+            <tr>
+              <td>1-click Discord/PNG report</td>
+              <td class="no">No</td>
+              <td class="no">Text report</td>
+              <td class="no">CSV export</td>
+              <td class="no">Screenshots</td>
+              <td class="yes">Redacted Markdown + PNG card</td>
+            </tr>
+            <tr>
+              <td>Platforms</td>
+              <td class="no">Windows</td>
+              <td class="no">Windows</td>
+              <td class="no">Windows</td>
+              <td class="no">Windows (.NET 10)</td>
+              <td class="yes">Windows, Linux &amp; Android</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="section" id="downloads">
+      <h2>Downloads</h2>
+      <p class="section-sub">Direct links to official GitHub Release binaries. All builds include <code>SHA256SUMS.txt</code> and GitHub provenance attestations.</p>
+
+      <div class="tabs" data-tab-group="dl">
+        <button class="tab-btn active" data-tab="windows">Windows (x64 &amp; ARM64)</button>
+        <button class="tab-btn" data-tab="linux">Linux (x64 &amp; ARM64)</button>
+        <button class="tab-btn" data-tab="android">Android 10+</button>
+      </div>
+
+      <div class="tab-panel active" data-panel="windows" data-tab-group="dl">
+        <div class="card">
+          <h3>Windows 10 / 11</h3>
+          <p>Native Win32 + GDI panel, PDH/ETW telemetry, ~60 Hz FPS HUD, PresentMon import. <a href="https://github.com/flochiii/stutter-watch/blob/main/docs/WINDOWS_PORTABLE.md">Windows setup &amp; SmartScreen guide →</a></p>
+          <ul class="dl-list">
+            <li><a href="https://github.com/flochiii/stutter-watch/releases/download/v0.6.21/stutter-watch-0.6.21-windows-x64-setup.exe" data-asset-suffix="-windows-x64-setup.exe"><span>Windows x64 Installer (.exe)</span><span class="dl-tag">4.2 MB · Recommended</span></a></li>
+            <li><a href="https://github.com/flochiii/stutter-watch/releases/download/v0.6.21/stutter-watch-0.6.21-windows-x64.zip" data-asset-suffix="-windows-x64.zip"><span>Windows x64 Portable (.zip)</span><span class="dl-tag">3.8 MB</span></a></li>
+            <li><a href="https://github.com/flochiii/stutter-watch/releases/download/v0.6.21/stutter-watch-0.6.21-windows-arm64-setup.exe" data-asset-suffix="-windows-arm64-setup.exe"><span>Windows ARM64 Installer (.exe)</span><span class="dl-tag">4.0 MB</span></a></li>
+            <li><a href="https://github.com/flochiii/stutter-watch/releases/download/v0.6.21/stutter-watch-0.6.21-windows-arm64.zip" data-asset-suffix="-windows-arm64.zip"><span>Windows ARM64 Portable (.zip)</span><span class="dl-tag">3.6 MB</span></a></li>
+          </ul>
+          <p style="margin-top: 12px; font-size: 0.85rem;"><strong>SmartScreen note:</strong> Community builds are not EV-signed. Click <em>More info → Run anyway</em> or verify checksums below.</p>
+        </div>
+      </div>
+
+      <div class="tab-panel" data-panel="linux" data-tab-group="dl">
+        <div class="card">
+          <h3>Linux (X11 &amp; Wayland · x64 &amp; ARM64)</h3>
+          <p>Background daemon + native <code>egui</code> desktop, PSI pressure stalls, DRM GPU counters, MangoHud CSV import. <a href="https://github.com/flochiii/stutter-watch/blob/main/docs/LINUX.md">Linux guide →</a></p>
+          <div class="grid-2" style="margin-top: 10px;">
+            <ul class="dl-list" style="margin-top: 0;">
+              <li><a href="https://github.com/flochiii/stutter-watch/releases/download/v0.6.21/stutter-watch_0.6.21_amd64.deb" data-asset-suffix="_amd64.deb"><span>Debian / Ubuntu x64 (.deb)</span><span class="dl-tag">5.0 MB</span></a></li>
+              <li><a href="https://github.com/flochiii/stutter-watch/releases/download/v0.6.21/stutter-watch-0.6.21-1.x86_64.rpm" data-asset-suffix=".x86_64.rpm"><span>Fedora x64 (.rpm)</span><span class="dl-tag">7.4 MB</span></a></li>
+              <li><a href="https://github.com/flochiii/stutter-watch/releases/download/v0.6.21/stutter-watch-0.6.21-linux-x64.AppImage" data-asset-suffix="-linux-x64.AppImage"><span>Portable Linux x64 (.AppImage)</span><span class="dl-tag">8.3 MB</span></a></li>
+              <li><a href="https://github.com/flochiii/stutter-watch/releases/download/v0.6.21/stutter-watch-0.6.21-linux-x64.tar.gz" data-asset-suffix="-linux-x64.tar.gz"><span>Archive Linux x64 (.tar.gz)</span><span class="dl-tag">7.3 MB</span></a></li>
+            </ul>
+            <ul class="dl-list" style="margin-top: 0;">
+              <li><a href="https://github.com/flochiii/stutter-watch/releases/download/v0.6.21/stutter-watch_0.6.21_arm64.deb" data-asset-suffix="_arm64.deb"><span>Debian / Ubuntu ARM64 (.deb)</span><span class="dl-tag">4.6 MB</span></a></li>
+              <li><a href="https://github.com/flochiii/stutter-watch/releases/download/v0.6.21/stutter-watch-0.6.21-1.aarch64.rpm" data-asset-suffix=".aarch64.rpm"><span>Fedora ARM64 (.rpm)</span><span class="dl-tag">6.8 MB</span></a></li>
+              <li><a href="https://github.com/flochiii/stutter-watch/releases/download/v0.6.21/stutter-watch-0.6.21-linux-arm64.AppImage" data-asset-suffix="-linux-arm64.AppImage"><span>Portable Linux ARM64 (.AppImage)</span><span class="dl-tag">7.7 MB</span></a></li>
+              <li><a href="https://github.com/flochiii/stutter-watch/releases/download/v0.6.21/stutter-watch-0.6.21-linux-arm64.tar.gz" data-asset-suffix="-linux-arm64.tar.gz"><span>Archive Linux ARM64 (.tar.gz)</span><span class="dl-tag">6.8 MB</span></a></li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <div class="tab-panel" data-panel="android" data-tab-group="dl">
+        <div class="card">
+          <h3>Android 10+</h3>
+          <p>Standard, Shizuku (recommended, no root), or optional Root modes, floating HUD, FrameTimeline &amp; Perfetto traces, Quick Settings tile. <a href="https://github.com/flochiii/stutter-watch/blob/main/docs/ANDROID.md">Android &amp; Shizuku guide →</a></p>
+          <ul class="dl-list">
+            <li><a href="https://github.com/flochiii/stutter-watch/releases/download/v0.6.21/stutter-watch-android-v0.6.21-arm64.apk" data-asset-suffix="-arm64.apk"><span>Android ARM64 (.apk)</span><span class="dl-tag">28.1 MB · Recommended</span></a></li>
+            <li><a href="https://github.com/flochiii/stutter-watch/releases/download/v0.6.21/stutter-watch-android-v0.6.21-universal.apk" data-asset-suffix="-universal.apk"><span>Android Universal ARM32 + ARM64 (.apk)</span><span class="dl-tag">34.7 MB</span></a></li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="verify">
+      <h2>Local-only privacy &amp; verification</h2>
+      <p class="section-sub">
+        All telemetry stays strictly on your device. Verify any downloaded package with <code>SHA256SUMS.txt</code> or GitHub Artifact Attestations:
+      </p>
+
+      <div class="tabs" data-tab-group="verify">
+        <button class="tab-btn active" data-tab="ps">Windows PowerShell (SHA-256)</button>
+        <button class="tab-btn" data-tab="linux-sh">Linux (sha256sum)</button>
+        <button class="tab-btn" data-tab="gh">GitHub CLI (Attestation)</button>
+      </div>
+
+      <div class="tab-panel active" data-panel="ps" data-tab-group="verify">
+        <div class="verify-box">
+          <button class="copy-btn" data-copy="ps-code">Copy</button>
+          <pre id="ps-code">Get-FileHash .\stutter-watch-0.6.21-windows-x64-setup.exe -Algorithm SHA256
+Select-String -Path .\SHA256SUMS.txt -Pattern "windows-x64-setup.exe"</pre>
+        </div>
+      </div>
+
+      <div class="tab-panel" data-panel="linux-sh" data-tab-group="verify">
+        <div class="verify-box">
+          <button class="copy-btn" data-copy="linux-code">Copy</button>
+          <pre id="linux-code">sha256sum -c SHA256SUMS.txt --ignore-missing</pre>
+        </div>
+      </div>
+
+      <div class="tab-panel" data-panel="gh" data-tab-group="verify">
+        <div class="verify-box">
+          <button class="copy-btn" data-copy="gh-code">Copy</button>
+          <pre id="gh-code">gh attestation verify .\stutter-watch-0.6.21-windows-x64.zip --repo flochiii/stutter-watch</pre>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="use-cases">
+      <h2>Built for real troubleshooting</h2>
+      <div class="grid-2">
+        <div class="card">
+          <h3>Gaming micro-stutters &amp; 1% low drops</h3>
+          <p>Catch random hitches after they happen with the 30s pre-history ring buffer and see whether a GPU driver, shader/disk read, or background scanner coincided with the spike.</p>
+        </div>
+        <div class="card">
+          <h3>DPC/ISR latency &amp; audio crackling</h3>
+          <p>Correlate kernel driver DPC/ISR spikes continuously instead of watching an empty live counter, with synchronized CPU, disk, and process timelines.</p>
+        </div>
+        <div class="card">
+          <h3>Linux Wayland/X11 &amp; MangoHud diffs</h3>
+          <p>Track Linux PSI pressure stalls and task delays natively in <code>egui</code>, and import MangoHud CSV captures for clean before/after comparisons.</p>
+        </div>
+        <div class="card">
+          <h3>Android frame jank via Shizuku</h3>
+          <p>Record app FPS, FrameTimeline deadlines, and Perfetto traces without root using Shizuku, plus a Quick Settings tile for instant stutter marking.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="faq">
+      <h2>Frequently asked questions</h2>
+      <details>
+        <summary>Will the FPS HUD trigger anti-cheat in online games?</summary>
+        <p>No. Stutter Watch uses strictly standard read-only OS APIs (ETW, PDH, and a standard Win32 layered overlay window). It never injects DLLs, hooks DirectX/Vulkan, reads game memory, or installs third-party kernel drivers.</p>
+      </details>
+      <details>
+        <summary>Why does Windows SmartScreen show a warning on first run?</summary>
+        <p>Open-source community builds are not EV code-signed. Click <strong>More info → Run anyway</strong>, verify the file against <code>SHA256SUMS.txt</code> or <code>gh attestation verify</code>, or compile from source.</p>
+      </details>
+      <details>
+        <summary>Why does the HUD update at ~60 Hz while my game runs at 240 FPS?</summary>
+        <p>The overlay repaints at ~60 Hz to keep compositor overhead near zero, while the ETW collector still records individual frame timestamps accurately at 240+ FPS.</p>
+      </details>
+      <details>
+        <summary>What is removed when I click Copy summary?</summary>
+        <p>Window titles, OS usernames, and full local file paths are automatically omitted so you can safely paste the summary into Discord or Reddit.</p>
+      </details>
+    </section>
+
+    <footer>
+      <span>GNU General Public License v3.0 (GPL-3.0-only)</span>
+      <span>
+        <a href="https://github.com/flochiii/stutter-watch/blob/main/docs/README.md">Docs</a> ·
+        <a href="https://github.com/flochiii/stutter-watch/blob/main/docs/DATA_AND_PRIVACY.md">Privacy</a> ·
+        <a href="https://github.com/flochiii/stutter-watch/blob/main/SECURITY.md">Security</a> ·
+        <a href="https://github.com/flochiii/stutter-watch/releases">All Releases</a>
+      </span>
+    </footer>
+  </div>
+
+  <div class="lightbox" id="lightbox" aria-hidden="true">
+    <img id="lightbox-img" alt="">
+  </div>
+
+  <script>
+    // Tab groups
+    document.querySelectorAll('.tabs').forEach((group) => {
+      const gid = group.getAttribute('data-tab-group');
+      group.querySelectorAll('.tab-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const target = btn.getAttribute('data-tab');
+          group.querySelectorAll('.tab-btn').forEach((b) => b.classList.remove('active'));
+          btn.classList.add('active');
+          document.querySelectorAll(`.tab-panel[data-tab-group="${gid}"]`).forEach((p) => {
+            p.classList.toggle('active', p.getAttribute('data-panel') === target);
+          });
+        });
+      });
+    });
+
+    // Copy buttons
+    document.querySelectorAll('.copy-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const el = document.getElementById(btn.getAttribute('data-copy'));
+        if (!el) return;
+        navigator.clipboard.writeText(el.textContent).then(() => {
+          const orig = btn.textContent;
+          btn.textContent = 'Copied!';
+          setTimeout(() => { btn.textContent = orig; }, 1500);
+        }).catch(() => {});
+      });
+    });
+
+    // Screenshot lightbox
+    const lb = document.getElementById('lightbox');
+    const lbImg = document.getElementById('lightbox-img');
+    document.querySelectorAll('.zoomable').forEach((img) => {
+      img.addEventListener('click', () => {
+        lbImg.src = img.src;
+        lbImg.alt = img.alt;
+        lb.classList.add('open');
+      });
+    });
+    lb.addEventListener('click', () => lb.classList.remove('open'));
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') lb.classList.remove('open');
+    });
+
+    // OS auto-detect for primary CTA and default Downloads tab
+    function detectOS() {
+      const ua = navigator.userAgent || '';
+      const plat = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || '';
+      if (/Android/i.test(ua)) return { tab: 'android', suffix: '-arm64.apk', label: 'Download for Android (.apk)' };
+      if (/Linux/i.test(plat + ' ' + ua) && !/Android/i.test(ua)) {
+        const isArm = /aarch64|arm64/i.test(ua);
+        return {
+          tab: 'linux',
+          suffix: isArm ? '-linux-arm64.AppImage' : '-linux-x64.AppImage',
+          label: isArm ? 'Download for Linux ARM64 (.AppImage)' : 'Download for Linux x64 (.AppImage)'
+        };
+      }
+      const isWinArm = /ARM64|WOA/i.test(ua);
+      return {
+        tab: 'windows',
+        suffix: isWinArm ? '-windows-arm64-setup.exe' : '-windows-x64-setup.exe',
+        label: isWinArm ? 'Download for Windows ARM64 (.exe)' : 'Download for Windows x64 (.exe)'
+      };
+    }
+
+    const osInfo = detectOS();
+    const primaryDl = document.getElementById('primary-dl');
+    const osTabBtn = document.querySelector(`.tabs[data-tab-group="dl"] .tab-btn[data-tab="${osInfo.tab}"]`);
+    if (osTabBtn) osTabBtn.click();
+
+    function applyRelease(tag, assets) {
+      document.getElementById('release-pill').textContent = tag + ' · Native Rust · GPL-3.0-only · Windows / Linux / Android';
+      const ver = tag.replace(/^v/, '');
+      document.getElementById('ps-code').textContent =
+        `Get-FileHash .\\stutter-watch-${ver}-windows-x64-setup.exe -Algorithm SHA256\nSelect-String -Path .\\SHA256SUMS.txt -Pattern "windows-x64-setup.exe"`;
+      document.getElementById('gh-code').textContent =
+        `gh attestation verify .\\stutter-watch-${ver}-windows-x64.zip --repo flochiii/stutter-watch`;
+
+      document.querySelectorAll('[data-asset-suffix]').forEach((link) => {
+        const suffix = link.getAttribute('data-asset-suffix');
+        const match = assets.find((a) => a.name && a.name.endsWith(suffix));
+        if (match && match.browser_download_url) {
+          link.href = match.browser_download_url;
+          const mb = (match.size / (1024 * 1024)).toFixed(1);
+          const tagEl = link.querySelector('.dl-tag');
+          if (tagEl) {
+            const extra = tagEl.textContent.includes('Recommended') ? ' · Recommended' : '';
+            tagEl.textContent = `${mb} MB${extra}`;
+          }
+          if (suffix === osInfo.suffix && primaryDl) {
+            primaryDl.href = match.browser_download_url;
+            primaryDl.textContent = `${osInfo.label.replace(')', '')} · ${mb} MB)`;
+          }
+        }
+      });
+    }
+
+    // Upgrade static v0.6.21 links dynamically if newer release is published
+    fetch('https://api.github.com/repos/flochiii/stutter-watch/releases/latest')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((release) => {
+        if (release && release.tag_name && Array.isArray(release.assets)) {
+          applyRelease(release.tag_name, release.assets);
+        }
+      })
+      .catch(() => {});
+  </script>
+</body>
+</html>

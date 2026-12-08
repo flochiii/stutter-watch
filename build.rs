@@ -9,7 +9,8 @@ fn main() {
             .chain(std::iter::once("0".into()))
             .collect();
         let manifest = out.join("app.manifest");
-        let template = std::fs::read_to_string(root.join("app.manifest")).unwrap();
+        let template =
+            std::fs::read_to_string(root.join("packaging/windows/app.manifest")).unwrap();
         std::fs::write(
             &manifest,
             template.replace("@APP_VERSION@", &parts.join(".")),
@@ -96,7 +97,7 @@ END
         );
         println!("cargo:rustc-link-arg-bin=stutter-watch={}", res.display());
     }
-    println!("cargo:rerun-if-changed=app.manifest");
+    println!("cargo:rerun-if-changed=packaging/windows/app.manifest");
     println!("cargo:rerun-if-changed=assets/app.ico");
     println!("cargo:rerun-if-changed=assets/product-name.txt");
 }

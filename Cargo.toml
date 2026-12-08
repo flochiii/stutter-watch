@@ -3,11 +3,11 @@ name = "stutter-watch"
 version = "0.6.21"
 edition = "2024"
 rust-version = "1.97"
-description = "Cross-platform stutter recorder with local charts, protected incident captures, and system telemetry"
+description = "24/7 stutter flight recorder, hook-free FPS HUD, and frame-time analyzer for Windows, Linux, and Android"
 license = "GPL-3.0-only"
 repository = "https://github.com/flochiii/stutter-watch"
 readme = "README.md"
-keywords = ["diagnostics", "frametime", "latency", "linux", "windows"]
+keywords = ["stutter", "frametime", "etw", "fps", "latency"]
 categories = ["gui", "development-tools::profiling", "command-line-utilities"]
 
 [workspace]
