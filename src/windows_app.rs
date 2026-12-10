@@ -691,8 +691,8 @@ fn run(
             let sample =
                 Arc::new(sources.collect(start, tick.duration_since(last).as_millis() as u64));
             last = tick;
-            let is_non_game =
-                stutter_watch::dashboard::is_non_game_app(sample.foreground.program.as_str());
+            let app_kind =
+                stutter_watch::dashboard::classify_app(sample.foreground.program.as_str());
             let gpu_pct = sample
                 .gpu
                 .adapters
@@ -701,10 +701,14 @@ fn run(
                 .max_by(f64::total_cmp);
             let game_active = game_tracker.update(
                 sample.ts_ms,
-                sample.frames.fps,
-                gpu_pct,
-                sample.foreground.fullscreen,
-                is_non_game,
+                stutter_watch::dashboard::Platform::Windows,
+                app_kind,
+                &stutter_watch::dashboard::Signals {
+                    fps: sample.frames.fps,
+                    gpu_pct,
+                    fullscreen: sample.foreground.fullscreen,
+                    listed: false,
+                },
             );
             {
                 let mut d = dashboard.lock().unwrap_or_else(|p| p.into_inner());

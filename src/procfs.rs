@@ -1,11 +1,283 @@
 //! Read-only Linux counters. Parsers accept explicit roots for deterministic fixtures.
 use crate::{config::Config, model::*};
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 #[path = "linux/sensors.rs"]
 mod sensors;
 #[cfg(target_os = "linux")]
 #[path = "linux/taskstats.rs"]
 mod taskstats;
+
+/// Resolves a Linux process executable/comm name from `/proc/<pid>/cmdline` (preferred,
+/// because `/proc/<pid>/comm` is truncated to 15 bytes by the kernel) or `/proc/<pid>/comm`.
+pub fn process_program_from_proc(root: &Path, pid: u32) -> Option<String> {
+    if pid == 0 {
+        return None;
+    }
+    let dir = root.join(pid.to_string());
+    if let Ok(bytes) = std::fs::read(dir.join("cmdline")) {
+        let first = bytes.split(|&b| b == 0).next().unwrap_or_default();
+        let arg0 = String::from_utf8_lossy(first);
+        let base = arg0.trim().rsplit(['/', '\\']).next().unwrap_or("").trim();
+        if !base.is_empty() {
+            return Some(base.to_string());
+        }
+    }
+    if let Ok(comm) = std::fs::read_to_string(dir.join("comm")) {
+        let name = comm.trim();
+        if !name.is_empty() {
+            return Some(name.to_string());
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+mod x11_foreground {
+    use super::process_program_from_proc;
+    use crate::model::{Foreground, SourceStatus};
+    use std::path::Path;
+    use x11rb::{
+        connection::Connection,
+        protocol::xproto::{Atom, AtomEnum, ConnectionExt},
+        rust_connection::RustConnection,
+    };
+
+    #[derive(Default)]
+    pub struct Collector {
+        conn: Option<ConnectionState>,
+    }
+
+    struct ConnectionState {
+        conn: RustConnection,
+        root: u32,
+        net_active_window: Atom,
+        net_wm_pid: Atom,
+        net_wm_state: Atom,
+        net_wm_state_fullscreen: Atom,
+    }
+
+    fn is_wayland_session() -> bool {
+        std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
+            || std::env::var("XDG_SESSION_TYPE").is_ok_and(|v| v.eq_ignore_ascii_case("wayland"))
+    }
+
+    fn connect() -> Option<ConnectionState> {
+        let (conn, screen) = x11rb::connect(None).ok()?;
+        let root = conn.setup().roots.get(screen)?.root;
+        let net_active_window = conn
+            .intern_atom(false, b"_NET_ACTIVE_WINDOW")
+            .ok()?
+            .reply()
+            .ok()?
+            .atom;
+        let net_wm_pid = conn
+            .intern_atom(false, b"_NET_WM_PID")
+            .ok()?
+            .reply()
+            .ok()?
+            .atom;
+        let net_wm_state = conn
+            .intern_atom(false, b"_NET_WM_STATE")
+            .ok()?
+            .reply()
+            .ok()?
+            .atom;
+        let net_wm_state_fullscreen = conn
+            .intern_atom(false, b"_NET_WM_STATE_FULLSCREEN")
+            .ok()?
+            .reply()
+            .ok()?
+            .atom;
+        Some(ConnectionState {
+            conn,
+            root,
+            net_active_window,
+            net_wm_pid,
+            net_wm_state,
+            net_wm_state_fullscreen,
+        })
+    }
+
+    impl Collector {
+        pub fn collect(&mut self, proc_root: &Path) -> (Foreground, SourceStatus) {
+            if is_wayland_session() {
+                self.conn = None;
+                return (
+                    Foreground::default(),
+                    SourceStatus {
+                        available: false,
+                        reason: "wayland_active_window_unavailable".into(),
+                        partial: false,
+                    },
+                );
+            }
+            if std::env::var_os("DISPLAY").is_none_or(|v| v.is_empty()) {
+                self.conn = None;
+                return (
+                    Foreground::default(),
+                    SourceStatus {
+                        available: false,
+                        reason: "x11_display_unavailable".into(),
+                        partial: false,
+                    },
+                );
+            }
+            if self.conn.is_none() {
+                self.conn = connect();
+            }
+            let Some(state) = self.conn.as_ref() else {
+                return (
+                    Foreground::default(),
+                    SourceStatus {
+                        available: false,
+                        reason: "x11_connect_failed".into(),
+                        partial: false,
+                    },
+                );
+            };
+            let Ok(active_cookie) = state.conn.get_property(
+                false,
+                state.root,
+                state.net_active_window,
+                AtomEnum::WINDOW,
+                0,
+                1,
+            ) else {
+                self.conn = None;
+                return (
+                    Foreground::default(),
+                    SourceStatus {
+                        available: false,
+                        reason: "x11_property_query_failed".into(),
+                        partial: false,
+                    },
+                );
+            };
+            let Ok(active_reply) = active_cookie.reply() else {
+                self.conn = None;
+                return (
+                    Foreground::default(),
+                    SourceStatus {
+                        available: false,
+                        reason: "x11_reply_failed".into(),
+                        partial: false,
+                    },
+                );
+            };
+            let Some(win) = active_reply
+                .value32()
+                .and_then(|mut it| it.next())
+                .filter(|&w| w != 0)
+            else {
+                return (
+                    Foreground::default(),
+                    SourceStatus {
+                        available: false,
+                        reason: "x11_no_active_window".into(),
+                        partial: false,
+                    },
+                );
+            };
+            let pid_cookie = match state.conn.get_property(
+                false,
+                win,
+                state.net_wm_pid,
+                AtomEnum::CARDINAL,
+                0,
+                1,
+            ) {
+                Ok(cookie) => cookie,
+                Err(_) => {
+                    return (
+                        Foreground::default(),
+                        SourceStatus {
+                            available: false,
+                            reason: "x11_property_query_failed".into(),
+                            partial: false,
+                        },
+                    );
+                }
+            };
+            let pid_reply = match pid_cookie.reply() {
+                Ok(reply) => reply,
+                Err(_) => {
+                    return (
+                        Foreground::default(),
+                        SourceStatus {
+                            available: false,
+                            reason: "x11_reply_failed".into(),
+                            partial: false,
+                        },
+                    );
+                }
+            };
+            let Some(pid) = pid_reply
+                .value32()
+                .and_then(|mut it| it.next())
+                .filter(|&p| p != 0)
+            else {
+                return (
+                    Foreground {
+                        hwnd: u64::from(win),
+                        ..Default::default()
+                    },
+                    SourceStatus {
+                        available: false,
+                        reason: "x11_pid_unavailable".into(),
+                        partial: false,
+                    },
+                );
+            };
+            let Some(program) = process_program_from_proc(proc_root, pid) else {
+                return (
+                    Foreground {
+                        hwnd: u64::from(win),
+                        pid,
+                        ..Default::default()
+                    },
+                    SourceStatus {
+                        available: false,
+                        reason: "proc_program_unavailable".into(),
+                        partial: false,
+                    },
+                );
+            };
+            let (fullscreen, partial, reason) = match state
+                .conn
+                .get_property(false, win, state.net_wm_state, AtomEnum::ATOM, 0, 64)
+                .ok()
+                .and_then(|cookie| cookie.reply().ok())
+            {
+                Some(reply) if reply.type_ != 0 => (
+                    reply
+                        .value32()
+                        .is_some_and(|mut it| it.any(|atom| atom == state.net_wm_state_fullscreen)),
+                    false,
+                    String::new(),
+                ),
+                Some(_) => (false, false, String::new()),
+                None => (false, true, "x11_wm_state_unavailable".into()),
+            };
+            (
+                Foreground {
+                    hwnd: u64::from(win),
+                    pid,
+                    program,
+                    fullscreen,
+                    ..Default::default()
+                },
+                SourceStatus {
+                    available: true,
+                    reason,
+                    partial,
+                },
+            )
+        }
+    }
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct CpuTicks {
@@ -215,6 +487,8 @@ pub struct Procfs {
     own_previous: Option<(u64, u64)>,
     #[cfg(target_os = "linux")]
     task_delays: taskstats::Collector,
+    #[cfg(target_os = "linux")]
+    foreground: x11_foreground::Collector,
 }
 impl Procfs {
     pub fn new(root: PathBuf, sys: PathBuf, ticks: u64, pages: u64) -> Self {
@@ -230,6 +504,8 @@ impl Procfs {
             own_previous: None,
             #[cfg(target_os = "linux")]
             task_delays: taskstats::Collector::default(),
+            #[cfg(target_os = "linux")]
+            foreground: x11_foreground::Collector::default(),
         }
     }
     pub fn collect(&mut self, c: &Config, elapsed_ms: u64, interval_ms: u64) -> Sample {
@@ -508,6 +784,23 @@ impl Procfs {
                 },
             );
         }
+        #[cfg(target_os = "linux")]
+        {
+            let (fg, fg_status) = self.foreground.collect(&self.root);
+            s.foreground = fg;
+            s.source_status.insert("foreground".into(), fg_status);
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            s.source_status.insert(
+                "foreground".into(),
+                SourceStatus {
+                    available: false,
+                    reason: "linux_platform_source".into(),
+                    partial: false,
+                },
+            );
+        }
         for (name, available) in [
             ("cpu_total", s.cpu.usage_pct.is_some()),
             ("memory", s.memory.total_bytes > 0),
@@ -590,5 +883,50 @@ mod tests {
         assert_eq!(d.queue, Some(0.5));
         assert!(d.write_latency_ms.is_none());
         assert!(disk_delta("disk", &b, &a, 500).read_mb_sec.is_none());
+    }
+    #[test]
+    fn process_program_from_proc_reads_comm_and_cmdline_without_panicking() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_dir = dir.path().join("1234");
+        std::fs::create_dir_all(&pid_dir).unwrap();
+        std::fs::write(pid_dir.join("comm"), "cs2\n").unwrap();
+        assert_eq!(
+            process_program_from_proc(dir.path(), 1234),
+            Some("cs2".to_string())
+        );
+
+        // Fallback to cmdline argv[0] basename when comm is empty.
+        let pid2_dir = dir.path().join("5678");
+        std::fs::create_dir_all(&pid2_dir).unwrap();
+        std::fs::write(pid2_dir.join("comm"), "\n").unwrap();
+        std::fs::write(
+            pid2_dir.join("cmdline"),
+            b"/opt/games/cyberpunk2077\0--flag\0",
+        )
+        .unwrap();
+        assert_eq!(
+            process_program_from_proc(dir.path(), 5678),
+            Some("cyberpunk2077".to_string())
+        );
+
+        // Missing or zero PID returns None (Unknown) without panicking.
+        assert_eq!(process_program_from_proc(dir.path(), 9999), None);
+        assert_eq!(process_program_from_proc(dir.path(), 0), None);
+    }
+
+    #[test]
+    fn process_program_prefers_cmdline_over_truncated_comm() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_dir = dir.path().join("4321");
+        std::fs::create_dir_all(&pid_dir).unwrap();
+        std::fs::write(pid_dir.join("comm"), "telegram-deskto\n").unwrap();
+        std::fs::write(pid_dir.join("cmdline"), b"/usr/bin/telegram-desktop\0").unwrap();
+
+        let program = process_program_from_proc(dir.path(), 4321).unwrap();
+        assert_eq!(program, "telegram-desktop");
+        assert_eq!(
+            crate::dashboard::classify_app(&program),
+            crate::dashboard::AppKind::NonGame
+        );
     }
 }

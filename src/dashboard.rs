@@ -370,7 +370,14 @@ pub fn envelope(
         .collect()
 }
 
-pub fn is_non_game_app(program: &str) -> bool {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppKind {
+    NonGame,
+    Unknown,
+    Candidate,
+}
+
+pub fn classify_app(program: &str) -> AppKind {
     let name = program
         .rsplit(['\\', '/'])
         .next()
@@ -379,9 +386,9 @@ pub fn is_non_game_app(program: &str) -> bool {
         .to_ascii_lowercase();
     let stem = name.strip_suffix(".exe").unwrap_or(&name);
     if stem.is_empty() {
-        return true;
+        return AppKind::Unknown;
     }
-    matches!(
+    let known_non_game = matches!(
         stem,
         "explorer"
             | "dwm"
@@ -410,6 +417,7 @@ pub fn is_non_game_app(program: &str) -> bool {
             | "slack"
             | "discord"
             | "telegram"
+            | "telegram-desktop"
             | "skype"
             | "chrome"
             | "msedge"
@@ -432,7 +440,76 @@ pub fn is_non_game_app(program: &str) -> bool {
             | "notion"
             | "notepad"
             | "notepad++"
-    )
+    );
+    if known_non_game {
+        AppKind::NonGame
+    } else {
+        AppKind::Candidate
+    }
+}
+
+pub fn is_non_game_app(program: &str) -> bool {
+    classify_app(program) == AppKind::NonGame
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Platform {
+    Windows,
+    Linux,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Signals {
+    pub fps: Option<f64>,
+    pub gpu_pct: Option<f64>,
+    pub fullscreen: bool,
+    pub listed: bool,
+}
+
+const MIN_RENDER_FPS: f64 = 20.0;
+const MIN_RENDER_GPU_PCT: f64 = 20.0;
+
+fn is_rendering(app_kind: AppKind, platform: Platform, s: &Signals) -> bool {
+    if s.listed {
+        return true;
+    }
+    let has_fps = s.fps.is_some_and(|v| v.is_finite() && v >= MIN_RENDER_FPS);
+    let has_gpu = s
+        .gpu_pct
+        .is_some_and(|g| g.is_finite() && g >= MIN_RENDER_GPU_PCT);
+    let (activity, other_positive) = match platform {
+        Platform::Windows => (has_fps, has_gpu),
+        Platform::Linux => (has_gpu, false),
+    };
+    match app_kind {
+        AppKind::NonGame => false,
+        AppKind::Candidate => activity && (s.fullscreen || other_positive),
+        AppKind::Unknown => activity && s.fullscreen,
+    }
+}
+
+/// Returns the user-facing `auto_show_limit` reason for the foreground source, if any.
+pub fn auto_show_limit_reason(status: Option<&SourceStatus>) -> Option<String> {
+    match status {
+        None => Some("foreground_unavailable".into()),
+        Some(s) if !s.available => Some(
+            if s.reason.is_empty() {
+                "foreground_unavailable"
+            } else {
+                s.reason.as_str()
+            }
+            .into(),
+        ),
+        Some(s) if s.partial => Some(
+            if s.reason.is_empty() {
+                "x11_wm_state_unavailable"
+            } else {
+                s.reason.as_str()
+            }
+            .into(),
+        ),
+        Some(_) => None,
+    }
 }
 
 /// Hysteresis tracker that detects active 3D rendering so telemetry boosts to high-rate mode.
@@ -444,17 +521,7 @@ pub struct GameActivityTracker {
 }
 
 impl GameActivityTracker {
-    pub fn update(
-        &mut self,
-        now_ms: u64,
-        fps: Option<f64>,
-        gpu_pct: Option<f64>,
-        fullscreen: bool,
-        is_non_game: bool,
-    ) -> bool {
-        let rendering = !is_non_game
-            && fps.is_some_and(|v| v.is_finite() && v >= 20.0)
-            && (fullscreen || gpu_pct.is_some_and(|g| g >= 20.0));
+    fn apply_hysteresis(&mut self, now_ms: u64, rendering: bool) -> bool {
         if rendering {
             self.idle_since_ms = None;
             let start = *self.active_since_ms.get_or_insert(now_ms);
@@ -471,6 +538,17 @@ impl GameActivityTracker {
             }
         }
         self.game_active
+    }
+
+    pub fn update(
+        &mut self,
+        now_ms: u64,
+        platform: Platform,
+        app_kind: AppKind,
+        signals: &Signals,
+    ) -> bool {
+        let rendering = is_rendering(app_kind, platform, signals);
+        self.apply_hysteresis(now_ms, rendering)
     }
 
     pub fn effective_sample_ms(&self, config: &Config) -> u64 {
@@ -500,13 +578,362 @@ mod tests {
 
         let mut tracker = GameActivityTracker::default();
         let config = Config::default();
-        assert!(!tracker.update(0, Some(120.0), Some(80.0), true, true));
-        assert!(!tracker.update(100, Some(120.0), Some(5.0), false, false));
-        assert!(!tracker.update(200, Some(120.0), Some(45.0), false, false));
-        assert!(tracker.update(750, Some(120.0), Some(45.0), false, false));
+        assert!(!tracker.update(
+            0,
+            Platform::Windows,
+            AppKind::NonGame,
+            &Signals {
+                fps: Some(120.0),
+                gpu_pct: Some(80.0),
+                fullscreen: true,
+                listed: false,
+            },
+        ));
+        assert!(!tracker.update(
+            100,
+            Platform::Windows,
+            AppKind::Candidate,
+            &Signals {
+                fps: Some(120.0),
+                gpu_pct: Some(5.0),
+                fullscreen: false,
+                listed: false,
+            },
+        ));
+        assert!(!tracker.update(
+            200,
+            Platform::Windows,
+            AppKind::Candidate,
+            &Signals {
+                fps: Some(120.0),
+                gpu_pct: Some(45.0),
+                fullscreen: false,
+                listed: false,
+            },
+        ));
+        assert!(tracker.update(
+            750,
+            Platform::Windows,
+            AppKind::Candidate,
+            &Signals {
+                fps: Some(120.0),
+                gpu_pct: Some(45.0),
+                fullscreen: false,
+                listed: false,
+            },
+        ));
         assert_eq!(tracker.effective_sample_ms(&config), 100);
-        assert!(tracker.update(1_200, Some(0.0), Some(0.0), false, false));
-        assert!(!tracker.update(2_800, Some(0.0), Some(0.0), false, false));
+        assert!(tracker.update(
+            1_200,
+            Platform::Windows,
+            AppKind::Candidate,
+            &Signals {
+                fps: Some(0.0),
+                gpu_pct: Some(0.0),
+                fullscreen: false,
+                listed: false,
+            },
+        ));
+        assert!(!tracker.update(
+            2_800,
+            Platform::Windows,
+            AppKind::Candidate,
+            &Signals {
+                fps: Some(0.0),
+                gpu_pct: Some(0.0),
+                fullscreen: false,
+                listed: false,
+            },
+        ));
         assert_eq!(tracker.effective_sample_ms(&config), 500);
+    }
+
+    #[test]
+    fn empty_program_is_unknown_not_non_game() {
+        assert_eq!(classify_app(""), AppKind::Unknown);
+        assert_eq!(classify_app("   "), AppKind::Unknown);
+        assert!(!is_non_game_app(""));
+        assert!(!is_non_game_app("   "));
+        assert_eq!(classify_app("chrome"), AppKind::NonGame);
+        assert_eq!(classify_app("cs2"), AppKind::Candidate);
+    }
+
+    #[test]
+    fn linux_signals_matrix_and_hysteresis() {
+        // Candidate + gpu=60 + fullscreen=true -> true (with hysteresis)
+        let mut tracker = GameActivityTracker::default();
+        let cand_fs = Signals {
+            fps: None,
+            gpu_pct: Some(60.0),
+            fullscreen: true,
+            listed: false,
+        };
+        assert!(!tracker.update(0, Platform::Linux, classify_app("cs2"), &cand_fs));
+        assert!(tracker.update(550, Platform::Linux, classify_app("cs2"), &cand_fs));
+        // Exit hysteresis: still active before 1500 ms of idle.
+        let idle = Signals {
+            fps: None,
+            gpu_pct: Some(5.0),
+            fullscreen: false,
+            listed: false,
+        };
+        assert!(tracker.update(1_000, Platform::Linux, classify_app("cs2"), &idle));
+        assert!(!tracker.update(2_600, Platform::Linux, classify_app("cs2"), &idle));
+
+        // Candidate + gpu=60 + fullscreen=false -> false
+        let mut cand_win = GameActivityTracker::default();
+        let s_cand_win = Signals {
+            fps: None,
+            gpu_pct: Some(60.0),
+            fullscreen: false,
+            listed: false,
+        };
+        assert!(!cand_win.update(0, Platform::Linux, AppKind::Candidate, &s_cand_win));
+        assert!(!cand_win.update(600, Platform::Linux, AppKind::Candidate, &s_cand_win));
+
+        // Unknown + gpu=60 + fullscreen=true -> true
+        let mut unk_fs = GameActivityTracker::default();
+        let s_unk_fs = Signals {
+            fps: None,
+            gpu_pct: Some(60.0),
+            fullscreen: true,
+            listed: false,
+        };
+        assert!(!unk_fs.update(0, Platform::Linux, AppKind::Unknown, &s_unk_fs));
+        assert!(unk_fs.update(550, Platform::Linux, AppKind::Unknown, &s_unk_fs));
+
+        // Unknown + gpu=60 + fullscreen=false -> false
+        let mut unk_win = GameActivityTracker::default();
+        let s_unk_win = Signals {
+            fps: None,
+            gpu_pct: Some(60.0),
+            fullscreen: false,
+            listed: false,
+        };
+        assert!(!unk_win.update(0, Platform::Linux, AppKind::Unknown, &s_unk_win));
+        assert!(!unk_win.update(600, Platform::Linux, AppKind::Unknown, &s_unk_win));
+
+        // Candidate + gpu=None + fullscreen=true -> false
+        let mut cand_no_gpu = GameActivityTracker::default();
+        let s_cand_no_gpu = Signals {
+            fps: None,
+            gpu_pct: None,
+            fullscreen: true,
+            listed: false,
+        };
+        assert!(!cand_no_gpu.update(0, Platform::Linux, AppKind::Candidate, &s_cand_no_gpu));
+        assert!(!cand_no_gpu.update(600, Platform::Linux, AppKind::Candidate, &s_cand_no_gpu));
+
+        // Known non-game app stays inactive even under heavy GPU load in fullscreen.
+        let mut chrome = GameActivityTracker::default();
+        assert!(!chrome.update(
+            0,
+            Platform::Linux,
+            classify_app("chrome"),
+            &Signals {
+                fps: None,
+                gpu_pct: Some(90.0),
+                fullscreen: true,
+                listed: false,
+            },
+        ));
+        assert!(!chrome.update(
+            1_000,
+            Platform::Linux,
+            classify_app("chrome"),
+            &Signals {
+                fps: None,
+                gpu_pct: Some(90.0),
+                fullscreen: true,
+                listed: false,
+            },
+        ));
+    }
+
+    #[test]
+    fn windows_signals_matrix_and_non_finite_safety() {
+        // Candidate + fps=60 + gpu=None + fullscreen=true -> true
+        let mut cand_fs = GameActivityTracker::default();
+        let s_cand_fs = Signals {
+            fps: Some(60.0),
+            gpu_pct: None,
+            fullscreen: true,
+            listed: false,
+        };
+        assert!(!cand_fs.update(0, Platform::Windows, AppKind::Candidate, &s_cand_fs));
+        assert!(cand_fs.update(550, Platform::Windows, AppKind::Candidate, &s_cand_fs));
+
+        // Candidate + fps=None + gpu=90 + fullscreen=true -> false (no activity)
+        let mut cand_no_fps = GameActivityTracker::default();
+        let s_cand_no_fps = Signals {
+            fps: None,
+            gpu_pct: Some(90.0),
+            fullscreen: true,
+            listed: false,
+        };
+        assert!(!cand_no_fps.update(0, Platform::Windows, AppKind::Candidate, &s_cand_no_fps));
+        assert!(!cand_no_fps.update(600, Platform::Windows, AppKind::Candidate, &s_cand_no_fps));
+
+        // Unknown + fps=60 + fullscreen=true -> true (conscious risk, option a)
+        let mut unk_fs = GameActivityTracker::default();
+        let s_unk_fs = Signals {
+            fps: Some(60.0),
+            gpu_pct: None,
+            fullscreen: true,
+            listed: false,
+        };
+        assert!(!unk_fs.update(0, Platform::Windows, AppKind::Unknown, &s_unk_fs));
+        assert!(unk_fs.update(550, Platform::Windows, AppKind::Unknown, &s_unk_fs));
+
+        // Unknown + fps=60 + fullscreen=false + gpu=80 -> false
+        let mut unk_win = GameActivityTracker::default();
+        let s_unk_win = Signals {
+            fps: Some(60.0),
+            gpu_pct: Some(80.0),
+            fullscreen: false,
+            listed: false,
+        };
+        assert!(!unk_win.update(0, Platform::Windows, AppKind::Unknown, &s_unk_win));
+        assert!(!unk_win.update(600, Platform::Windows, AppKind::Unknown, &s_unk_win));
+
+        // NaN / Infinity do not trigger rendering on either platform.
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(!is_rendering(
+                AppKind::Candidate,
+                Platform::Windows,
+                &Signals {
+                    fps: Some(bad),
+                    gpu_pct: Some(bad),
+                    fullscreen: true,
+                    listed: false,
+                },
+            ));
+            assert!(!is_rendering(
+                AppKind::Candidate,
+                Platform::Linux,
+                &Signals {
+                    fps: None,
+                    gpu_pct: Some(bad),
+                    fullscreen: true,
+                    listed: false,
+                },
+            ));
+        }
+    }
+
+    #[test]
+    fn listed_overrides_non_game_and_linux_candidate_matches_unknown() {
+        // Manual game list overrides NonGame heuristic even with all other signals off.
+        assert!(is_rendering(
+            AppKind::NonGame,
+            Platform::Linux,
+            &Signals {
+                fps: None,
+                gpu_pct: None,
+                fullscreen: false,
+                listed: true,
+            },
+        ));
+        assert!(is_rendering(
+            AppKind::NonGame,
+            Platform::Windows,
+            &Signals {
+                fps: None,
+                gpu_pct: None,
+                fullscreen: false,
+                listed: true,
+            },
+        ));
+
+        // Listed Candidate without fullscreen or GPU still counts as rendering.
+        assert!(is_rendering(
+            AppKind::Candidate,
+            Platform::Linux,
+            &Signals {
+                fps: None,
+                gpu_pct: None,
+                fullscreen: false,
+                listed: true,
+            },
+        ));
+
+        // On Linux, Candidate without fullscreen is false (same as Unknown).
+        assert!(!is_rendering(
+            AppKind::Candidate,
+            Platform::Linux,
+            &Signals {
+                fps: None,
+                gpu_pct: Some(60.0),
+                fullscreen: false,
+                listed: false,
+            },
+        ));
+
+        // On Linux, Unknown with gpu=60 and fullscreen=true is true.
+        assert!(is_rendering(
+            AppKind::Unknown,
+            Platform::Linux,
+            &Signals {
+                fps: None,
+                gpu_pct: Some(60.0),
+                fullscreen: true,
+                listed: false,
+            },
+        ));
+    }
+
+    #[test]
+    fn auto_show_limit_reason_covers_missing_unavailable_partial_and_ok() {
+        assert_eq!(
+            auto_show_limit_reason(None).as_deref(),
+            Some("foreground_unavailable")
+        );
+
+        let unavailable_named = SourceStatus {
+            available: false,
+            reason: "wayland_active_window_unavailable".into(),
+            partial: false,
+        };
+        assert_eq!(
+            auto_show_limit_reason(Some(&unavailable_named)).as_deref(),
+            Some("wayland_active_window_unavailable")
+        );
+
+        let unavailable_empty = SourceStatus {
+            available: false,
+            reason: String::new(),
+            partial: false,
+        };
+        assert_eq!(
+            auto_show_limit_reason(Some(&unavailable_empty)).as_deref(),
+            Some("foreground_unavailable")
+        );
+
+        let partial_named = SourceStatus {
+            available: true,
+            reason: "x11_wm_state_unavailable".into(),
+            partial: true,
+        };
+        assert_eq!(
+            auto_show_limit_reason(Some(&partial_named)).as_deref(),
+            Some("x11_wm_state_unavailable")
+        );
+
+        let partial_empty = SourceStatus {
+            available: true,
+            reason: String::new(),
+            partial: true,
+        };
+        assert_eq!(
+            auto_show_limit_reason(Some(&partial_empty)).as_deref(),
+            Some("x11_wm_state_unavailable")
+        );
+
+        let ok = SourceStatus {
+            available: true,
+            reason: String::new(),
+            partial: false,
+        };
+        assert_eq!(auto_show_limit_reason(Some(&ok)), None);
     }
 }

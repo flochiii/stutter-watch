@@ -124,6 +124,7 @@ pub fn run(config: Config, path: &Path, seconds: Option<u64>, no_tray: bool) -> 
     let mut batch = Vec::new();
     let mut count = 0usize;
     let mut paused = false;
+    let mut game_tracker = stutter_watch::dashboard::GameActivityTracker::default();
     store.append(Record::Session {
         ts_ms: now_ms(),
         version: env!("CARGO_PKG_VERSION").into(),
@@ -199,8 +200,7 @@ pub fn run(config: Config, path: &Path, seconds: Option<u64>, no_tray: bool) -> 
             })();
             let _ = reply.send(result);
         }
-        let mut next_sleep_ms = c.sample_ms;
-        if !paused {
+        let next_sleep_ms = if !paused {
             let wall = now_ms();
             let interval = wall.saturating_sub(previous);
             previous = wall;
@@ -236,35 +236,26 @@ pub fn run(config: Config, path: &Path, seconds: Option<u64>, no_tray: bool) -> 
             snapshot.recording = store.status();
             snapshot.config = c.clone();
             snapshot.paused = paused;
-            let active_gpu = sample
+            let gpu_pct = sample
                 .gpu
                 .adapters
                 .iter()
                 .filter_map(|a| a.usage_pct)
-                .any(|u| u >= 25.0);
-            let is_non_game = stutter_watch::dashboard::is_non_game_app(&sample.foreground.program);
-            let game_now = !is_non_game
-                && (active_gpu
-                    || (sample.foreground.fullscreen
-                        && sample.frames.fps.is_some_and(|f| f >= 20.0)));
+                .filter(|u| u.is_finite())
+                .max_by(f64::total_cmp);
+            let game_now = update_linux_game_activity(
+                &mut game_tracker,
+                &sample,
+                gpu_pct,
+                &mut snapshot.integrations,
+            );
             snapshot.game_active = game_now;
-            next_sleep_ms = match c.collection.rate_mode {
-                stutter_watch::config::RateMode::Standard => c.sample_ms,
-                stutter_watch::config::RateMode::High => {
-                    c.collection.game_sample_ms.min(c.sample_ms)
-                }
-                stutter_watch::config::RateMode::AutoGame => {
-                    if game_now {
-                        c.collection.game_sample_ms.min(c.sample_ms)
-                    } else {
-                        c.sample_ms
-                    }
-                }
-            };
+            game_tracker.effective_sample_ms(&c)
         } else {
             shared.lock().unwrap_or_else(|p| p.into_inner()).paused = true;
             previous = now_ms();
-        }
+            c.sample_ms
+        };
         if batch.len() >= 64 || flush.elapsed() >= Duration::from_secs(c.flush_seconds) {
             store.samples(std::mem::take(&mut batch));
             flush = Instant::now();
@@ -388,6 +379,40 @@ fn summary_points(s: &Summary, c: &Config) -> Vec<Point> {
     points
 }
 
+fn update_linux_game_activity(
+    tracker: &mut stutter_watch::dashboard::GameActivityTracker,
+    sample: &Sample,
+    gpu_pct: Option<f64>,
+    integrations: &mut std::collections::BTreeMap<String, String>,
+) -> bool {
+    let fg_status = sample.source_status.get("foreground");
+    let fg_available = fg_status.is_some_and(|s| s.available);
+    let app_kind = if fg_available {
+        stutter_watch::dashboard::classify_app(&sample.foreground.program)
+    } else {
+        stutter_watch::dashboard::AppKind::Unknown
+    };
+    match stutter_watch::dashboard::auto_show_limit_reason(fg_status) {
+        Some(reason) => {
+            integrations.insert("auto_show_limit".into(), reason);
+        }
+        None => {
+            integrations.remove("auto_show_limit");
+        }
+    }
+    tracker.update(
+        sample.ts_ms,
+        stutter_watch::dashboard::Platform::Linux,
+        app_kind,
+        &stutter_watch::dashboard::Signals {
+            fps: sample.frames.fps,
+            gpu_pct,
+            fullscreen: sample.foreground.fullscreen,
+            listed: false,
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -426,5 +451,74 @@ mod tests {
         assert!(points.iter().any(|p| p.ts == 3_000
             && p.values[6] == Some(8.0)
             && p.alerts & stutter_watch::assessment::IO_STALL != 0));
+    }
+
+    #[test]
+    fn foreground_unavailable_forces_unknown_and_records_reason() {
+        let mut tracker = stutter_watch::dashboard::GameActivityTracker::default();
+        let mut integrations = std::collections::BTreeMap::new();
+        let mut sample = Sample {
+            ts_ms: 0,
+            foreground: Foreground {
+                program: String::new(),
+                fullscreen: false,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        sample.source_status.insert(
+            "foreground".into(),
+            SourceStatus {
+                available: false,
+                reason: "wayland_active_window_unavailable".into(),
+                partial: false,
+            },
+        );
+        assert!(!update_linux_game_activity(
+            &mut tracker,
+            &sample,
+            Some(40.0),
+            &mut integrations
+        ));
+        sample.ts_ms = 600;
+        assert!(!update_linux_game_activity(
+            &mut tracker,
+            &sample,
+            Some(40.0),
+            &mut integrations
+        ));
+        assert!(!tracker.game_active);
+        assert_eq!(
+            integrations.get("auto_show_limit").map(String::as_str),
+            Some("wayland_active_window_unavailable")
+        );
+
+        // When foreground becomes available with a fullscreen candidate app (fps stays None on Linux),
+        // game_active turns true and the limit note clears.
+        sample.source_status.insert(
+            "foreground".into(),
+            SourceStatus {
+                available: true,
+                reason: String::new(),
+                partial: false,
+            },
+        );
+        sample.foreground.program = "cs2".into();
+        sample.foreground.fullscreen = true;
+        sample.ts_ms = 700;
+        assert!(!update_linux_game_activity(
+            &mut tracker,
+            &sample,
+            Some(40.0),
+            &mut integrations
+        ));
+        sample.ts_ms = 1_250;
+        assert!(update_linux_game_activity(
+            &mut tracker,
+            &sample,
+            Some(40.0),
+            &mut integrations
+        ));
+        assert!(!integrations.contains_key("auto_show_limit"));
     }
 }
