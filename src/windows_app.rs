@@ -109,6 +109,9 @@ pub fn main() -> Result<()> {
         let _ = AttachConsole(ATTACH_PARENT_PROCESS);
     }
     identity::set_process_id();
+    let update_recovery =
+        std::panic::catch_unwind(stutter_watch::updater::recover_pending_update_at_startup)
+            .unwrap_or_else(|_| stutter_watch::updater::UpdateRecoveryReport::panicked());
     let mut cli = Cli::parse();
     if std::env::args_os().len() == 1 {
         portable_launch(&mut cli, &std::env::current_exe()?);
@@ -122,9 +125,12 @@ pub fn main() -> Result<()> {
     }
     if recording {
         startup::begin(&cli.config);
+        if let Some(phase) = update_recovery.summary_phase() {
+            startup::phase(&phase);
+        }
         startup::phase("configuration.loading");
     }
-    let result = execute(cli);
+    let result = execute(cli, &update_recovery);
     if recording {
         match &result {
             Ok(()) => startup::phase("recorder.stopped"),
@@ -139,7 +145,7 @@ fn portable_launch(cli: &mut Cli, executable: &Path) {
     cli.panel = true;
 }
 
-fn execute(cli: Cli) -> Result<()> {
+fn execute(cli: Cli, update_recovery: &stutter_watch::updater::UpdateRecoveryReport) -> Result<()> {
     if let Some(seconds) = cli.self_test {
         ensure!(
             (1..=3600).contains(&seconds),
@@ -260,6 +266,7 @@ fn execute(cli: Cli) -> Result<()> {
                 cli.self_test,
                 cli.boot_trace,
                 cli.panel,
+                update_recovery,
             )
         }
     }
@@ -333,6 +340,7 @@ fn run(
     seconds: Option<u64>,
     boot_trace: bool,
     show_panel: bool,
+    update_recovery: &stutter_watch::updater::UpdateRecoveryReport,
 ) -> Result<()> {
     let _instance = Instance::acquire(config_path)?;
     startup::phase("instance.acquired");
@@ -373,6 +381,7 @@ fn run(
     let mut sources = sources::Sources::new(&config, boot_trace)?;
     stutter_watch::diag_log::init(&config.logs_dir);
     stutter_watch::diag_log::install_panic_hook();
+    update_recovery.log_to_diag();
     stutter_watch::diag_log::info("recorder", "Windows recorder initialized");
     startup::phase("writer.initializing");
     let store = recorder::Recorder::new(&config)?;

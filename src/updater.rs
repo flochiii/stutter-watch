@@ -714,7 +714,12 @@ where
         InstallKind::WindowsPortable => {
             #[cfg(windows)]
             {
-                install_windows_portable(&asset_path, stage_guard.path(), config_path)?;
+                install_windows_portable(
+                    &asset_path,
+                    stage_guard.path(),
+                    config_path,
+                    &info.version,
+                )?;
                 let _ = fs::write(config_path.with_file_name(".reopen-panel"), b"1");
                 stage_guard.disarm();
                 Ok(InstallOutcome::RelaunchedSelf)
@@ -770,8 +775,460 @@ impl Drop for StageDirGuard {
     }
 }
 
+#[cfg(any(windows, test))]
+const UPDATE_RECEIPT_FILE: &str = ".stutter-watch-update.json";
+#[cfg(any(windows, test))]
+const UPDATE_RECEIPT_TEMP_PREFIX: &str = ".stutter-watch-update.json.tmp-";
+#[cfg(any(windows, test))]
+const UPDATE_RECEIPT_SCHEMA_VERSION: u32 = 1;
+
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ReceiptPhase {
+    Staging,
+    Replacing,
+    Done,
+}
+
+#[cfg(any(windows, test))]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct UpdateReceiptEntry {
+    dest: String,
+    backup: Option<String>,
+}
+
+#[cfg(any(windows, test))]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct UpdateReceipt {
+    schema_version: u32,
+    from_version: String,
+    to_version: String,
+    started_ms: u64,
+    phase: ReceiptPhase,
+    entries: Vec<UpdateReceiptEntry>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecoveryLogLevel {
+    Info,
+    Warn,
+    Error,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecoveryLogEntry {
+    pub level: RecoveryLogLevel,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UpdateRecoveryReport {
+    pub restored_count: usize,
+    pub cleaned_count: usize,
+    pub error_count: usize,
+    pub entries: Vec<RecoveryLogEntry>,
+}
+
+impl UpdateRecoveryReport {
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    #[cfg(windows)]
+    pub fn panicked() -> Self {
+        let mut report = Self::default();
+        report.push_error("Update recovery panicked; continuing startup");
+        report
+    }
+
+    #[cfg(windows)]
+    pub fn summary_phase(&self) -> Option<String> {
+        if self.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "updater.recovery:restored={},cleaned={},errors={}",
+            self.restored_count, self.cleaned_count, self.error_count
+        ))
+    }
+
+    #[cfg(windows)]
+    pub fn log_to_diag(&self) {
+        for entry in &self.entries {
+            match entry.level {
+                RecoveryLogLevel::Info => crate::diag_log::info("updater", &entry.message),
+                RecoveryLogLevel::Warn => crate::diag_log::warn("updater", &entry.message),
+                RecoveryLogLevel::Error => crate::diag_log::error("updater", &entry.message),
+            }
+        }
+    }
+
+    #[cfg(any(windows, test))]
+    fn push_info(&mut self, message: impl Into<String>) {
+        self.entries.push(RecoveryLogEntry {
+            level: RecoveryLogLevel::Info,
+            message: message.into(),
+        });
+    }
+
+    #[cfg(any(windows, test))]
+    fn push_warn(&mut self, message: impl Into<String>) {
+        self.entries.push(RecoveryLogEntry {
+            level: RecoveryLogLevel::Warn,
+            message: message.into(),
+        });
+    }
+
+    #[cfg(any(windows, test))]
+    fn push_error(&mut self, message: impl Into<String>) {
+        self.error_count += 1;
+        self.entries.push(RecoveryLogEntry {
+            level: RecoveryLogLevel::Error,
+            message: message.into(),
+        });
+    }
+}
+
+#[cfg(any(windows, test))]
+fn relative_receipt_path(base_dir: &Path, path: &Path) -> Result<String> {
+    let rel = path.strip_prefix(base_dir).with_context(|| {
+        format!(
+            "Update path {} is outside executable directory {}",
+            path.display(),
+            base_dir.display()
+        )
+    })?;
+    let mut parts = Vec::new();
+    for comp in rel.components() {
+        match comp {
+            std::path::Component::Normal(s) => parts.push(s.to_string_lossy().into_owned()),
+            _ => anyhow::bail!(
+                "Unsupported path component in update receipt: {}",
+                rel.display()
+            ),
+        }
+    }
+    ensure!(!parts.is_empty(), "Empty relative path in update receipt");
+    Ok(parts.join("/"))
+}
+
+#[cfg(any(windows, test))]
+fn resolve_receipt_relative_path(base_dir: &Path, rel: &str) -> Result<PathBuf> {
+    ensure!(!rel.is_empty(), "Empty relative path in update receipt");
+    let mut out = base_dir.to_path_buf();
+    let mut count = 0usize;
+    for comp in Path::new(rel).components() {
+        match comp {
+            std::path::Component::Normal(part) => {
+                out.push(part);
+                count += 1;
+            }
+            _ => anyhow::bail!("Unsafe relative path in update receipt: {rel}"),
+        }
+    }
+    ensure!(count > 0, "Empty relative path in update receipt");
+    Ok(out)
+}
+
+#[cfg(any(windows, test))]
+fn write_update_receipt(target_dir: &Path, receipt: &UpdateReceipt) -> Result<()> {
+    write_update_receipt_with(target_dir, receipt, |_| Ok(()))
+}
+
+#[cfg(any(windows, test))]
+fn write_update_receipt_with<F>(
+    target_dir: &Path,
+    receipt: &UpdateReceipt,
+    mut before_rename: F,
+) -> Result<()>
+where
+    F: FnMut(&Path) -> Result<()>,
+{
+    use std::io::Write;
+
+    let json = serde_json::to_vec_pretty(receipt).context("Failed to serialize update receipt")?;
+    let receipt_path = target_dir.join(UPDATE_RECEIPT_FILE);
+
+    for _ in 0..MAX_STAGE_DIR_ATTEMPTS {
+        let tmp_path = target_dir.join(format!("{UPDATE_RECEIPT_TEMP_PREFIX}{}", random_hex(16)?));
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            opts.share_mode(0);
+        }
+        match opts.open(&tmp_path) {
+            Ok(mut file) => {
+                let write_res = (|| -> Result<()> {
+                    file.write_all(&json)
+                        .context("Failed to write temporary update receipt")?;
+                    file.flush()
+                        .context("Failed to flush temporary update receipt")?;
+                    file.sync_all()
+                        .context("Failed to sync temporary update receipt")?;
+                    drop(file);
+                    before_rename(&tmp_path)?;
+                    fs::rename(&tmp_path, &receipt_path)
+                        .context("Failed to atomically replace update receipt")?;
+                    Ok(())
+                })();
+                if let Err(err) = write_res {
+                    let _ = fs::remove_file(&tmp_path);
+                    return Err(err);
+                }
+                return Ok(());
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                return Err(err).context("Failed to create temporary update receipt");
+            }
+        }
+    }
+    anyhow::bail!(
+        "Failed to allocate a unique temporary update receipt after {MAX_STAGE_DIR_ATTEMPTS} attempts"
+    );
+}
+
+#[cfg(any(windows, test))]
+fn is_temp_update_artifact_name(name: &str) -> bool {
+    name.starts_with(".stutter-watch-tmp-") || name.starts_with(UPDATE_RECEIPT_TEMP_PREFIX)
+}
+
+#[cfg(any(windows, test))]
+fn is_leftover_backup_artifact_name(name: &str) -> bool {
+    (name.starts_with(".stutter-watch-old-") && name.ends_with(".exe"))
+        || name.starts_with(".stutter-watch-bak-")
+}
+
+#[cfg(any(windows, test))]
+fn cleanup_update_files_matching<P>(dir: &Path, predicate: &P, report: &mut UpdateRecoveryReport)
+where
+    P: Fn(&str) -> bool,
+{
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            if !name_str.eq_ignore_ascii_case("logs") {
+                cleanup_update_files_matching(&path, predicate, report);
+            }
+            continue;
+        }
+        if meta.is_file() && predicate(&name_str) {
+            match fs::remove_file(&path) {
+                Ok(()) => {
+                    report.cleaned_count += 1;
+                    report.push_info(format!("Removed leftover update artifact {name_str}"));
+                }
+                Err(err) => {
+                    report.push_warn(format!(
+                        "Could not remove leftover update artifact {name_str}: {:?}",
+                        err.kind()
+                    ));
+                }
+            }
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+fn cleanup_leftover_update_artifacts(exe_dir: &Path, report: &mut UpdateRecoveryReport) {
+    cleanup_update_files_matching(
+        exe_dir,
+        &|name| is_leftover_backup_artifact_name(name) || is_temp_update_artifact_name(name),
+        report,
+    );
+}
+
+#[cfg(any(windows, test))]
+fn restore_backup_over_dest(bak_path: &Path, dest_path: &Path, dest_dir: &Path) -> Result<()> {
+    match fs::rename(bak_path, dest_path) {
+        Ok(()) => Ok(()),
+        Err(first_err) => {
+            if fs::symlink_metadata(dest_path).is_ok() {
+                let aside_path = allocate_backup_path(dest_dir, false)?;
+                if fs::rename(dest_path, &aside_path).is_ok() {
+                    if let Err(err) = fs::rename(bak_path, dest_path) {
+                        let _ = fs::rename(&aside_path, dest_path);
+                        return Err(err.into());
+                    }
+                    let _ = fs::remove_file(&aside_path);
+                    return Ok(());
+                }
+            }
+            Err(first_err.into())
+        }
+    }
+}
+
 #[cfg(windows)]
-fn install_windows_portable(archive: &Path, stage_dir: &Path, config_path: &Path) -> Result<()> {
+pub fn recover_pending_update_at_startup() -> UpdateRecoveryReport {
+    let exe = match std::env::current_exe() {
+        Ok(path) => path,
+        Err(err) => {
+            let mut report = UpdateRecoveryReport::default();
+            report.push_error(format!(
+                "Update recovery could not resolve current executable: {:?}",
+                err.kind()
+            ));
+            return report;
+        }
+    };
+    let Some(exe_dir) = exe.parent() else {
+        let mut report = UpdateRecoveryReport::default();
+        report.push_error("Update recovery could not resolve executable directory");
+        return report;
+    };
+    recover_pending_update_in_dir(exe_dir)
+}
+
+#[cfg(any(windows, test))]
+fn recover_pending_update_in_dir(exe_dir: &Path) -> UpdateRecoveryReport {
+    let mut report = UpdateRecoveryReport::default();
+    let receipt_path = exe_dir.join(UPDATE_RECEIPT_FILE);
+
+    let receipt_bytes = match fs::read(&receipt_path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            cleanup_leftover_update_artifacts(exe_dir, &mut report);
+            return report;
+        }
+        Err(err) => {
+            report.push_error(format!(
+                "Failed to read update receipt {UPDATE_RECEIPT_FILE}: {:?}",
+                err.kind()
+            ));
+            return report;
+        }
+    };
+
+    let receipt: UpdateReceipt = match serde_json::from_slice(&receipt_bytes) {
+        Ok(parsed) => parsed,
+        Err(err) => {
+            report.push_error(format!("Failed to parse update receipt: {err}"));
+            return report;
+        }
+    };
+
+    if receipt.schema_version != UPDATE_RECEIPT_SCHEMA_VERSION {
+        report.push_warn(format!(
+            "Unsupported update receipt schema_version={}; skipping recovery",
+            receipt.schema_version
+        ));
+        return report;
+    }
+
+    match receipt.phase {
+        ReceiptPhase::Staging => {
+            cleanup_update_files_matching(exe_dir, &is_temp_update_artifact_name, &mut report);
+            if let Err(err) = fs::remove_file(&receipt_path) {
+                report.push_error(format!(
+                    "Failed to remove staging update receipt: {:?}",
+                    err.kind()
+                ));
+            } else {
+                report.push_info(format!(
+                    "Cleaned up interrupted update staging ({} -> {})",
+                    receipt.from_version, receipt.to_version
+                ));
+            }
+        }
+        ReceiptPhase::Replacing => {
+            report.push_warn(format!(
+                "Recovering interrupted update ({} -> {})",
+                receipt.from_version, receipt.to_version
+            ));
+            for entry in receipt.entries.iter().rev() {
+                let dest_path = match resolve_receipt_relative_path(exe_dir, &entry.dest) {
+                    Ok(path) => path,
+                    Err(err) => {
+                        report.push_error(format!("Invalid receipt target path: {err}"));
+                        continue;
+                    }
+                };
+                let dest_parent = dest_path.parent().unwrap_or(exe_dir);
+                let bak_path = match entry.backup.as_deref() {
+                    Some(bak_rel) => match resolve_receipt_relative_path(exe_dir, bak_rel) {
+                        Ok(path) => Some((bak_rel, path)),
+                        Err(err) => {
+                            report.push_error(format!("Invalid receipt backup path: {err}"));
+                            continue;
+                        }
+                    },
+                    None => None,
+                };
+
+                if let Some((bak_rel, bak)) = bak_path
+                    && fs::symlink_metadata(&bak).is_ok()
+                {
+                    match restore_backup_over_dest(&bak, &dest_path, dest_parent) {
+                        Ok(()) => {
+                            report.restored_count += 1;
+                            report.push_info(format!("Restored {} from {bak_rel}", entry.dest));
+                        }
+                        Err(err) => {
+                            report.push_error(format!(
+                                "Failed to restore {} from {bak_rel}: {err}",
+                                entry.dest
+                            ));
+                        }
+                    }
+                } else if fs::symlink_metadata(&dest_path).is_ok() {
+                    report.push_warn(format!(
+                        "Backup missing for {}; keeping existing target",
+                        entry.dest
+                    ));
+                } else {
+                    report.push_error(format!("Both backup and target missing for {}", entry.dest));
+                }
+            }
+            cleanup_update_files_matching(exe_dir, &is_temp_update_artifact_name, &mut report);
+            if let Err(err) = fs::remove_file(&receipt_path) {
+                report.push_error(format!(
+                    "Failed to remove replacing update receipt: {:?}",
+                    err.kind()
+                ));
+            }
+            cleanup_leftover_update_artifacts(exe_dir, &mut report);
+        }
+        ReceiptPhase::Done => {
+            if let Err(err) = fs::remove_file(&receipt_path) {
+                report.push_error(format!(
+                    "Failed to remove completed update receipt: {:?}",
+                    err.kind()
+                ));
+            } else {
+                report.push_info(format!(
+                    "Finalized completed update receipt ({} -> {})",
+                    receipt.from_version, receipt.to_version
+                ));
+            }
+            cleanup_leftover_update_artifacts(exe_dir, &mut report);
+        }
+    }
+
+    report
+}
+
+#[cfg(windows)]
+fn install_windows_portable(
+    archive: &Path,
+    stage_dir: &Path,
+    config_path: &Path,
+    to_version: &str,
+) -> Result<()> {
     use std::os::windows::process::CommandExt;
     let extract_dir = stage_dir.join("extracted");
     fs::create_dir(&extract_dir)?;
@@ -807,20 +1264,117 @@ fn install_windows_portable(archive: &Path, stage_dir: &Path, config_path: &Path
     let probe_old_exe = target_dir.join(format!(".stutter-watch-old-{}.exe", "0".repeat(32)));
     let _ = build_windows_relaunch_spec(pid, &exe, config_path, stage_dir, Some(&probe_old_exe))?;
 
-    let old_exe = copy_portable_payload(&payload_dir, target_dir, &exe)?;
-
-    let spec = build_windows_relaunch_spec(pid, &exe, config_path, stage_dir, old_exe.as_deref())?;
-    let mut cmd = Command::new("powershell.exe");
-    cmd.args(&spec.args)
-        .env_remove("STUTTER_WATCH_OLD_EXE")
-        .creation_flags(0x08000000)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    for (key, val) in &spec.envs {
-        cmd.env(key, val);
+    let mut staged = Vec::new();
+    let mut created_dirs = Vec::new();
+    if let Err(err) = collect_and_stage_portable_payload(
+        &payload_dir,
+        target_dir,
+        &exe,
+        &mut staged,
+        &mut created_dirs,
+    ) {
+        cleanup_staged_and_dirs(&staged, &created_dirs);
+        return Err(err);
     }
-    cmd.spawn()?;
+
+    let entries = staged
+        .iter()
+        .map(|item| {
+            let dest = relative_receipt_path(target_dir, &item.dest_path)?;
+            let backup = item
+                .backup_path
+                .as_deref()
+                .map(|path| relative_receipt_path(target_dir, path))
+                .transpose()?;
+            Ok(UpdateReceiptEntry { dest, backup })
+        })
+        .collect::<Result<Vec<_>>>();
+    let entries = match entries {
+        Ok(entries) => entries,
+        Err(err) => {
+            cleanup_staged_and_dirs(&staged, &created_dirs);
+            return Err(err);
+        }
+    };
+
+    let mut receipt = UpdateReceipt {
+        schema_version: UPDATE_RECEIPT_SCHEMA_VERSION,
+        from_version: env!("CARGO_PKG_VERSION").to_string(),
+        to_version: to_version.to_string(),
+        started_ms: crate::model::now_ms(),
+        phase: ReceiptPhase::Replacing,
+        entries,
+    };
+    if let Err(err) = write_update_receipt(target_dir, &receipt)
+        .context("Aborting update before file replacement: failed to write update receipt")
+    {
+        cleanup_staged_and_dirs(&staged, &created_dirs);
+        return Err(err);
+    }
+
+    let applied_payload =
+        match apply_staged_portable_payload_with(&staged, &created_dirs, |_, _| Ok(())) {
+            Ok(applied) => applied,
+            Err(err) => {
+                let full = format!("{err:#}");
+                if !full.contains("Rollback encountered errors") {
+                    let _ = fs::remove_file(target_dir.join(UPDATE_RECEIPT_FILE));
+                }
+                return Err(err);
+            }
+        };
+
+    receipt.phase = ReceiptPhase::Done;
+    if let Err(err) =
+        write_update_receipt(target_dir, &receipt).context("Failed to finalize update receipt")
+    {
+        let rb_errors = applied_payload.rollback();
+        let _ = fs::remove_file(target_dir.join(UPDATE_RECEIPT_FILE));
+        return if rb_errors.is_empty() {
+            Err(err)
+        } else {
+            Err(err.context(format!(
+                "Rollback encountered errors: {}",
+                rb_errors.join("; ")
+            )))
+        };
+    }
+
+    let spawn_res: Result<()> = (|| {
+        let spec = build_windows_relaunch_spec(
+            pid,
+            &exe,
+            config_path,
+            stage_dir,
+            applied_payload.old_exe.as_deref(),
+        )?;
+        let mut cmd = Command::new("powershell.exe");
+        cmd.args(&spec.args)
+            .env_remove("STUTTER_WATCH_OLD_EXE")
+            .creation_flags(0x08000000)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        for (key, val) in &spec.envs {
+            cmd.env(key, val);
+        }
+        cmd.spawn().context("Failed to spawn PowerShell relaunch")?;
+        Ok(())
+    })();
+    if let Err(err) = spawn_res {
+        let rb_errors = applied_payload.rollback();
+        let _ = fs::remove_file(target_dir.join(UPDATE_RECEIPT_FILE));
+        return if rb_errors.is_empty() {
+            Err(err)
+        } else {
+            Err(err.context(format!(
+                "Rollback encountered errors: {}",
+                rb_errors.join("; ")
+            )))
+        };
+    }
+
+    applied_payload.cleanup_non_exe_backups();
     Ok(())
 }
 
@@ -898,10 +1452,12 @@ fn create_exclusive_temp_copy(src_path: &Path, target_dir: &Path) -> Result<Path
 struct StagedReplacement {
     tmp_path: PathBuf,
     dest_path: PathBuf,
+    backup_path: Option<PathBuf>,
     is_current_exe: bool,
 }
 
 #[cfg(windows)]
+#[derive(Debug)]
 struct AppliedReplacement {
     dest_path: PathBuf,
     backup_path: Option<PathBuf>,
@@ -909,6 +1465,30 @@ struct AppliedReplacement {
 }
 
 #[cfg(windows)]
+#[derive(Debug)]
+struct PortablePayloadApplied {
+    old_exe: Option<PathBuf>,
+    applied: Vec<AppliedReplacement>,
+}
+
+#[cfg(windows)]
+impl PortablePayloadApplied {
+    fn rollback(&self) -> Vec<String> {
+        rollback_applied_replacements(&self.applied)
+    }
+
+    fn cleanup_non_exe_backups(&self) {
+        for entry in &self.applied {
+            if !entry.is_current_exe
+                && let Some(bak) = &entry.backup_path
+            {
+                let _ = fs::remove_file(bak);
+            }
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
 fn allocate_backup_path(dest_dir: &Path, is_current_exe: bool) -> Result<PathBuf> {
     for _ in 0..MAX_STAGE_DIR_ATTEMPTS {
         let candidate = if is_current_exe {
@@ -1010,10 +1590,20 @@ fn collect_and_stage_portable_payload(
         } else if meta.is_file() {
             let (dest_path, is_current_exe) =
                 resolve_portable_file_target(dest_dir, &name, current_exe);
+            let backup_path = match fs::symlink_metadata(&dest_path) {
+                Ok(_) => Some(allocate_backup_path(dest_dir, is_current_exe)?),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+                Err(err) => {
+                    return Err(err).with_context(|| {
+                        format!("Failed to inspect update target {}", dest_path.display())
+                    });
+                }
+            };
             let tmp_path = create_exclusive_temp_copy(&src_path, dest_dir)?;
             staged.push(StagedReplacement {
                 tmp_path,
                 dest_path,
+                backup_path,
                 is_current_exe,
             });
         }
@@ -1021,22 +1611,22 @@ fn collect_and_stage_portable_payload(
     Ok(())
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 fn copy_portable_payload(
     src_dir: &Path,
     dest_dir: &Path,
     current_exe: &Path,
-) -> Result<Option<PathBuf>> {
+) -> Result<PortablePayloadApplied> {
     copy_portable_payload_with(src_dir, dest_dir, current_exe, |_, _| Ok(()))
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 fn copy_portable_payload_with<F>(
     src_dir: &Path,
     dest_dir: &Path,
     current_exe: &Path,
-    mut before_replace: F,
-) -> Result<Option<PathBuf>>
+    before_replace: F,
+) -> Result<PortablePayloadApplied>
 where
     F: FnMut(&Path, usize) -> Result<()>,
 {
@@ -1053,18 +1643,26 @@ where
         return Err(err);
     }
 
+    let applied = apply_staged_portable_payload_with(&staged, &created_dirs, before_replace)?;
+    Ok(applied)
+}
+
+#[cfg(windows)]
+fn apply_staged_portable_payload_with<F>(
+    staged: &[StagedReplacement],
+    created_dirs: &[PathBuf],
+    mut before_replace: F,
+) -> Result<PortablePayloadApplied>
+where
+    F: FnMut(&Path, usize) -> Result<()>,
+{
     let mut applied: Vec<AppliedReplacement> = Vec::with_capacity(staged.len());
     for (idx, item) in staged.iter().enumerate() {
         let step_res: Result<()> = (|| {
             before_replace(&item.dest_path, idx)?;
-            let dest_parent = item
-                .dest_path
-                .parent()
-                .context("Missing target parent directory")?;
-            match fs::symlink_metadata(&item.dest_path) {
-                Ok(_) => {
-                    let backup_path = allocate_backup_path(dest_parent, item.is_current_exe)?;
-                    fs::rename(&item.dest_path, &backup_path).with_context(|| {
+            match &item.backup_path {
+                Some(backup_path) => {
+                    fs::rename(&item.dest_path, backup_path).with_context(|| {
                         format!(
                             "Failed to move existing target {} aside",
                             item.dest_path.display()
@@ -1072,7 +1670,7 @@ where
                     })?;
                     if let Err(err) = fs::rename(&item.tmp_path, &item.dest_path) {
                         let mut rb_errors = Vec::new();
-                        if let Err(rb_err) = fs::rename(&backup_path, &item.dest_path) {
+                        if let Err(rb_err) = fs::rename(backup_path, &item.dest_path) {
                             rb_errors.push(format!(
                                 "failed to restore {} from {}: {rb_err}",
                                 item.dest_path.display(),
@@ -1080,7 +1678,7 @@ where
                             ));
                         }
                         rb_errors.extend(rollback_applied_replacements(&applied));
-                        cleanup_staged_and_dirs(&staged[idx..], &created_dirs);
+                        cleanup_staged_and_dirs(&staged[idx..], created_dirs);
                         let base_err = anyhow::Error::new(err).context(format!(
                             "Failed to place updated file at {}",
                             item.dest_path.display()
@@ -1096,11 +1694,11 @@ where
                     }
                     applied.push(AppliedReplacement {
                         dest_path: item.dest_path.clone(),
-                        backup_path: Some(backup_path),
+                        backup_path: Some(backup_path.clone()),
                         is_current_exe: item.is_current_exe,
                     });
                 }
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                None => {
                     fs::rename(&item.tmp_path, &item.dest_path).with_context(|| {
                         format!(
                             "Failed to place new update file at {}",
@@ -1110,15 +1708,7 @@ where
                     applied.push(AppliedReplacement {
                         dest_path: item.dest_path.clone(),
                         backup_path: None,
-                        is_current_exe: false,
-                    });
-                }
-                Err(err) => {
-                    return Err(err).with_context(|| {
-                        format!(
-                            "Failed to inspect update target {}",
-                            item.dest_path.display()
-                        )
+                        is_current_exe: item.is_current_exe,
                     });
                 }
             }
@@ -1127,7 +1717,7 @@ where
 
         if let Err(err) = step_res {
             let rb_errors = rollback_applied_replacements(&applied);
-            cleanup_staged_and_dirs(&staged[idx..], &created_dirs);
+            cleanup_staged_and_dirs(&staged[idx..], created_dirs);
             return if rb_errors.is_empty() {
                 Err(err)
             } else {
@@ -1139,15 +1729,11 @@ where
         }
     }
 
-    let mut old_exe = None;
-    for entry in applied {
-        if entry.is_current_exe {
-            old_exe = entry.backup_path;
-        } else if let Some(bak) = entry.backup_path {
-            let _ = fs::remove_file(bak);
-        }
-    }
-    Ok(old_exe)
+    let old_exe = applied
+        .iter()
+        .find(|entry| entry.is_current_exe)
+        .and_then(|entry| entry.backup_path.clone());
+    Ok(PortablePayloadApplied { old_exe, applied })
 }
 
 #[cfg(any(windows, test))]
@@ -2295,10 +2881,14 @@ fyU+kHh4e/o2SdXkk2GBkdPlNpl9X02+WF8Ut1/YNJHznvfaMcVR2YTgYB23D8T6mT/7bp7sPy0bj/l3
         assert_eq!(exe_entry.dest_path, current_exe);
         cleanup_staged_and_dirs(&staged, &created_dirs);
 
-        let old_exe = copy_portable_payload(&src_dir, &dest_dir, &current_exe)
-            .expect("copy portable payload")
+        let applied = copy_portable_payload(&src_dir, &dest_dir, &current_exe)
+            .expect("copy portable payload");
+        let old_exe = applied
+            .old_exe
+            .clone()
             .expect("renamed current_exe must produce old_exe backup");
         assert!(old_exe.exists());
+        applied.cleanup_non_exe_backups();
         assert_eq!(fs::read(&current_exe).unwrap(), b"new-exe");
         assert_eq!(fs::read(&helper_dll).unwrap(), b"new-dll");
         assert!(
@@ -2439,5 +3029,272 @@ fyU+kHh4e/o2SdXkk2GBkdPlNpl9X02+WF8Ut1/YNJHznvfaMcVR2YTgYB23D8T6mT/7bp7sPy0bj/l3
             .expect_err("wrong hash must fail");
         assert!(err.to_string().contains("SHA-256 checksum mismatch"));
         assert!(!bad_staged.exists());
+    }
+
+    #[test]
+    fn update_receipt_roundtrip_and_ignores_unknown_fields() {
+        let receipt = UpdateReceipt {
+            schema_version: UPDATE_RECEIPT_SCHEMA_VERSION,
+            from_version: "0.6.21".to_owned(),
+            to_version: "0.7.0".to_owned(),
+            started_ms: 1_733_000_000_000,
+            phase: ReceiptPhase::Replacing,
+            entries: vec![
+                UpdateReceiptEntry {
+                    dest: "stutter-watch.exe".to_owned(),
+                    backup: Some(".stutter-watch-old-deadbeef.exe".to_owned()),
+                },
+                UpdateReceiptEntry {
+                    dest: "sub/new.dll".to_owned(),
+                    backup: None,
+                },
+            ],
+        };
+        let json = serde_json::to_string_pretty(&receipt).expect("serialize receipt");
+        let parsed: UpdateReceipt = serde_json::from_str(&json).expect("deserialize receipt");
+        assert_eq!(parsed, receipt);
+
+        let with_extra = r#"{
+            "schema_version": 1,
+            "from_version": "0.6.21",
+            "to_version": "0.7.0",
+            "started_ms": 1733000000000,
+            "phase": "done",
+            "extra_future_field": { "nested": [1, 2, 3] },
+            "entries": [
+                {
+                    "dest": "stutter-watch.exe",
+                    "backup": null,
+                    "future_entry_flag": true
+                }
+            ]
+        }"#;
+        let parsed_extra: UpdateReceipt =
+            serde_json::from_str(with_extra).expect("deserialize receipt with unknown fields");
+        assert_eq!(parsed_extra.schema_version, 1);
+        assert_eq!(parsed_extra.phase, ReceiptPhase::Done);
+        assert_eq!(parsed_extra.entries.len(), 1);
+        assert_eq!(parsed_extra.entries[0].dest, "stutter-watch.exe");
+        assert_eq!(parsed_extra.entries[0].backup, None);
+    }
+
+    #[test]
+    fn write_update_receipt_is_atomic_and_removes_temp_on_error() {
+        let temp = tempfile::tempdir().expect("create tempdir");
+        let dir = temp.path();
+        let receipt_path = dir.join(UPDATE_RECEIPT_FILE);
+        fs::write(&receipt_path, b"previous-receipt-content").expect("write initial receipt");
+
+        let receipt = UpdateReceipt {
+            schema_version: UPDATE_RECEIPT_SCHEMA_VERSION,
+            from_version: "0.6.21".to_owned(),
+            to_version: "0.7.0".to_owned(),
+            started_ms: 42,
+            phase: ReceiptPhase::Replacing,
+            entries: vec![],
+        };
+
+        let err = write_update_receipt_with(dir, &receipt, |tmp_path| {
+            assert!(
+                tmp_path.exists(),
+                "temp receipt must exist before rename hook"
+            );
+            anyhow::bail!("simulated failure before rename");
+        })
+        .expect_err("simulated failure must abort receipt write");
+        assert!(err.to_string().contains("simulated failure before rename"));
+        assert_eq!(
+            fs::read(&receipt_path).unwrap(),
+            b"previous-receipt-content",
+            "existing receipt must remain untouched on failed atomic write"
+        );
+
+        let leftovers: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            !leftovers
+                .iter()
+                .any(|name| name.starts_with(UPDATE_RECEIPT_TEMP_PREFIX)),
+            "temporary receipt file must be removed on error: {leftovers:?}"
+        );
+
+        write_update_receipt(dir, &receipt).expect("valid receipt write must succeed");
+        let persisted: UpdateReceipt = serde_json::from_slice(&fs::read(&receipt_path).unwrap())
+            .expect("parse written receipt");
+        assert_eq!(persisted, receipt);
+    }
+
+    #[test]
+    fn startup_recovery_replacing_restores_backups_in_reverse_and_removes_receipt() {
+        let temp = tempfile::tempdir().expect("create tempdir");
+        let dir = temp.path();
+        fs::create_dir_all(dir.join("sub")).expect("create subdir");
+
+        fs::write(dir.join("stutter-watch.exe"), b"new-exe").expect("write new exe");
+        fs::write(dir.join(".stutter-watch-old-1111.exe"), b"old-exe").expect("write old exe");
+        fs::write(dir.join("sub/helper.dll"), b"new-dll").expect("write new dll");
+        fs::write(dir.join("sub/.stutter-watch-bak-2222"), b"old-dll").expect("write old dll");
+        fs::write(dir.join(".stutter-watch-tmp-3333"), b"leftover-tmp")
+            .expect("write leftover tmp");
+
+        let receipt = UpdateReceipt {
+            schema_version: UPDATE_RECEIPT_SCHEMA_VERSION,
+            from_version: "0.6.21".to_owned(),
+            to_version: "0.7.0".to_owned(),
+            started_ms: 100,
+            phase: ReceiptPhase::Replacing,
+            entries: vec![
+                UpdateReceiptEntry {
+                    dest: "stutter-watch.exe".to_owned(),
+                    backup: Some(".stutter-watch-old-1111.exe".to_owned()),
+                },
+                UpdateReceiptEntry {
+                    dest: "sub/helper.dll".to_owned(),
+                    backup: Some("sub/.stutter-watch-bak-2222".to_owned()),
+                },
+            ],
+        };
+        write_update_receipt(dir, &receipt).expect("write receipt");
+
+        let report = recover_pending_update_in_dir(dir);
+        assert_eq!(report.restored_count, 2);
+        assert_eq!(report.error_count, 0);
+        assert_eq!(fs::read(dir.join("stutter-watch.exe")).unwrap(), b"old-exe");
+        assert_eq!(fs::read(dir.join("sub/helper.dll")).unwrap(), b"old-dll");
+        assert!(!dir.join(UPDATE_RECEIPT_FILE).exists());
+        assert!(!dir.join(".stutter-watch-old-1111.exe").exists());
+        assert!(!dir.join("sub/.stutter-watch-bak-2222").exists());
+        assert!(!dir.join(".stutter-watch-tmp-3333").exists());
+    }
+
+    #[test]
+    fn startup_recovery_replacing_partial_missing_backups_is_best_effort() {
+        let temp = tempfile::tempdir().expect("create tempdir");
+        let dir = temp.path();
+
+        fs::write(dir.join("first.dll"), b"new-first").expect("write first");
+        fs::write(dir.join(".stutter-watch-bak-first"), b"old-first").expect("write first bak");
+        fs::write(dir.join("second.dll"), b"existing-second").expect("write second");
+        // third.dll has neither backup nor target on disk.
+
+        let receipt = UpdateReceipt {
+            schema_version: UPDATE_RECEIPT_SCHEMA_VERSION,
+            from_version: "0.6.21".to_owned(),
+            to_version: "0.7.0".to_owned(),
+            started_ms: 100,
+            phase: ReceiptPhase::Replacing,
+            entries: vec![
+                UpdateReceiptEntry {
+                    dest: "first.dll".to_owned(),
+                    backup: Some(".stutter-watch-bak-first".to_owned()),
+                },
+                UpdateReceiptEntry {
+                    dest: "second.dll".to_owned(),
+                    backup: Some(".stutter-watch-bak-missing".to_owned()),
+                },
+                UpdateReceiptEntry {
+                    dest: "third.dll".to_owned(),
+                    backup: Some(".stutter-watch-bak-third-missing".to_owned()),
+                },
+            ],
+        };
+        write_update_receipt(dir, &receipt).expect("write receipt");
+
+        let report = recover_pending_update_in_dir(dir);
+        assert_eq!(
+            report.restored_count, 1,
+            "available backup must still be restored"
+        );
+        assert_eq!(
+            report.error_count, 1,
+            "missing backup + missing target must record an error"
+        );
+        assert!(
+            report
+                .entries
+                .iter()
+                .any(|e| { e.level == RecoveryLogLevel::Warn && e.message.contains("second.dll") })
+        );
+        assert_eq!(fs::read(dir.join("first.dll")).unwrap(), b"old-first");
+        assert_eq!(
+            fs::read(dir.join("second.dll")).unwrap(),
+            b"existing-second"
+        );
+        assert!(!dir.join(UPDATE_RECEIPT_FILE).exists());
+    }
+
+    #[test]
+    fn startup_recovery_staging_removes_temps_without_touching_targets() {
+        let temp = tempfile::tempdir().expect("create tempdir");
+        let dir = temp.path();
+
+        fs::write(dir.join("stutter-watch.exe"), b"original-exe").expect("write exe");
+        fs::write(dir.join(".stutter-watch-tmp-aaaa"), b"staged-exe").expect("write tmp");
+        fs::write(
+            dir.join(format!("{UPDATE_RECEIPT_TEMP_PREFIX}bbbb")),
+            b"partial-receipt",
+        )
+        .expect("write partial receipt");
+
+        let receipt = UpdateReceipt {
+            schema_version: UPDATE_RECEIPT_SCHEMA_VERSION,
+            from_version: "0.6.21".to_owned(),
+            to_version: "0.7.0".to_owned(),
+            started_ms: 100,
+            phase: ReceiptPhase::Staging,
+            entries: vec![UpdateReceiptEntry {
+                dest: "stutter-watch.exe".to_owned(),
+                backup: None,
+            }],
+        };
+        write_update_receipt(dir, &receipt).expect("write receipt");
+
+        let report = recover_pending_update_in_dir(dir);
+        assert_eq!(report.error_count, 0);
+        assert_eq!(
+            fs::read(dir.join("stutter-watch.exe")).unwrap(),
+            b"original-exe"
+        );
+        assert!(!dir.join(".stutter-watch-tmp-aaaa").exists());
+        assert!(
+            !dir.join(format!("{UPDATE_RECEIPT_TEMP_PREFIX}bbbb"))
+                .exists()
+        );
+        assert!(!dir.join(UPDATE_RECEIPT_FILE).exists());
+    }
+
+    #[test]
+    fn startup_recovery_done_removes_receipt_and_leftovers() {
+        let temp = tempfile::tempdir().expect("create tempdir");
+        let dir = temp.path();
+
+        fs::write(dir.join("stutter-watch.exe"), b"updated-exe").expect("write exe");
+        fs::write(dir.join(".stutter-watch-old-9999.exe"), b"old-exe").expect("write old exe");
+        fs::write(dir.join(".stutter-watch-bak-8888"), b"old-bak").expect("write old bak");
+        fs::write(dir.join(".stutter-watch-tmp-7777"), b"old-tmp").expect("write old tmp");
+
+        let receipt = UpdateReceipt {
+            schema_version: UPDATE_RECEIPT_SCHEMA_VERSION,
+            from_version: "0.6.21".to_owned(),
+            to_version: "0.7.0".to_owned(),
+            started_ms: 100,
+            phase: ReceiptPhase::Done,
+            entries: vec![],
+        };
+        write_update_receipt(dir, &receipt).expect("write receipt");
+
+        let report = recover_pending_update_in_dir(dir);
+        assert_eq!(report.error_count, 0);
+        assert_eq!(report.cleaned_count, 3);
+        assert_eq!(
+            fs::read(dir.join("stutter-watch.exe")).unwrap(),
+            b"updated-exe"
+        );
+        assert!(!dir.join(UPDATE_RECEIPT_FILE).exists());
+        assert!(!dir.join(".stutter-watch-old-9999.exe").exists());
+        assert!(!dir.join(".stutter-watch-bak-8888").exists());
+        assert!(!dir.join(".stutter-watch-tmp-7777").exists());
     }
 }
