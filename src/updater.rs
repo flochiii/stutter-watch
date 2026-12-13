@@ -3032,6 +3032,33 @@ fyU+kHh4e/o2SdXkk2GBkdPlNpl9X02+WF8Ut1/YNJHznvfaMcVR2YTgYB23D8T6mT/7bp7sPy0bj/l3
     }
 
     #[test]
+    fn receipt_paths_stay_inside_the_executable_directory() {
+        let base = Path::new("C:\\App\\Stutter Watch");
+        let inside = base.join("sub").join("helper.dll");
+        let stored = relative_receipt_path(base, &inside).expect("nested path is accepted");
+        assert!(
+            stored.ends_with("helper.dll"),
+            "unexpected stored path: {stored}"
+        );
+        assert!(!stored.contains(".."));
+        let restored = resolve_receipt_relative_path(base, &stored).expect("stored path resolves");
+        assert_eq!(restored, inside);
+
+        for stored in [
+            "..\\outside.dll",
+            "..",
+            "C:\\Windows\\evil.dll",
+            "/etc/passwd",
+        ] {
+            assert!(
+                resolve_receipt_relative_path(base, stored).is_err(),
+                "traversal or absolute path must be rejected: {stored}"
+            );
+        }
+        assert!(relative_receipt_path(base, Path::new("C:\\Other\\file.dll")).is_err());
+    }
+
+    #[test]
     fn update_receipt_roundtrip_and_ignores_unknown_fields() {
         let receipt = UpdateReceipt {
             schema_version: UPDATE_RECEIPT_SCHEMA_VERSION,
