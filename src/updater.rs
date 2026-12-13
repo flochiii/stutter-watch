@@ -3033,29 +3033,37 @@ fyU+kHh4e/o2SdXkk2GBkdPlNpl9X02+WF8Ut1/YNJHznvfaMcVR2YTgYB23D8T6mT/7bp7sPy0bj/l3
 
     #[test]
     fn receipt_paths_stay_inside_the_executable_directory() {
-        let base = Path::new("C:\\App\\Stutter Watch");
+        let base = std::env::temp_dir().join("sw-receipt-base");
         let inside = base.join("sub").join("helper.dll");
-        let stored = relative_receipt_path(base, &inside).expect("nested path is accepted");
+        let stored = relative_receipt_path(&base, &inside).expect("nested path is accepted");
         assert!(
             stored.ends_with("helper.dll"),
             "unexpected stored path: {stored}"
         );
         assert!(!stored.contains(".."));
-        let restored = resolve_receipt_relative_path(base, &stored).expect("stored path resolves");
+        let restored = resolve_receipt_relative_path(&base, &stored).expect("stored path resolves");
         assert_eq!(restored, inside);
 
-        for stored in [
-            "..\\outside.dll",
-            "..",
-            "C:\\Windows\\evil.dll",
-            "/etc/passwd",
-        ] {
+        let separator = std::path::MAIN_SEPARATOR;
+        let mut rejected = vec![
+            "..".to_owned(),
+            format!("..{separator}outside.dll"),
+            format!("sub{separator}..{separator}..{separator}outside.dll"),
+        ];
+        if cfg!(windows) {
+            rejected.push("C:\\Windows\\evil.dll".to_owned());
+        } else {
+            rejected.push("/etc/passwd".to_owned());
+        }
+        for stored in rejected {
             assert!(
-                resolve_receipt_relative_path(base, stored).is_err(),
+                resolve_receipt_relative_path(&base, &stored).is_err(),
                 "traversal or absolute path must be rejected: {stored}"
             );
         }
-        assert!(relative_receipt_path(base, Path::new("C:\\Other\\file.dll")).is_err());
+
+        let outside = base.join("..").join("outside.dll");
+        assert!(relative_receipt_path(&base, &outside).is_err());
     }
 
     #[test]
