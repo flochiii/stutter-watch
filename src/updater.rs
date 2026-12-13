@@ -1,6 +1,7 @@
-//! GitHub Releases update checker, SHA-256 verifier, and platform-safe installer.
+//! GitHub Releases update checker, minisign manifest verifier, SHA-256 verifier, and platform-safe installer.
 use crate::config::Updates;
 use anyhow::{Context, Result, ensure};
+use minisign_verify::{PublicKey, Signature};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
@@ -22,6 +23,11 @@ const USER_AGENT: &str = concat!("stutter-watch/", env!("CARGO_PKG_VERSION"));
 const MAX_METADATA_BYTES: usize = 2 * 1024 * 1024;
 const MAX_ASSET_BYTES: usize = 256 * 1024 * 1024;
 
+/// Production Minisign public key embedded in the binary to verify `SHA256SUMS.txt.minisig`
+/// (Ed25519, key id `E6BC4360509367AF`). The private signing key is kept offline by the maintainer.
+pub const RELEASE_SIGNING_PUBLIC_KEY: &str =
+    "RWSvZ5NQYEO85tMh+CMU8dexpMQCiDxWm9Wcb2dSbNKzxU6GT6ovZ7h3";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InstallKind {
     WindowsInstaller,
@@ -38,6 +44,7 @@ pub struct ReleaseInfo {
     pub asset_name: Option<String>,
     pub asset_url: Option<String>,
     pub checksums_url: Option<String>,
+    pub signature_url: Option<String>,
     pub install_kind: InstallKind,
 }
 
@@ -303,6 +310,31 @@ pub fn parse_sha256sums(text: &str, asset_name: &str) -> Option<String> {
     None
 }
 
+pub fn verify_manifest(manifest: &[u8], signature: &[u8]) -> Result<()> {
+    verify_manifest_with_key(manifest, signature, RELEASE_SIGNING_PUBLIC_KEY)
+}
+
+fn verify_manifest_with_key(manifest: &[u8], signature: &[u8], public_key_b64: &str) -> Result<()> {
+    ensure!(
+        !manifest.is_empty(),
+        "Release manifest SHA256SUMS.txt is empty"
+    );
+    ensure!(
+        !signature.is_empty(),
+        "Release manifest signature SHA256SUMS.txt.minisig is empty"
+    );
+    let public_key = PublicKey::from_base64(public_key_b64)
+        .map_err(|e| anyhow::anyhow!("Invalid embedded release signing public key: {e}"))?;
+    let sig_text =
+        std::str::from_utf8(signature).context("Invalid SHA256SUMS.txt.minisig UTF-8 encoding")?;
+    let sig = Signature::decode(sig_text)
+        .map_err(|e| anyhow::anyhow!("Invalid SHA256SUMS.txt.minisig signature format: {e}"))?;
+    public_key
+        .verify(manifest, &sig, false)
+        .map_err(|e| anyhow::anyhow!("Release manifest signature verification failed: {e}"))?;
+    Ok(())
+}
+
 pub fn verify_sha256(bytes: &[u8], expected_hex: &str) -> Result<()> {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
@@ -383,6 +415,7 @@ pub fn release_from_json(current_version: &str, body: &[u8]) -> Result<Option<Re
     let assets = doc["assets"].as_array().map(Vec::as_slice).unwrap_or(&[]);
     let mut asset_url = None;
     let mut checksums_url = None;
+    let mut signature_url = None;
     for asset in assets {
         let Some(name) = asset["name"].as_str() else {
             continue;
@@ -397,6 +430,8 @@ pub fn release_from_json(current_version: &str, body: &[u8]) -> Result<Option<Re
             asset_url = Some(url.to_owned());
         } else if name == "SHA256SUMS.txt" {
             checksums_url = Some(url.to_owned());
+        } else if name == "SHA256SUMS.txt.minisig" {
+            signature_url = Some(url.to_owned());
         }
     }
     Ok(Some(ReleaseInfo {
@@ -406,6 +441,7 @@ pub fn release_from_json(current_version: &str, body: &[u8]) -> Result<Option<Re
         asset_name: wanted,
         asset_url,
         checksums_url,
+        signature_url,
         install_kind: kind,
     }))
 }
@@ -448,6 +484,21 @@ pub fn download_and_install<F>(
 where
     F: Fn(u8),
 {
+    download_and_install_with(info, config_path, progress, |url, max_bytes, cb| {
+        http_get(url, max_bytes, cb)
+    })
+}
+
+fn download_and_install_with<F, G>(
+    info: &ReleaseInfo,
+    config_path: &Path,
+    progress: F,
+    mut fetch: G,
+) -> Result<InstallOutcome>
+where
+    F: Fn(u8),
+    G: FnMut(&str, usize, &dyn Fn(u8)) -> Result<Vec<u8>>,
+{
     if info.install_kind == InstallKind::ManualOnly {
         open_url(&info.html_url)?;
         return Ok(InstallOutcome::OpenBrowser(info.html_url.clone()));
@@ -458,13 +509,20 @@ where
         open_url(&info.html_url)?;
         return Ok(InstallOutcome::OpenBrowser(info.html_url.clone()));
     };
+    let sig_url = info
+        .signature_url
+        .as_deref()
+        .context("Update rejected: release is missing SHA256SUMS.txt.minisig signature")?;
     progress(1);
-    let sums_bytes = http_get(sums_url, MAX_METADATA_BYTES, |_| {})?;
+    let sums_bytes = fetch(sums_url, MAX_METADATA_BYTES, &|_| {})?;
+    let sig_bytes = fetch(sig_url, MAX_METADATA_BYTES, &|_| {})?;
+    verify_manifest(&sums_bytes, &sig_bytes)?;
+
     let sums_text = String::from_utf8(sums_bytes).context("Invalid SHA256SUMS.txt encoding")?;
     let expected_hash = parse_sha256sums(&sums_text, asset_name)
         .with_context(|| format!("Missing checksum for {asset_name}"))?;
 
-    let asset_bytes = http_get(asset_url, MAX_ASSET_BYTES, |pct| progress(pct.max(2)))?;
+    let asset_bytes = fetch(asset_url, MAX_ASSET_BYTES, &|pct| progress(pct.max(2)))?;
     verify_sha256(&asset_bytes, &expected_hash)?;
     progress(100);
 
@@ -926,5 +984,185 @@ mod tests {
             "http://github.com/flochiii/stutter-watch"
         ));
         assert!(!is_allowed_github_url("https://evil.example.com/setup.exe"));
+    }
+
+    const FIXTURE_PUBLIC_KEY: &str = "RWQrIOEcucfGV7Ho9BpFFuY1bt0DvTo438nUM93u92YQUT+IMprRfiyo";
+    const FIXTURE_MANIFEST: &[u8] = b"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  stutter-watch-0.7.0-windows-x64-setup.exe\n";
+    const FIXTURE_SIGNATURE: &[u8] = b"\
+untrusted comment: signature from rsign secret key\n\
+RUQrIOEcucfGVyiPpG2IqxJ+qTxDzw2M7WDEwZGO/pSOAUm459OnPKw2PwDSh0K3B6+FkvrBFIQATvf93UXFipk+UaLePDWa9QA=\n\
+trusted comment: SHA256SUMS.txt\n\
+UALK+Dnl/6y8jBH0VRxhtz9QsaUVKt19jOpxmGLAwsTZJK16doctmje7ZefQKfJFr7Ib9M+HLWCHn3jU+NihAQ==\n";
+    const FIXTURE_OTHER_KEY_SIGNATURE: &[u8] = b"\
+untrusted comment: signature from rsign secret key\n\
+RUS9xRcrw35PfbuT37RifWJ/6pOymPyN0uQmxMs6knMTEv+ZwUKyE+aUj+TC4+z52SXN4IZWP8Z6mqaPHFoV0gZPURg1aLGTPAI=\n\
+trusted comment: SHA256SUMS.txt\n\
+fyU+kHh4e/o2SdXkk2GBkdPlNpl9X02+WF8Ut1/YNJHznvfaMcVR2YTgYB23D8T6mT/7bp7sPy0bj/l3FsJVAQ==\n";
+
+    #[test]
+    fn verifies_valid_manifest_signature() {
+        assert!(
+            verify_manifest_with_key(FIXTURE_MANIFEST, FIXTURE_SIGNATURE, FIXTURE_PUBLIC_KEY)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn rejects_modified_manifest_byte() {
+        let mut tampered = FIXTURE_MANIFEST.to_vec();
+        tampered[0] ^= 0x01;
+        assert!(
+            verify_manifest_with_key(&tampered, FIXTURE_SIGNATURE, FIXTURE_PUBLIC_KEY).is_err()
+        );
+    }
+
+    #[test]
+    fn rejects_signature_from_other_key() {
+        assert!(
+            verify_manifest_with_key(
+                FIXTURE_MANIFEST,
+                FIXTURE_OTHER_KEY_SIGNATURE,
+                FIXTURE_PUBLIC_KEY,
+            )
+            .is_err()
+        );
+        assert!(verify_manifest(FIXTURE_MANIFEST, FIXTURE_OTHER_KEY_SIGNATURE).is_err());
+    }
+
+    #[test]
+    fn rejects_missing_or_truncated_signature() {
+        assert!(verify_manifest_with_key(FIXTURE_MANIFEST, b"", FIXTURE_PUBLIC_KEY).is_err());
+        assert!(verify_manifest(FIXTURE_MANIFEST, b"").is_err());
+
+        let truncated = &FIXTURE_SIGNATURE[..FIXTURE_SIGNATURE.len() / 2];
+        assert!(verify_manifest_with_key(FIXTURE_MANIFEST, truncated, FIXTURE_PUBLIC_KEY).is_err());
+        assert!(verify_manifest(FIXTURE_MANIFEST, truncated).is_err());
+    }
+
+    #[test]
+    fn rejects_empty_manifest() {
+        assert!(verify_manifest_with_key(b"", FIXTURE_SIGNATURE, FIXTURE_PUBLIC_KEY).is_err());
+        assert!(verify_manifest(b"", FIXTURE_SIGNATURE).is_err());
+    }
+
+    #[test]
+    fn rejects_release_without_minisig_and_skips_asset_download() {
+        let asset_name = "stutter-watch-0.7.0-windows-x64.zip";
+        let asset_url = format!(
+            "https://github.com/flochiii/stutter-watch/releases/download/v0.7.0/{asset_name}"
+        );
+        let sums_url =
+            "https://github.com/flochiii/stutter-watch/releases/download/v0.7.0/SHA256SUMS.txt";
+        let body = serde_json::json!({
+            "tag_name": "v0.7.0",
+            "draft": false,
+            "prerelease": false,
+            "html_url": "https://github.com/flochiii/stutter-watch/releases/tag/v0.7.0",
+            "assets": [
+                {
+                    "name": asset_name,
+                    "browser_download_url": asset_url
+                },
+                {
+                    "name": "SHA256SUMS.txt",
+                    "browser_download_url": sums_url
+                }
+            ]
+        });
+        let mut info = release_from_json("0.6.21", body.to_string().as_bytes())
+            .unwrap()
+            .expect("expected newer release");
+        assert!(info.checksums_url.is_some());
+        assert!(info.signature_url.is_none());
+
+        info.install_kind = InstallKind::WindowsPortable;
+        info.asset_name = Some(asset_name.to_owned());
+        info.asset_url = Some(asset_url.clone());
+
+        let mut requested_urls = Vec::new();
+        let err = download_and_install_with(
+            &info,
+            Path::new("config.toml"),
+            |_| {},
+            |url, _, _| {
+                requested_urls.push(url.to_owned());
+                Ok(FIXTURE_MANIFEST.to_vec())
+            },
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("SHA256SUMS.txt.minisig"),
+            "unexpected error: {err:#}"
+        );
+        assert!(
+            !requested_urls.contains(&asset_url),
+            "asset must not be downloaded when signature is missing"
+        );
+        assert!(requested_urls.is_empty());
+    }
+
+    #[test]
+    fn rejects_release_with_invalid_minisig_and_skips_asset_download() {
+        let asset_name = "stutter-watch-0.7.0-windows-x64.zip";
+        let asset_url = format!(
+            "https://github.com/flochiii/stutter-watch/releases/download/v0.7.0/{asset_name}"
+        );
+        let sums_url =
+            "https://github.com/flochiii/stutter-watch/releases/download/v0.7.0/SHA256SUMS.txt";
+        let sig_url = "https://github.com/flochiii/stutter-watch/releases/download/v0.7.0/SHA256SUMS.txt.minisig";
+        let body = serde_json::json!({
+            "tag_name": "v0.7.0",
+            "draft": false,
+            "prerelease": false,
+            "html_url": "https://github.com/flochiii/stutter-watch/releases/tag/v0.7.0",
+            "assets": [
+                {
+                    "name": asset_name,
+                    "browser_download_url": asset_url
+                },
+                {
+                    "name": "SHA256SUMS.txt",
+                    "browser_download_url": sums_url
+                },
+                {
+                    "name": "SHA256SUMS.txt.minisig",
+                    "browser_download_url": sig_url
+                }
+            ]
+        });
+        let mut info = release_from_json("0.6.21", body.to_string().as_bytes())
+            .unwrap()
+            .expect("expected newer release");
+        assert_eq!(info.signature_url.as_deref(), Some(sig_url));
+
+        info.install_kind = InstallKind::WindowsPortable;
+        info.asset_name = Some(asset_name.to_owned());
+        info.asset_url = Some(asset_url.clone());
+
+        let mut requested_urls = Vec::new();
+        let err = download_and_install_with(
+            &info,
+            Path::new("config.toml"),
+            |_| {},
+            |url, _, _| {
+                requested_urls.push(url.to_owned());
+                if url == sums_url {
+                    Ok(FIXTURE_MANIFEST.to_vec())
+                } else if url == sig_url {
+                    Ok(FIXTURE_OTHER_KEY_SIGNATURE.to_vec())
+                } else {
+                    panic!("unexpected download of {url}");
+                }
+            },
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("signature verification failed"),
+            "unexpected error: {err:#}"
+        );
+        assert_eq!(
+            requested_urls,
+            vec![sums_url.to_owned(), sig_url.to_owned()]
+        );
     }
 }

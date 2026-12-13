@@ -8,7 +8,7 @@ Enabled sources can record CPU and memory usage, disk counters, selected process
 
 Window titles are **off by default** (`privacy.window_titles = false`). The recorder does not store full process command lines or executable paths as ordinary telemetry. Process basenames, PIDs, hardware and driver information, and timing can still be sensitive. Enabling title collection can expose document, browser, or chat names.
 
-There are no analytics, accounts, or automatic log uploads in the recorder. When `updates.auto_check` is enabled (configurable in **Settings**), opening the desktop window checks `https://api.github.com/repos/flochiii/stutter-watch/releases/latest` at most once every 12 hours by default; no personal data, config, or telemetry is sent. Installing an update verifies its SHA-256 checksum against `SHA256SUMS.txt` from the same GitHub release. GitHub hosts the project and website separately.
+There are no analytics, accounts, or automatic log uploads in the recorder. When `updates.auto_check` is enabled (configurable in **Settings**), opening the desktop window checks `https://api.github.com/repos/flochiii/stutter-watch/releases/latest` at most once every 12 hours by default; no personal data, config, or telemetry is sent. Installing an update first verifies the detached Minisign signature (`SHA256SUMS.txt.minisig`) of `SHA256SUMS.txt` using the public key embedded in the binary (failing closed if missing or invalid), and only then verifies the downloaded package's SHA-256 checksum against `SHA256SUMS.txt` from the same GitHub release. GitHub hosts the project and website separately.
 
 ## Storage and retention
 

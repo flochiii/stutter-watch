@@ -27,6 +27,7 @@ lz4_flex = { version = "0.14", default-features = false, features = ["std", "fra
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 csv = "1"
 sha2 = "0.10"
+minisign-verify = "0.3.2"
 
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]
 nvml-wrapper = "0.13"

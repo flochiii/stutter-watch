@@ -2,7 +2,10 @@
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
+
+PLACEHOLDER_SIGNING_PUBLIC_KEY = "RWQrIOEcucfGV7Ho9BpFFuY1bt0DvTo438nUM93u92YQUT+IMprRfiyo"
 
 root=Path(__file__).resolve().parents[1]
 metadata=json.loads(subprocess.check_output(["cargo","metadata","--locked","--no-deps","--format-version","1"],cwd=root))
@@ -21,4 +24,10 @@ if not candidate:
     subprocess.run(["git","merge-base","--is-ancestor","HEAD","origin/main"],cwd=root,check=True)
 if not (root/f"docs/releases/v{version}.md").is_file():
     raise RuntimeError("Release notes are missing")
+updater_text=(root/"src/updater.rs").read_text("utf-8")
+key_match=re.search(r'pub\s+const\s+RELEASE_SIGNING_PUBLIC_KEY\s*:\s*&str\s*=\s*"([^"]+)"',updater_text)
+if not key_match:
+    raise RuntimeError("RELEASE_SIGNING_PUBLIC_KEY not found in src/updater.rs")
+if key_match.group(1)==PLACEHOLDER_SIGNING_PUBLIC_KEY:
+    raise RuntimeError("RELEASE_SIGNING_PUBLIC_KEY in src/updater.rs is still set to the placeholder key; release updates would fail closed")
 print(json.dumps({"version":version,"candidate":candidate,"commit":subprocess.check_output(["git","rev-parse","HEAD"],cwd=root,text=True).strip()}))
