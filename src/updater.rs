@@ -22,6 +22,9 @@ pub const RELEASES_PAGE_URL: &str = "https://github.com/flochiii/stutter-watch/r
 const USER_AGENT: &str = concat!("stutter-watch/", env!("CARGO_PKG_VERSION"));
 const MAX_METADATA_BYTES: usize = 2 * 1024 * 1024;
 const MAX_ASSET_BYTES: usize = 256 * 1024 * 1024;
+const UPDATE_STAGE_DIR_PREFIX: &str = "stutter-watch-update-";
+const UPDATE_STAGE_DIR_RANDOM_BYTES: usize = 16;
+const MAX_STAGE_DIR_ATTEMPTS: usize = 16;
 
 /// Production Minisign public key embedded in the binary to verify `SHA256SUMS.txt.minisig`
 /// (Ed25519, key id `E6BC4360509367AF`). The private signing key is kept offline by the maintainer.
@@ -335,15 +338,163 @@ fn verify_manifest_with_key(manifest: &[u8], signature: &[u8], public_key_b64: &
     Ok(())
 }
 
-pub fn verify_sha256(bytes: &[u8], expected_hex: &str) -> Result<()> {
+fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
-    let actual = format!("{:x}", hasher.finalize());
+    format!("{:x}", hasher.finalize())
+}
+
+pub fn verify_sha256(bytes: &[u8], expected_hex: &str) -> Result<()> {
+    let actual = sha256_hex(bytes);
     ensure!(
         actual.eq_ignore_ascii_case(expected_hex),
         "SHA-256 checksum mismatch for downloaded release asset"
     );
     Ok(())
+}
+
+#[cfg(windows)]
+fn fill_csprng(buf: &mut [u8]) -> Result<()> {
+    const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
+    #[link(name = "bcrypt")]
+    unsafe extern "system" {
+        fn BCryptGenRandom(
+            h_algorithm: *mut std::ffi::c_void,
+            pb_buffer: *mut u8,
+            cb_buffer: u32,
+            dw_flags: u32,
+        ) -> i32;
+    }
+    let len = u32::try_from(buf.len()).context("CSPRNG buffer too large")?;
+    let status = unsafe {
+        BCryptGenRandom(
+            std::ptr::null_mut(),
+            buf.as_mut_ptr(),
+            len,
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        )
+    };
+    ensure!(
+        status >= 0,
+        "BCryptGenRandom failed with NTSTATUS 0x{status:08x}"
+    );
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn fill_csprng(buf: &mut [u8]) -> Result<()> {
+    use std::io::Read;
+    let mut rng = fs::File::open("/dev/urandom").context("Failed to open /dev/urandom")?;
+    rng.read_exact(buf)
+        .context("Failed to read random bytes from /dev/urandom")?;
+    Ok(())
+}
+
+fn random_hex(num_bytes: usize) -> Result<String> {
+    let mut bytes = vec![0u8; num_bytes];
+    fill_csprng(&mut bytes)?;
+    let mut hex = String::with_capacity(num_bytes * 2);
+    for b in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    Ok(hex)
+}
+
+fn generate_stage_dir_name() -> Result<String> {
+    let hex = random_hex(UPDATE_STAGE_DIR_RANDOM_BYTES)?;
+    Ok(format!("{UPDATE_STAGE_DIR_PREFIX}{hex}"))
+}
+
+fn create_stage_dir_at(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        let mut builder = fs::DirBuilder::new();
+        builder.mode(0o700);
+        builder.create(path)
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir(path)
+    }
+}
+
+fn create_exclusive_stage_dir_in(parent: &Path) -> Result<PathBuf> {
+    for _ in 0..MAX_STAGE_DIR_ATTEMPTS {
+        let candidate = parent.join(generate_stage_dir_name()?);
+        match create_stage_dir_at(&candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                return Err(err).with_context(|| {
+                    format!(
+                        "Failed to create exclusive update stage directory {}",
+                        candidate.display()
+                    )
+                });
+            }
+        }
+    }
+    anyhow::bail!(
+        "Failed to allocate a unique update stage directory in {} after {MAX_STAGE_DIR_ATTEMPTS} attempts",
+        parent.display()
+    );
+}
+
+fn write_new_file(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        opts.share_mode(0);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts
+        .open(path)
+        .with_context(|| format!("Failed to create new update file {}", path.display()))?;
+    file.write_all(bytes)
+        .with_context(|| format!("Failed to write update file {}", path.display()))?;
+    file.flush()
+        .with_context(|| format!("Failed to flush update file {}", path.display()))?;
+    Ok(())
+}
+
+fn open_read_locked_and_verify_sha256(path: &Path, expected_hex: &str) -> Result<fs::File> {
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
+        opts.share_mode(FILE_SHARE_READ.0);
+    }
+    let mut file = opts.open(path).with_context(|| {
+        format!(
+            "Failed to lock update file {} for verification",
+            path.display()
+        )
+    })?;
+    let mut hasher = Sha256::new();
+    std::io::copy(&mut file, &mut hasher).with_context(|| {
+        format!(
+            "Failed to read update file {} for SHA-256 verification",
+            path.display()
+        )
+    })?;
+    let actual = format!("{:x}", hasher.finalize());
+    ensure!(
+        actual.eq_ignore_ascii_case(expected_hex),
+        "SHA-256 checksum mismatch for staged update file {} before launch",
+        path.display()
+    );
+    Ok(file)
 }
 
 pub fn detect_install_kind() -> InstallKind {
@@ -526,15 +677,11 @@ where
     verify_sha256(&asset_bytes, &expected_hash)?;
     progress(100);
 
-    let stage_dir = std::env::temp_dir().join(format!(
-        "stutter-watch-update-{}-{}",
-        info.version,
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&stage_dir);
-    fs::create_dir_all(&stage_dir)?;
-    let asset_path = stage_dir.join(asset_name);
-    fs::write(&asset_path, &asset_bytes)?;
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut stage_guard = StageDirGuard::new(create_exclusive_stage_dir_in(&std::env::temp_dir())?);
+    let asset_path = stage_guard.path().join(asset_name);
+    write_new_file(&asset_path, &asset_bytes)?;
+    let _locked_asset = open_read_locked_and_verify_sha256(&asset_path, &expected_hash)?;
 
     match info.install_kind {
         InstallKind::WindowsInstaller => {
@@ -558,6 +705,7 @@ where
                     .stderr(Stdio::null())
                     .spawn()?;
                 let _ = fs::write(config_path.with_file_name(".reopen-panel"), b"1");
+                stage_guard.disarm();
                 Ok(InstallOutcome::LaunchedInstaller)
             }
             #[cfg(not(windows))]
@@ -566,8 +714,9 @@ where
         InstallKind::WindowsPortable => {
             #[cfg(windows)]
             {
-                install_windows_portable(&asset_path, &stage_dir, config_path)?;
+                install_windows_portable(&asset_path, stage_guard.path(), config_path)?;
                 let _ = fs::write(config_path.with_file_name(".reopen-panel"), b"1");
+                stage_guard.disarm();
                 Ok(InstallOutcome::RelaunchedSelf)
             }
             #[cfg(not(windows))]
@@ -579,12 +728,12 @@ where
         InstallKind::LinuxAppImage => {
             #[cfg(target_os = "linux")]
             {
-                install_linux_appimage(&asset_path, config_path)?;
+                install_linux_appimage(&asset_path, &expected_hash, config_path)?;
                 Ok(InstallOutcome::RelaunchedSelf)
             }
             #[cfg(not(target_os = "linux"))]
             {
-                let _ = (config_path, &asset_path);
+                let _ = (config_path, &asset_path, &expected_hash);
                 unreachable!()
             }
         }
@@ -592,11 +741,41 @@ where
     }
 }
 
+struct StageDirGuard {
+    path: Option<PathBuf>,
+}
+
+impl StageDirGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path: Some(path) }
+    }
+
+    fn path(&self) -> &Path {
+        self.path
+            .as_deref()
+            .expect("StageDirGuard accessed after disarm")
+    }
+
+    #[cfg(any(windows, test))]
+    fn disarm(&mut self) {
+        self.path = None;
+    }
+}
+
+impl Drop for StageDirGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.path.take() {
+            let _ = fs::remove_dir_all(path);
+        }
+    }
+}
+
 #[cfg(windows)]
 fn install_windows_portable(archive: &Path, stage_dir: &Path, config_path: &Path) -> Result<()> {
     use std::os::windows::process::CommandExt;
     let extract_dir = stage_dir.join("extracted");
-    fs::create_dir_all(&extract_dir)?;
+    fs::create_dir(&extract_dir)?;
+    let _extract_guard = StageDirGuard::new(extract_dir.clone());
     let tar_ok = Command::new("tar.exe")
         .arg("-xf")
         .arg(archive)
@@ -612,12 +791,10 @@ fn install_windows_portable(archive: &Path, stage_dir: &Path, config_path: &Path
                 "-NoProfile",
                 "-NonInteractive",
                 "-Command",
-                &format!(
-                    "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
-                    ps_escape(archive),
-                    ps_escape(&extract_dir)
-                ),
+                "Expand-Archive -LiteralPath $env:STUTTER_WATCH_ARCHIVE -DestinationPath $env:STUTTER_WATCH_DEST -Force",
             ])
+            .env("STUTTER_WATCH_ARCHIVE", archive)
+            .env("STUTTER_WATCH_DEST", &extract_dir)
             .creation_flags(0x08000000)
             .stdin(Stdio::null())
             .status()?;
@@ -627,51 +804,500 @@ fn install_windows_portable(archive: &Path, stage_dir: &Path, config_path: &Path
     let exe = std::env::current_exe()?;
     let target_dir = exe.parent().context("Missing executable parent")?;
     let pid = std::process::id();
-    let script_path = stage_dir.join("apply-update.ps1");
-    let script = format!(
-        "$ErrorActionPreference = 'Stop'\n\
-         $pidToWait = {pid}\n\
-         $deadline = [DateTime]::UtcNow.AddSeconds(30)\n\
-         while ([DateTime]::UtcNow -lt $deadline) {{\n\
-           if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) {{ break }}\n\
-           Start-Sleep -Milliseconds 150\n\
-         }}\n\
-         Get-ChildItem -LiteralPath '{src}' -Force | ForEach-Object {{\n\
-           if ($_.Name -in @('config.toml','logs')) {{ return }}\n\
-           if ($_.Name -like '*.instance.json' -or $_.Name -like '*.startup.json') {{ return }}\n\
-           $dest = Join-Path '{dst}' $_.Name\n\
-           Copy-Item -LiteralPath $_.FullName -Destination $dest -Recurse -Force\n\
-         }}\n\
-         Start-Process -FilePath '{exe}' -ArgumentList @('--config','{cfg}','--panel')\n\
-         Remove-Item -LiteralPath '{stage}' -Recurse -Force -ErrorAction SilentlyContinue\n",
-        pid = pid,
-        src = ps_escape(&payload_dir),
-        dst = ps_escape(target_dir),
-        exe = ps_escape(&exe),
-        cfg = ps_escape(config_path),
-        stage = ps_escape(stage_dir),
-    );
-    fs::write(&script_path, script)?;
-    Command::new("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-        ])
-        .arg(&script_path)
+    let probe_old_exe = target_dir.join(format!(".stutter-watch-old-{}.exe", "0".repeat(32)));
+    let _ = build_windows_relaunch_spec(pid, &exe, config_path, stage_dir, Some(&probe_old_exe))?;
+
+    let old_exe = copy_portable_payload(&payload_dir, target_dir, &exe)?;
+
+    let spec = build_windows_relaunch_spec(pid, &exe, config_path, stage_dir, old_exe.as_deref())?;
+    let mut cmd = Command::new("powershell.exe");
+    cmd.args(&spec.args)
+        .env_remove("STUTTER_WATCH_OLD_EXE")
         .creation_flags(0x08000000)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
+        .stderr(Stdio::null());
+    for (key, val) in &spec.envs {
+        cmd.env(key, val);
+    }
+    cmd.spawn()?;
     Ok(())
 }
 
 #[cfg(windows)]
-fn ps_escape(path: &Path) -> String {
-    path.to_string_lossy().replace('\'', "''")
+fn should_skip_portable_entry(name: &str) -> bool {
+    name.eq_ignore_ascii_case("config.toml")
+        || name.eq_ignore_ascii_case("logs")
+        || name.to_ascii_lowercase().ends_with(".instance.json")
+        || name.to_ascii_lowercase().ends_with(".startup.json")
+}
+
+#[cfg(windows)]
+fn resolve_portable_file_target(
+    dest_dir: &Path,
+    file_name: &std::ffi::OsStr,
+    current_exe: &Path,
+) -> (PathBuf, bool) {
+    // Match the payload root executable by role (stutter-watch.exe in the same directory as
+    // current_exe) rather than by filename, so user-renamed binaries are replaced in place.
+    let is_payload_exe = file_name
+        .to_string_lossy()
+        .eq_ignore_ascii_case("stutter-watch.exe");
+    if is_payload_exe && current_exe.parent() == Some(dest_dir) {
+        (current_exe.to_path_buf(), true)
+    } else {
+        (dest_dir.join(file_name), false)
+    }
+}
+
+#[cfg(windows)]
+fn create_exclusive_temp_copy(src_path: &Path, target_dir: &Path) -> Result<PathBuf> {
+    use std::io::Write;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    for _ in 0..MAX_STAGE_DIR_ATTEMPTS {
+        let tmp_path = target_dir.join(format!(".stutter-watch-tmp-{}", random_hex(16)?));
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true).share_mode(0);
+        match opts.open(&tmp_path) {
+            Ok(mut dst) => {
+                let copy_res = (|| -> Result<()> {
+                    let mut src = fs::File::open(src_path).with_context(|| {
+                        format!("Failed to open extracted file {}", src_path.display())
+                    })?;
+                    std::io::copy(&mut src, &mut dst).with_context(|| {
+                        format!("Failed to stage update file {}", tmp_path.display())
+                    })?;
+                    dst.flush().with_context(|| {
+                        format!("Failed to flush staged update file {}", tmp_path.display())
+                    })?;
+                    Ok(())
+                })();
+                if let Err(err) = copy_res {
+                    drop(dst);
+                    let _ = fs::remove_file(&tmp_path);
+                    return Err(err);
+                }
+                return Ok(tmp_path);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                return Err(err).with_context(|| {
+                    format!("Failed to create temp update file {}", tmp_path.display())
+                });
+            }
+        }
+    }
+    anyhow::bail!(
+        "Failed to allocate a unique temporary file in {} after {MAX_STAGE_DIR_ATTEMPTS} attempts",
+        target_dir.display()
+    );
+}
+
+#[cfg(windows)]
+struct StagedReplacement {
+    tmp_path: PathBuf,
+    dest_path: PathBuf,
+    is_current_exe: bool,
+}
+
+#[cfg(windows)]
+struct AppliedReplacement {
+    dest_path: PathBuf,
+    backup_path: Option<PathBuf>,
+    is_current_exe: bool,
+}
+
+#[cfg(windows)]
+fn allocate_backup_path(dest_dir: &Path, is_current_exe: bool) -> Result<PathBuf> {
+    for _ in 0..MAX_STAGE_DIR_ATTEMPTS {
+        let candidate = if is_current_exe {
+            dest_dir.join(format!(".stutter-watch-old-{}.exe", random_hex(16)?))
+        } else {
+            dest_dir.join(format!(".stutter-watch-bak-{}", random_hex(16)?))
+        };
+        if !candidate.exists() {
+            return Ok(candidate);
+        }
+    }
+    anyhow::bail!(
+        "Failed to allocate a unique backup path in {} after {MAX_STAGE_DIR_ATTEMPTS} attempts",
+        dest_dir.display()
+    );
+}
+
+#[cfg(windows)]
+fn cleanup_staged_and_dirs(staged: &[StagedReplacement], created_dirs: &[PathBuf]) {
+    for item in staged {
+        let _ = fs::remove_file(&item.tmp_path);
+    }
+    for dir in created_dirs.iter().rev() {
+        let _ = fs::remove_dir(dir);
+    }
+}
+
+#[cfg(windows)]
+fn rollback_applied_replacements(applied: &[AppliedReplacement]) -> Vec<String> {
+    let mut errors = Vec::new();
+    for entry in applied.iter().rev() {
+        match &entry.backup_path {
+            Some(backup_path) => {
+                if let Err(err) = fs::rename(backup_path, &entry.dest_path) {
+                    errors.push(format!(
+                        "failed to restore {} from {}: {err}",
+                        entry.dest_path.display(),
+                        backup_path.display()
+                    ));
+                }
+            }
+            None => {
+                if let Err(err) = fs::remove_file(&entry.dest_path)
+                    && err.kind() != std::io::ErrorKind::NotFound
+                {
+                    errors.push(format!(
+                        "failed to remove newly placed {}: {err}",
+                        entry.dest_path.display()
+                    ));
+                }
+            }
+        }
+    }
+    errors
+}
+
+#[cfg(windows)]
+fn collect_and_stage_portable_payload(
+    src_dir: &Path,
+    dest_dir: &Path,
+    current_exe: &Path,
+    staged: &mut Vec<StagedReplacement>,
+    created_dirs: &mut Vec<PathBuf>,
+) -> Result<()> {
+    for entry in fs::read_dir(src_dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if should_skip_portable_entry(&name_str) {
+            continue;
+        }
+        let src_path = entry.path();
+        let meta = fs::symlink_metadata(&src_path)?;
+        ensure!(
+            !meta.file_type().is_symlink(),
+            "Refusing to copy symlink from update payload: {}",
+            src_path.display()
+        );
+        if meta.is_dir() {
+            let dest_path = dest_dir.join(&name);
+            if !dest_path.exists() {
+                fs::create_dir(&dest_path)?;
+                created_dirs.push(dest_path.clone());
+            } else {
+                let dmeta = fs::symlink_metadata(&dest_path)?;
+                ensure!(
+                    !dmeta.file_type().is_symlink() && dmeta.is_dir(),
+                    "Update target {} is not a regular directory",
+                    dest_path.display()
+                );
+            }
+            collect_and_stage_portable_payload(
+                &src_path,
+                &dest_path,
+                current_exe,
+                staged,
+                created_dirs,
+            )?;
+        } else if meta.is_file() {
+            let (dest_path, is_current_exe) =
+                resolve_portable_file_target(dest_dir, &name, current_exe);
+            let tmp_path = create_exclusive_temp_copy(&src_path, dest_dir)?;
+            staged.push(StagedReplacement {
+                tmp_path,
+                dest_path,
+                is_current_exe,
+            });
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn copy_portable_payload(
+    src_dir: &Path,
+    dest_dir: &Path,
+    current_exe: &Path,
+) -> Result<Option<PathBuf>> {
+    copy_portable_payload_with(src_dir, dest_dir, current_exe, |_, _| Ok(()))
+}
+
+#[cfg(windows)]
+fn copy_portable_payload_with<F>(
+    src_dir: &Path,
+    dest_dir: &Path,
+    current_exe: &Path,
+    mut before_replace: F,
+) -> Result<Option<PathBuf>>
+where
+    F: FnMut(&Path, usize) -> Result<()>,
+{
+    let mut staged = Vec::new();
+    let mut created_dirs = Vec::new();
+    if let Err(err) = collect_and_stage_portable_payload(
+        src_dir,
+        dest_dir,
+        current_exe,
+        &mut staged,
+        &mut created_dirs,
+    ) {
+        cleanup_staged_and_dirs(&staged, &created_dirs);
+        return Err(err);
+    }
+
+    let mut applied: Vec<AppliedReplacement> = Vec::with_capacity(staged.len());
+    for (idx, item) in staged.iter().enumerate() {
+        let step_res: Result<()> = (|| {
+            before_replace(&item.dest_path, idx)?;
+            let dest_parent = item
+                .dest_path
+                .parent()
+                .context("Missing target parent directory")?;
+            match fs::symlink_metadata(&item.dest_path) {
+                Ok(_) => {
+                    let backup_path = allocate_backup_path(dest_parent, item.is_current_exe)?;
+                    fs::rename(&item.dest_path, &backup_path).with_context(|| {
+                        format!(
+                            "Failed to move existing target {} aside",
+                            item.dest_path.display()
+                        )
+                    })?;
+                    if let Err(err) = fs::rename(&item.tmp_path, &item.dest_path) {
+                        let mut rb_errors = Vec::new();
+                        if let Err(rb_err) = fs::rename(&backup_path, &item.dest_path) {
+                            rb_errors.push(format!(
+                                "failed to restore {} from {}: {rb_err}",
+                                item.dest_path.display(),
+                                backup_path.display()
+                            ));
+                        }
+                        rb_errors.extend(rollback_applied_replacements(&applied));
+                        cleanup_staged_and_dirs(&staged[idx..], &created_dirs);
+                        let base_err = anyhow::Error::new(err).context(format!(
+                            "Failed to place updated file at {}",
+                            item.dest_path.display()
+                        ));
+                        return if rb_errors.is_empty() {
+                            Err(base_err)
+                        } else {
+                            Err(base_err.context(format!(
+                                "Rollback encountered errors: {}",
+                                rb_errors.join("; ")
+                            )))
+                        };
+                    }
+                    applied.push(AppliedReplacement {
+                        dest_path: item.dest_path.clone(),
+                        backup_path: Some(backup_path),
+                        is_current_exe: item.is_current_exe,
+                    });
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    fs::rename(&item.tmp_path, &item.dest_path).with_context(|| {
+                        format!(
+                            "Failed to place new update file at {}",
+                            item.dest_path.display()
+                        )
+                    })?;
+                    applied.push(AppliedReplacement {
+                        dest_path: item.dest_path.clone(),
+                        backup_path: None,
+                        is_current_exe: false,
+                    });
+                }
+                Err(err) => {
+                    return Err(err).with_context(|| {
+                        format!(
+                            "Failed to inspect update target {}",
+                            item.dest_path.display()
+                        )
+                    });
+                }
+            }
+            Ok(())
+        })();
+
+        if let Err(err) = step_res {
+            let rb_errors = rollback_applied_replacements(&applied);
+            cleanup_staged_and_dirs(&staged[idx..], &created_dirs);
+            return if rb_errors.is_empty() {
+                Err(err)
+            } else {
+                Err(err.context(format!(
+                    "Rollback encountered errors: {}",
+                    rb_errors.join("; ")
+                )))
+            };
+        }
+    }
+
+    let mut old_exe = None;
+    for entry in applied {
+        if entry.is_current_exe {
+            old_exe = entry.backup_path;
+        } else if let Some(bak) = entry.backup_path {
+            let _ = fs::remove_file(bak);
+        }
+    }
+    Ok(old_exe)
+}
+
+#[cfg(any(windows, test))]
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as usize;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as usize;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as usize;
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[(triple >> 18) & 0x3f] as char);
+        out.push(TABLE[(triple >> 12) & 0x3f] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[(triple >> 6) & 0x3f] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[triple & 0x3f] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+#[cfg(any(windows, test))]
+const MAX_WINDOWS_COMMAND_LINE_UTF16: usize = 32_000;
+
+#[cfg(any(windows, test))]
+struct PowerShellRelaunchSpec {
+    #[cfg(test)]
+    script: String,
+    args: [String; 6],
+    envs: Vec<(&'static str, std::ffi::OsString)>,
+}
+
+#[cfg(any(windows, test))]
+fn windows_command_line_utf16_len(program: &str, args: &[String]) -> usize {
+    let mut len = program.encode_utf16().count();
+    for arg in args {
+        len += 1 + arg.encode_utf16().count();
+    }
+    len + 1
+}
+
+#[cfg(any(windows, test))]
+fn validate_windows_command_line_length(program: &str, args: &[String]) -> Result<usize> {
+    let utf16_len = windows_command_line_utf16_len(program, args);
+    ensure!(
+        utf16_len <= MAX_WINDOWS_COMMAND_LINE_UTF16,
+        "Windows PowerShell command line exceeds safe length ({utf16_len} > {MAX_WINDOWS_COMMAND_LINE_UTF16} UTF-16 code units)"
+    );
+    Ok(utf16_len)
+}
+
+#[cfg(any(windows, test))]
+fn build_windows_relaunch_script(pid: u32, has_old_exe: bool) -> String {
+    let mut script = format!(
+        "$ErrorActionPreference = 'Stop'\n\
+         $pidToWait = {pid}\n\
+         $deadline = [DateTime]::UtcNow.AddSeconds(90)\n\
+         while ([DateTime]::UtcNow -lt $deadline) {{\n\
+           if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) {{ break }}\n\
+           Start-Sleep -Milliseconds 150\n\
+         }}\n\
+         # If the previous process is still alive after the 90s deadline (e.g. slow shutdown under\n\
+         # antivirus or indexing), still launch the updated exe so the user is not left without\n\
+         # the application.\n\
+         if (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue) {{\n\
+           # Proceed with relaunch anyway.\n\
+         }}\n\
+         $relaunchArgs = '--config \"' + $env:STUTTER_WATCH_CONFIG + '\" --panel'\n\
+         Start-Process -FilePath $env:STUTTER_WATCH_EXE -ArgumentList $relaunchArgs\n\
+         Remove-Item -LiteralPath $env:STUTTER_WATCH_STAGE_DIR -Recurse -Force -ErrorAction SilentlyContinue\n",
+    );
+    if has_old_exe {
+        script.push_str(
+            "Remove-Item -LiteralPath $env:STUTTER_WATCH_OLD_EXE -Force -ErrorAction SilentlyContinue\n",
+        );
+    }
+    script
+}
+
+#[cfg(any(windows, test))]
+fn encode_powershell_encoded_command(script: &str) -> String {
+    let utf16_le: Vec<u8> = script
+        .encode_utf16()
+        .flat_map(|unit| unit.to_le_bytes())
+        .collect();
+    encode_base64(&utf16_le)
+}
+
+#[cfg(any(windows, test))]
+fn build_powershell_relaunch_args(script: &str) -> [String; 6] {
+    [
+        "-NoProfile".to_owned(),
+        "-NonInteractive".to_owned(),
+        "-ExecutionPolicy".to_owned(),
+        "Bypass".to_owned(),
+        "-EncodedCommand".to_owned(),
+        encode_powershell_encoded_command(script),
+    ]
+}
+
+#[cfg(any(windows, test))]
+fn build_windows_relaunch_spec(
+    pid: u32,
+    exe: &Path,
+    config_path: &Path,
+    stage_dir: &Path,
+    old_exe: Option<&Path>,
+) -> Result<PowerShellRelaunchSpec> {
+    let mut envs = vec![
+        ("STUTTER_WATCH_EXE", exe.as_os_str().to_os_string()),
+        (
+            "STUTTER_WATCH_CONFIG",
+            config_path.as_os_str().to_os_string(),
+        ),
+        (
+            "STUTTER_WATCH_STAGE_DIR",
+            stage_dir.as_os_str().to_os_string(),
+        ),
+    ];
+    if let Some(old) = old_exe {
+        envs.push(("STUTTER_WATCH_OLD_EXE", old.as_os_str().to_os_string()));
+    }
+    for (key, val) in &envs {
+        let val_str = val.to_string_lossy();
+        ensure!(
+            !val_str.contains('"'),
+            "Windows update path in {key} contains unsupported '\"' character"
+        );
+        let utf16_len = val_str.encode_utf16().count();
+        ensure!(
+            utf16_len <= MAX_WINDOWS_COMMAND_LINE_UTF16,
+            "Windows update path in {key} exceeds maximum length ({utf16_len} > {MAX_WINDOWS_COMMAND_LINE_UTF16} UTF-16 code units)"
+        );
+    }
+
+    let script = build_windows_relaunch_script(pid, old_exe.is_some());
+    let args = build_powershell_relaunch_args(&script);
+    validate_windows_command_line_length("powershell.exe", &args)?;
+    Ok(PowerShellRelaunchSpec {
+        #[cfg(test)]
+        script,
+        args,
+        envs,
+    })
 }
 
 #[cfg(windows)]
@@ -688,19 +1314,107 @@ fn find_portable_root(dir: &Path) -> Result<PathBuf> {
     anyhow::bail!("Extracted archive does not contain stutter-watch.exe")
 }
 
+#[cfg(unix)]
+fn stage_verified_appimage(
+    downloaded: &Path,
+    expected_hash: &str,
+    staged_path: &Path,
+) -> Result<()> {
+    use std::io::{Seek, Write};
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    let mut staged_file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .mode(0o700)
+        .open(staged_path)
+        .with_context(|| {
+            format!(
+                "Failed to create exclusive staged AppImage {}",
+                staged_path.display()
+            )
+        })?;
+
+    let stage_res = (|| -> Result<()> {
+        let mut src_opts = fs::OpenOptions::new();
+        src_opts.read(true);
+        #[cfg(target_os = "linux")]
+        src_opts.custom_flags(libc::O_NOFOLLOW);
+        let mut src = src_opts.open(downloaded).with_context(|| {
+            format!(
+                "Failed to open downloaded AppImage {}",
+                downloaded.display()
+            )
+        })?;
+        std::io::copy(&mut src, &mut staged_file).with_context(|| {
+            format!(
+                "Failed to copy AppImage to staged file {}",
+                staged_path.display()
+            )
+        })?;
+        staged_file.flush().with_context(|| {
+            format!("Failed to flush staged AppImage {}", staged_path.display())
+        })?;
+        staged_file.rewind().with_context(|| {
+            format!("Failed to rewind staged AppImage {}", staged_path.display())
+        })?;
+
+        let mut hasher = Sha256::new();
+        std::io::copy(&mut staged_file, &mut hasher).with_context(|| {
+            format!(
+                "Failed to verify staged AppImage {} before rename",
+                staged_path.display()
+            )
+        })?;
+        let actual = format!("{:x}", hasher.finalize());
+        ensure!(
+            actual.eq_ignore_ascii_case(expected_hash),
+            "SHA-256 checksum mismatch for staged AppImage {} before rename",
+            staged_path.display()
+        );
+        staged_file
+            .set_permissions(fs::Permissions::from_mode(0o755))
+            .with_context(|| {
+                format!(
+                    "Failed to set executable permissions on {}",
+                    staged_path.display()
+                )
+            })?;
+        Ok(())
+    })();
+
+    if let Err(err) = stage_res {
+        drop(staged_file);
+        let _ = fs::remove_file(staged_path);
+        return Err(err);
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "linux")]
-fn install_linux_appimage(downloaded: &Path, config_path: &Path) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
+fn install_linux_appimage(
+    downloaded: &Path,
+    expected_hash: &str,
+    config_path: &Path,
+) -> Result<()> {
     let appimage =
         PathBuf::from(std::env::var_os("APPIMAGE").context("APPIMAGE path unavailable")?);
     let parent = appimage.parent().context("AppImage parent unavailable")?;
-    let staged = parent.join(format!(
+    let linux_stage_dir = create_exclusive_stage_dir_in(parent)?;
+    let _linux_stage_guard = StageDirGuard::new(linux_stage_dir.clone());
+    let staged = linux_stage_dir.join(format!(
         ".stutter-watch-update-{}.AppImage",
-        std::process::id()
+        random_hex(16)?
     ));
-    fs::copy(downloaded, &staged)?;
-    fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))?;
-    fs::rename(&staged, &appimage)?;
+    stage_verified_appimage(downloaded, expected_hash, &staged)?;
+    fs::rename(&staged, &appimage).with_context(|| {
+        format!(
+            "Failed to replace AppImage {} with staged update",
+            appimage.display()
+        )
+    })?;
+    drop(_linux_stage_guard);
     Command::new(&appimage)
         .arg("--config")
         .arg(config_path)
@@ -1164,5 +1878,566 @@ fyU+kHh4e/o2SdXkk2GBkdPlNpl9X02+WF8Ut1/YNJHznvfaMcVR2YTgYB23D8T6mT/7bp7sPy0bj/l3
             requested_urls,
             vec![sums_url.to_owned(), sig_url.to_owned()]
         );
+    }
+
+    #[test]
+    fn stage_dir_name_uses_16_random_bytes_and_is_unique() {
+        let first = generate_stage_dir_name().expect("first random stage dir name");
+        let second = generate_stage_dir_name().expect("second random stage dir name");
+        let expected_len = UPDATE_STAGE_DIR_PREFIX.len() + UPDATE_STAGE_DIR_RANDOM_BYTES * 2;
+        assert_eq!(first.len(), expected_len);
+        assert_eq!(second.len(), expected_len);
+        assert!(first.starts_with(UPDATE_STAGE_DIR_PREFIX));
+        assert!(second.starts_with(UPDATE_STAGE_DIR_PREFIX));
+        assert!(
+            first[UPDATE_STAGE_DIR_PREFIX.len()..]
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit())
+        );
+        assert!(
+            second[UPDATE_STAGE_DIR_PREFIX.len()..]
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit())
+        );
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn exclusive_stage_dir_creation_rejects_existing_directory() {
+        let temp = tempfile::tempdir().expect("create tempdir");
+        let existing = temp.path().join("stutter-watch-update-existing");
+        create_stage_dir_at(&existing).expect("initial create_dir succeeds");
+        let err = create_stage_dir_at(&existing).expect_err("duplicate create_dir must fail");
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+
+        let unique = create_exclusive_stage_dir_in(temp.path()).expect("exclusive dir succeeds");
+        assert!(unique.is_dir());
+        assert_ne!(unique, existing);
+    }
+
+    #[test]
+    fn write_new_file_rejects_existing_file_without_overwriting() {
+        let temp = tempfile::tempdir().expect("create tempdir");
+        let file_path = temp.path().join("payload.bin");
+        write_new_file(&file_path, b"original").expect("initial write_new_file succeeds");
+
+        let err = write_new_file(&file_path, b"tampered").expect_err("overwrite must fail");
+        assert!(
+            err.chain().any(|cause| cause
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|io| io.kind() == std::io::ErrorKind::AlreadyExists)),
+            "expected AlreadyExists error, got: {err:#}"
+        );
+        assert_eq!(fs::read(&file_path).unwrap(), b"original");
+    }
+
+    #[test]
+    fn open_read_locked_and_verify_sha256_detects_mismatch_and_accepts_valid() {
+        let temp = tempfile::tempdir().expect("create tempdir");
+        let file_path = temp.path().join("staged.bin");
+        let payload = b"verified-installer-bytes";
+        write_new_file(&file_path, payload).expect("write staged file");
+
+        let valid_hash = sha256_hex(payload);
+        let locked =
+            open_read_locked_and_verify_sha256(&file_path, &valid_hash).expect("valid hash");
+        drop(locked);
+
+        let wrong_hash = sha256_hex(b"tampered-bytes");
+        let err =
+            open_read_locked_and_verify_sha256(&file_path, &wrong_hash).expect_err("wrong hash");
+        assert!(
+            err.to_string().contains("SHA-256 checksum mismatch"),
+            "unexpected error: {err:#}"
+        );
+    }
+
+    fn decode_base64_for_test(input: &str) -> Vec<u8> {
+        let mut out = Vec::new();
+        let bytes = input.as_bytes();
+        assert_eq!(bytes.len() % 4, 0, "base64 length must be multiple of 4");
+        let val = |b: u8| -> u8 {
+            match b {
+                b'A'..=b'Z' => b - b'A',
+                b'a'..=b'z' => b - b'a' + 26,
+                b'0'..=b'9' => b - b'0' + 52,
+                b'+' => 62,
+                b'/' => 63,
+                _ => panic!("unexpected base64 char: {b:?}"),
+            }
+        };
+        for chunk in bytes.chunks_exact(4) {
+            let b0 = val(chunk[0]) as u32;
+            let b1 = val(chunk[1]) as u32;
+            let b2 = if chunk[2] == b'=' {
+                0
+            } else {
+                val(chunk[2]) as u32
+            };
+            let b3 = if chunk[3] == b'=' {
+                0
+            } else {
+                val(chunk[3]) as u32
+            };
+            let triple = (b0 << 18) | (b1 << 12) | (b2 << 6) | b3;
+            out.push(((triple >> 16) & 0xff) as u8);
+            if chunk[2] != b'=' {
+                out.push(((triple >> 8) & 0xff) as u8);
+            }
+            if chunk[3] != b'=' {
+                out.push((triple & 0xff) as u8);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn powershell_relaunch_args_use_encoded_command_without_temp_script_and_roundtrip() {
+        let exe = Path::new(r"C:\Program Files\O'Brien\stutter-watch.exe");
+        let cfg = Path::new(r"C:\Users\test\AppData\Roaming\stutter-watch\config.toml");
+        let stage = Path::new(r"C:\Users\test\AppData\Local\Temp\stutter-watch-update-0123");
+        let old = Path::new(r"C:\Program Files\O'Brien\.stutter-watch-old-abcd.exe");
+
+        let spec = build_windows_relaunch_spec(4242, exe, cfg, stage, Some(old))
+            .expect("valid relaunch spec");
+
+        assert!(!spec.args.iter().any(|a| a == "-File" || a.contains(".ps1")));
+        assert_eq!(spec.args[4], "-EncodedCommand");
+        assert!(
+            windows_command_line_utf16_len("powershell.exe", &spec.args)
+                <= MAX_WINDOWS_COMMAND_LINE_UTF16
+        );
+
+        let raw_utf16 = decode_base64_for_test(&spec.args[5]);
+        assert_eq!(raw_utf16.len() % 2, 0);
+        let units: Vec<u16> = raw_utf16
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect();
+        let decoded = String::from_utf16(&units).expect("valid UTF-16LE");
+        assert_eq!(decoded, spec.script);
+        assert!(!decoded.contains("O'Brien"));
+        assert!(!decoded.contains("config.toml"));
+        assert!(decoded.contains("$env:STUTTER_WATCH_EXE"));
+        assert!(decoded.contains("$env:STUTTER_WATCH_CONFIG"));
+        assert!(decoded.contains("$env:STUTTER_WATCH_STAGE_DIR"));
+        assert!(decoded.contains("$env:STUTTER_WATCH_OLD_EXE"));
+        assert!(!decoded.contains("Copy-Item"));
+        assert_eq!(
+            spec.envs,
+            vec![
+                ("STUTTER_WATCH_EXE", exe.as_os_str().to_os_string()),
+                ("STUTTER_WATCH_CONFIG", cfg.as_os_str().to_os_string()),
+                ("STUTTER_WATCH_STAGE_DIR", stage.as_os_str().to_os_string()),
+                ("STUTTER_WATCH_OLD_EXE", old.as_os_str().to_os_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn powershell_relaunch_spec_isolates_unicode_quotes_and_injection_payloads() {
+        let malicious_exe = Path::new(
+            "C:\\Users\\O\u{2019}Brien\\O\u{2018}Connor\u{2019}; Start-Process calc; #\\stutter-watch.exe",
+        );
+        let malicious_cfg =
+            Path::new("C:\\Users\\test\u{201A}dir\u{201B}\\config\nStart-Process calc.toml");
+        let stage = Path::new("C:\\Temp\\stutter\u{2019}stage");
+
+        let spec = build_windows_relaunch_spec(1337, malicious_exe, malicious_cfg, stage, None)
+            .expect("unicode quotes in paths must not fail");
+
+        assert!(!spec.script.contains('\u{2019}'));
+        assert!(!spec.script.contains('\u{2018}'));
+        assert!(!spec.script.contains('\u{201A}'));
+        assert!(!spec.script.contains('\u{201B}'));
+        assert!(!spec.script.contains("Start-Process calc"));
+        assert!(!spec.script.contains("STUTTER_WATCH_OLD_EXE"));
+
+        let raw_utf16 = decode_base64_for_test(&spec.args[5]);
+        let units: Vec<u16> = raw_utf16
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect();
+        let decoded = String::from_utf16(&units).expect("valid UTF-16LE");
+        assert_eq!(decoded, spec.script);
+        assert_eq!(spec.envs[0].1, malicious_exe.as_os_str());
+        assert_eq!(spec.envs[1].1, malicious_cfg.as_os_str());
+        assert_eq!(spec.envs[2].1, stage.as_os_str());
+    }
+
+    #[test]
+    fn windows_command_line_length_rejects_oversized_command_and_long_paths() {
+        let oversized_arg = "A".repeat(MAX_WINDOWS_COMMAND_LINE_UTF16);
+        let args = [oversized_arg];
+        let err = validate_windows_command_line_length("powershell.exe", &args)
+            .expect_err("command line exceeding 32,000 UTF-16 units must fail");
+        assert!(err.to_string().contains("exceeds safe length"));
+
+        let huge_dir = "x".repeat(MAX_WINDOWS_COMMAND_LINE_UTF16 + 100);
+        let huge_exe = PathBuf::from(format!(r"C:\{huge_dir}\stutter-watch.exe"));
+        let cfg = Path::new(r"C:\cfg\config.toml");
+        let stage = Path::new(r"C:\stage");
+        let err = build_windows_relaunch_spec(99, &huge_exe, cfg, stage, None)
+            .err()
+            .expect("oversized path must fail before any disk changes");
+        assert!(err.to_string().contains("exceeds maximum length"));
+    }
+
+    #[test]
+    fn stage_dir_guard_cleans_up_on_drop_unless_disarmed() {
+        let temp = tempfile::tempdir().expect("create tempdir");
+        let leaked_dir = create_exclusive_stage_dir_in(temp.path()).expect("create stage dir");
+        fs::write(leaked_dir.join("payload.bin"), b"bytes").expect("write staged file");
+        {
+            let _guard = StageDirGuard::new(leaked_dir.clone());
+        }
+        assert!(
+            !leaked_dir.exists(),
+            "StageDirGuard must remove stage_dir on error/drop"
+        );
+
+        let kept_dir = create_exclusive_stage_dir_in(temp.path()).expect("create kept dir");
+        {
+            let mut guard = StageDirGuard::new(kept_dir.clone());
+            guard.disarm();
+        }
+        assert!(
+            kept_dir.exists(),
+            "disarmed StageDirGuard must preserve stage_dir"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn portable_payload_partial_phase2_failure_rolls_back_all_changes() {
+        let temp = tempfile::tempdir().expect("create tempdir");
+        let src_dir = temp.path().join("src");
+        let dest_dir = temp.path().join("dest");
+        fs::create_dir_all(src_dir.join("sub")).expect("create src");
+        fs::create_dir_all(&dest_dir).expect("create dest");
+
+        let current_exe = dest_dir.join("stutter-watch.exe");
+        let existing_dll = dest_dir.join("helper.dll");
+        let untouched_cfg = dest_dir.join("config.toml");
+        fs::write(&current_exe, b"old-exe").expect("write old exe");
+        fs::write(&existing_dll, b"old-dll").expect("write old dll");
+        fs::write(&untouched_cfg, b"user-config").expect("write config");
+
+        fs::write(src_dir.join("stutter-watch.exe"), b"new-exe").expect("write new exe");
+        fs::write(src_dir.join("helper.dll"), b"new-dll").expect("write new dll");
+        fs::write(src_dir.join("sub").join("extra.dat"), b"new-extra").expect("write extra");
+        fs::write(src_dir.join("config.toml"), b"default-config").expect("write src config");
+
+        let err = copy_portable_payload_with(&src_dir, &dest_dir, &current_exe, |path, idx| {
+            if idx >= 2 {
+                anyhow::bail!("simulated sharing violation on {}", path.display());
+            }
+            Ok(())
+        })
+        .expect_err("simulated phase 2 failure must fail");
+        assert!(err.to_string().contains("simulated sharing violation"));
+
+        assert_eq!(fs::read(&current_exe).unwrap(), b"old-exe");
+        assert_eq!(fs::read(&existing_dll).unwrap(), b"old-dll");
+        assert_eq!(fs::read(&untouched_cfg).unwrap(), b"user-config");
+        assert!(!dest_dir.join("sub").exists());
+
+        let leftovers: Vec<_> = fs::read_dir(&dest_dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            !leftovers
+                .iter()
+                .any(|name| name.starts_with(".stutter-watch-")),
+            "unexpected leftover temp/backup files: {leftovers:?}"
+        );
+    }
+
+    fn parse_windows_command_line_args(cmd: &str) -> Vec<String> {
+        let chars: Vec<char> = cmd.chars().collect();
+        let mut args = Vec::new();
+        let mut i = 0;
+        while i < chars.len() {
+            while i < chars.len() && (chars[i] == ' ' || chars[i] == '\t') {
+                i += 1;
+            }
+            if i >= chars.len() {
+                break;
+            }
+            let mut arg = String::new();
+            let mut in_quotes = false;
+            while i < chars.len() {
+                if !in_quotes && (chars[i] == ' ' || chars[i] == '\t') {
+                    break;
+                }
+                if chars[i] == '\\' {
+                    let mut backslashes = 0;
+                    while i < chars.len() && chars[i] == '\\' {
+                        backslashes += 1;
+                        i += 1;
+                    }
+                    if i < chars.len() && chars[i] == '"' {
+                        arg.extend(std::iter::repeat_n('\\', backslashes / 2));
+                        if backslashes % 2 == 0 {
+                            in_quotes = !in_quotes;
+                        } else {
+                            arg.push('"');
+                        }
+                        i += 1;
+                    } else {
+                        arg.extend(std::iter::repeat_n('\\', backslashes));
+                    }
+                } else if chars[i] == '"' {
+                    if in_quotes && i + 1 < chars.len() && chars[i + 1] == '"' {
+                        arg.push('"');
+                        i += 2;
+                    } else {
+                        in_quotes = !in_quotes;
+                        i += 1;
+                    }
+                } else {
+                    arg.push(chars[i]);
+                    i += 1;
+                }
+            }
+            args.push(arg);
+        }
+        args
+    }
+
+    #[test]
+    fn powershell_relaunch_args_quote_config_path_with_spaces_and_reject_double_quotes() {
+        let exe = Path::new(r"C:\Program Files\Stutter Watch\stutter-watch.exe");
+        let cfg_with_spaces =
+            Path::new(r"C:\Users\Alice Smith\AppData\Roaming\stutter watch\config.toml");
+        let stage = Path::new(r"C:\Users\Alice Smith\AppData\Local\Temp\stage");
+
+        let spec = build_windows_relaunch_spec(4242, exe, cfg_with_spaces, stage, None)
+            .expect("path with spaces must succeed");
+
+        assert!(spec.script.contains("AddSeconds(90)"));
+        assert!(spec.script.contains("Get-Process -Id $pidToWait"));
+        assert!(!spec.script.contains("@("));
+        assert!(!spec.script.contains("Alice Smith"));
+        assert!(
+            spec.script.contains(
+                "$relaunchArgs = '--config \"' + $env:STUTTER_WATCH_CONFIG + '\" --panel'"
+            )
+        );
+        assert!(spec.script.contains(
+            "Start-Process -FilePath $env:STUTTER_WATCH_EXE -ArgumentList $relaunchArgs"
+        ));
+
+        let cfg_env = spec
+            .envs
+            .iter()
+            .find(|(k, _)| *k == "STUTTER_WATCH_CONFIG")
+            .map(|(_, v)| v.to_string_lossy().into_owned())
+            .expect("STUTTER_WATCH_CONFIG env present");
+        let evaluated_args = format!("--config \"{cfg_env}\" --panel");
+        assert!(evaluated_args.contains(&format!("\"{}\"", cfg_with_spaces.display())));
+
+        let parsed = parse_windows_command_line_args(&evaluated_args);
+        assert_eq!(
+            parsed,
+            vec![
+                "--config".to_owned(),
+                cfg_with_spaces.to_string_lossy().into_owned(),
+                "--panel".to_owned(),
+            ]
+        );
+
+        let bad_cfg = Path::new(r#"C:\Users\bad"dir\config.toml"#);
+        let err = build_windows_relaunch_spec(4242, exe, bad_cfg, stage, None)
+            .err()
+            .expect("path containing double quote must fail");
+        assert!(err.to_string().contains('"'));
+
+        let bad_exe = Path::new(r#"C:\Program Files\bad"exe\stutter-watch.exe"#);
+        let err = build_windows_relaunch_spec(4242, bad_exe, cfg_with_spaces, stage, None)
+            .err()
+            .expect("exe path containing double quote must fail");
+        assert!(err.to_string().contains('"'));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn portable_payload_replaces_renamed_current_exe_in_place() {
+        let temp = tempfile::tempdir().expect("create tempdir");
+        let src_dir = temp.path().join("src");
+        let dest_dir = temp.path().join("dest");
+        fs::create_dir_all(&src_dir).expect("create src");
+        fs::create_dir_all(&dest_dir).expect("create dest");
+
+        let current_exe = dest_dir.join("stutter-watch-custom.exe");
+        let helper_dll = dest_dir.join("helper.dll");
+        fs::write(&current_exe, b"old-custom-exe").expect("write old custom exe");
+        fs::write(&helper_dll, b"old-dll").expect("write old dll");
+
+        fs::write(src_dir.join("stutter-watch.exe"), b"new-exe").expect("write new exe");
+        fs::write(src_dir.join("helper.dll"), b"new-dll").expect("write new dll");
+
+        let mut staged = Vec::new();
+        let mut created_dirs = Vec::new();
+        collect_and_stage_portable_payload(
+            &src_dir,
+            &dest_dir,
+            &current_exe,
+            &mut staged,
+            &mut created_dirs,
+        )
+        .expect("stage renamed exe plan");
+        let exe_entry = staged
+            .iter()
+            .find(|item| item.is_current_exe)
+            .expect("payload stutter-watch.exe must map to current_exe");
+        assert_eq!(exe_entry.dest_path, current_exe);
+        cleanup_staged_and_dirs(&staged, &created_dirs);
+
+        let old_exe = copy_portable_payload(&src_dir, &dest_dir, &current_exe)
+            .expect("copy portable payload")
+            .expect("renamed current_exe must produce old_exe backup");
+        assert!(old_exe.exists());
+        assert_eq!(fs::read(&current_exe).unwrap(), b"new-exe");
+        assert_eq!(fs::read(&helper_dll).unwrap(), b"new-dll");
+        assert!(
+            !dest_dir.join("stutter-watch.exe").exists(),
+            "must not leave unrenamed stutter-watch.exe alongside renamed binary"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn portable_payload_phase1_staging_failure_cleans_up_temps_and_dirs() {
+        let temp = tempfile::tempdir().expect("create tempdir");
+        let src_dir = temp.path().join("src");
+        let dest_dir = temp.path().join("dest");
+        fs::create_dir_all(src_dir.join("aaa_new_dir")).expect("create new_dir");
+        fs::create_dir_all(src_dir.join("zzz_conflict")).expect("create conflict dir");
+        fs::create_dir_all(&dest_dir).expect("create dest");
+
+        let current_exe = dest_dir.join("stutter-watch.exe");
+        let existing_file = dest_dir.join("existing.txt");
+        let conflict_file = dest_dir.join("zzz_conflict");
+        fs::write(&current_exe, b"old-exe").expect("write old exe");
+        fs::write(&existing_file, b"keep-me").expect("write existing");
+        fs::write(&conflict_file, b"not-a-dir").expect("write conflict file");
+
+        fs::write(src_dir.join("aaa_new_dir").join("staged.dat"), b"new-data")
+            .expect("write staged.dat");
+        fs::write(src_dir.join("zzz_conflict").join("child.dat"), b"conflict")
+            .expect("write child.dat");
+
+        let err = copy_portable_payload(&src_dir, &dest_dir, &current_exe)
+            .expect_err("directory-over-file conflict in phase 1 must fail");
+        assert!(err.to_string().contains("not a regular directory"));
+
+        assert!(
+            !dest_dir.join("aaa_new_dir").exists(),
+            "created directory must be removed on phase 1 failure"
+        );
+        assert_eq!(fs::read(&existing_file).unwrap(), b"keep-me");
+        assert_eq!(fs::read(&conflict_file).unwrap(), b"not-a-dir");
+        let leftovers: Vec<_> = fs::read_dir(&dest_dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            !leftovers
+                .iter()
+                .any(|name| name.starts_with(".stutter-watch-")),
+            "unexpected leftover temp files after phase 1 failure: {leftovers:?}"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn portable_payload_rollback_failure_is_reported_in_error() {
+        let temp = tempfile::tempdir().expect("create tempdir");
+        let src_dir = temp.path().join("src");
+        let dest_dir = temp.path().join("dest");
+        fs::create_dir_all(&src_dir).expect("create src");
+        fs::create_dir_all(&dest_dir).expect("create dest");
+
+        let current_exe = dest_dir.join("stutter-watch.exe");
+        let first = dest_dir.join("a_first.dll");
+        let second = dest_dir.join("b_second.dll");
+        fs::write(&current_exe, b"old-exe").expect("write old exe");
+        fs::write(&first, b"old-first").expect("write first");
+        fs::write(&second, b"old-second").expect("write second");
+
+        fs::write(src_dir.join("a_first.dll"), b"new-first").expect("write new first");
+        fs::write(src_dir.join("b_second.dll"), b"new-second").expect("write new second");
+
+        let err = copy_portable_payload_with(&src_dir, &dest_dir, &current_exe, |_, idx| {
+            if idx == 1 {
+                // Sabotage backup of the first file so rollback_applied_replacements fails.
+                for entry in fs::read_dir(&dest_dir)? {
+                    let entry = entry?;
+                    if entry
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with(".stutter-watch-bak-")
+                    {
+                        fs::remove_file(entry.path())?;
+                    }
+                }
+                anyhow::bail!("simulated phase 2 failure");
+            }
+            Ok(())
+        })
+        .expect_err("phase 2 failure with broken rollback must fail");
+
+        let full_err = format!("{err:#}");
+        assert!(
+            full_err.contains("Rollback encountered errors"),
+            "missing rollback error summary in: {full_err}"
+        );
+        assert!(
+            full_err.contains("failed to restore"),
+            "missing restore failure detail in: {full_err}"
+        );
+        assert!(
+            full_err.contains("simulated phase 2 failure"),
+            "missing root cause in: {full_err}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linux_stage_verified_appimage_rejects_existing_file_and_verifies_sha256() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().expect("create tempdir");
+        let downloaded = temp.path().join("downloaded.AppImage");
+        let payload = b"synthetic-appimage-bytes";
+        fs::write(&downloaded, payload).expect("write downloaded appimage");
+        let valid_hash = sha256_hex(payload);
+
+        let existing = temp.path().join(".stutter-watch-update-existing.AppImage");
+        fs::write(&existing, b"pre-existing").expect("create existing file");
+        let err = stage_verified_appimage(&downloaded, &valid_hash, &existing)
+            .expect_err("exclusive creation must reject existing file");
+        assert!(
+            err.chain().any(|cause| cause
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|io| io.kind() == std::io::ErrorKind::AlreadyExists)),
+            "expected AlreadyExists error, got: {err:#}"
+        );
+        assert_eq!(fs::read(&existing).unwrap(), b"pre-existing");
+
+        let staged = temp.path().join(".stutter-watch-update-fresh.AppImage");
+        stage_verified_appimage(&downloaded, &valid_hash, &staged).expect("valid staging");
+        assert_eq!(fs::read(&staged).unwrap(), payload);
+        let mode = fs::metadata(&staged).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o755);
+
+        let bad_staged = temp.path().join(".stutter-watch-update-bad.AppImage");
+        let wrong_hash = sha256_hex(b"other-bytes");
+        let err = stage_verified_appimage(&downloaded, &wrong_hash, &bad_staged)
+            .expect_err("wrong hash must fail");
+        assert!(err.to_string().contains("SHA-256 checksum mismatch"));
+        assert!(!bad_staged.exists());
     }
 }
