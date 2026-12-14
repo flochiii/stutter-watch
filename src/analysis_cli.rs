@@ -174,6 +174,9 @@ pub struct VerifyArgs {
     pub files: Vec<PathBuf>,
     #[arg(long)]
     pub json: bool,
+    /// Rebuild index.jsonl from all managed capture files in the configured logs directory.
+    #[arg(long)]
+    pub rebuild_index: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -262,6 +265,9 @@ fn collect_capture_files(logs_dir: &Path) -> Result<Vec<PathBuf>> {
             continue;
         }
         let path = entry.path();
+        if path.file_name().and_then(|n| n.to_str()) == Some("index.jsonl") {
+            continue;
+        }
         if path
             .extension()
             .and_then(|e| e.to_str())
@@ -275,6 +281,16 @@ fn collect_capture_files(logs_dir: &Path) -> Result<Vec<PathBuf>> {
 }
 
 fn verify_into(args: &VerifyArgs, logs_dir: Option<&Path>, out: &mut impl Write) -> Result<usize> {
+    let rebuilt_segments = if args.rebuild_index {
+        ensure!(
+            args.files.is_empty(),
+            "--rebuild-index operates on the configured logs directory; do not pass explicit file arguments"
+        );
+        let dir = logs_dir.context("No logs directory configured")?;
+        Some((dir, crate::storage::rebuild_segment_index(dir)?))
+    } else {
+        None
+    };
     let paths = if args.files.is_empty() {
         let dir = logs_dir.context("No capture files selected")?;
         collect_capture_files(dir)?
@@ -295,7 +311,7 @@ fn verify_into(args: &VerifyArgs, logs_dir: Option<&Path>, out: &mut impl Write)
         results.push(health);
     }
     if args.json {
-        let payload = json!({
+        let mut payload = json!({
             "schema_version": 1,
             "files": results,
             "summary": VerifySummary {
@@ -305,8 +321,20 @@ fn verify_into(args: &VerifyArgs, logs_dir: Option<&Path>, out: &mut impl Write)
                 damaged_files,
             }
         });
+        if let Some((_, count)) = rebuilt_segments
+            && let Some(obj) = payload.as_object_mut()
+        {
+            obj.insert("rebuilt_segments".into(), json!(count));
+        }
         writeln!(out, "{}", serde_json::to_string_pretty(&payload)?)?;
     } else {
+        if let Some((dir, count)) = rebuilt_segments {
+            writeln!(
+                out,
+                "rebuilt index: {count} segment(s) in {}",
+                dir.display()
+            )?;
+        }
         for h in &results {
             if let Some(err) = &h.error {
                 let first_line = err.lines().next().unwrap_or(err.as_str());
@@ -410,6 +438,7 @@ mod tests {
         let args = VerifyArgs {
             files: Vec::new(),
             json: false,
+            rebuild_index: false,
         };
         let damaged = verify_into(&args, Some(temp.path()), &mut buf).unwrap();
         assert_eq!(damaged, 0);
@@ -480,6 +509,7 @@ mod tests {
             &VerifyArgs {
                 files: Vec::new(),
                 json: false,
+                rebuild_index: false,
             },
             Some(&dir_clean),
             &mut Vec::new(),
@@ -499,6 +529,7 @@ mod tests {
             &VerifyArgs {
                 files: Vec::new(),
                 json: false,
+                rebuild_index: false,
             },
             Some(&dir_trunc),
             &mut Vec::new(),
@@ -524,6 +555,7 @@ mod tests {
             &VerifyArgs {
                 files: Vec::new(),
                 json: false,
+                rebuild_index: false,
             },
             Some(temp.path()),
             &mut buf,
@@ -547,6 +579,7 @@ mod tests {
             &VerifyArgs {
                 files: Vec::new(),
                 json: false,
+                rebuild_index: false,
             },
             Some(temp.path()),
             &mut buf,
@@ -578,6 +611,7 @@ mod tests {
             &VerifyArgs {
                 files: Vec::new(),
                 json: false,
+                rebuild_index: false,
             },
             Some(temp.path()),
             &mut buf,
@@ -630,6 +664,7 @@ mod tests {
             &VerifyArgs {
                 files: vec![marked.clone(), legacy.clone(), newer.clone()],
                 json: false,
+                rebuild_index: false,
             },
             None,
             &mut text_out,
@@ -647,6 +682,7 @@ mod tests {
             &VerifyArgs {
                 files: vec![marked, legacy, newer],
                 json: true,
+                rebuild_index: false,
             },
             None,
             &mut json_out,
@@ -699,6 +735,7 @@ mod tests {
             &VerifyArgs {
                 files: vec![incident_path.clone()],
                 json: false,
+                rebuild_index: false,
             },
             None,
             &mut text_out,
@@ -716,6 +753,7 @@ mod tests {
             &VerifyArgs {
                 files: vec![incident_path],
                 json: true,
+                rebuild_index: false,
             },
             None,
             &mut json_out,
@@ -726,5 +764,112 @@ mod tests {
         assert_eq!(payload["summary"]["damaged_files"], 0);
         assert_eq!(payload["files"][0]["format_version"], 1);
         assert_eq!(payload["files"][0]["incident_complete"], true);
+    }
+
+    #[test]
+    fn verify_rebuild_index_rebuilds_managed_files_while_plain_verify_is_read_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("incidents")).unwrap();
+        std::fs::create_dir_all(root.join("protected")).unwrap();
+
+        let write_lz4 = |path: &Path, records: &[Record]| {
+            let file = std::fs::File::create(path).unwrap();
+            let mut enc = lz4_flex::frame::FrameEncoder::new(file);
+            for r in records {
+                writeln!(enc, "{}", serde_json::to_string(r).unwrap()).unwrap();
+            }
+            enc.finish().unwrap();
+        };
+
+        let s1 = root.join("stutter-1.jsonl.lz4");
+        let s2 = root.join("incidents/incident-2.jsonl.lz4");
+        let s3 = root.join("protected/incident-3.jsonl.lz4");
+        write_lz4(
+            &s1,
+            &[
+                crate::model::format_marker(),
+                Record::Sample(Box::new(Sample {
+                    ts_ms: 1_000,
+                    ..Default::default()
+                })),
+            ],
+        );
+        write_lz4(
+            &s2,
+            &[
+                crate::model::format_marker(),
+                Record::Incident(Incident {
+                    id: "2".into(),
+                    start_ms: 5_000,
+                    end_ms: 6_000,
+                    complete: true,
+                    ..Default::default()
+                }),
+            ],
+        );
+        write_lz4(
+            &s3,
+            &[
+                crate::model::format_marker(),
+                Record::Sample(Box::new(Sample {
+                    ts_ms: 10_000,
+                    ..Default::default()
+                })),
+            ],
+        );
+
+        let index_file = root.join("index.jsonl");
+        assert!(!index_file.exists());
+
+        // Plain verify must remain strictly read-only.
+        let mut out = Vec::new();
+        let damaged = verify_into(
+            &VerifyArgs {
+                files: Vec::new(),
+                json: false,
+                rebuild_index: false,
+            },
+            Some(root),
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(damaged, 0);
+        assert!(!index_file.exists());
+
+        // Passing explicit files with --rebuild-index must fail clearly.
+        assert!(
+            verify_into(
+                &VerifyArgs {
+                    files: vec![s1.clone()],
+                    json: false,
+                    rebuild_index: true,
+                },
+                Some(root),
+                &mut Vec::new(),
+            )
+            .is_err()
+        );
+
+        // --rebuild-index indexes all managed files (root + incidents + protected).
+        let mut json_out = Vec::new();
+        let damaged = verify_into(
+            &VerifyArgs {
+                files: Vec::new(),
+                json: true,
+                rebuild_index: true,
+            },
+            Some(root),
+            &mut json_out,
+        )
+        .unwrap();
+        assert_eq!(damaged, 0);
+        assert!(index_file.exists());
+        let payload: serde_json::Value = serde_json::from_slice(&json_out).unwrap();
+        assert_eq!(payload["rebuilt_segments"], 3);
+
+        // segments_for_range now prunes non-overlapping segments.
+        let selected = crate::storage::segments_for_range(root, 4_500, 6_500).unwrap();
+        assert_eq!(selected, vec![s2]);
     }
 }

@@ -92,6 +92,12 @@ enum Command {
     Report {
         #[arg(long, default_value_t = 24)]
         hours: u64,
+        /// Start of report window (Unix epoch ms or RFC3339/ISO-8601 UTC timestamp).
+        #[arg(long, value_name = "EPOCH_MS_OR_ISO")]
+        since: Option<String>,
+        /// End of report window (Unix epoch ms or RFC3339/ISO-8601 UTC timestamp).
+        #[arg(long, value_name = "EPOCH_MS_OR_ISO")]
+        until: Option<String>,
         #[arg(long)]
         output: Option<PathBuf>,
     },
@@ -230,12 +236,21 @@ fn execute(cli: Cli, update_recovery: &stutter_watch::updater::UpdateRecoveryRep
             }
             config.save(&cli.config)
         }
-        Some(Command::Report { hours, output }) => {
+        Some(Command::Report {
+            hours,
+            since,
+            until,
+            output,
+        }) => {
             let config = Config::load(&cli.config)?;
-            println!(
-                "{}",
-                report::generate(&config, hours, output.as_deref())?.display()
-            );
+            let path = if since.is_some() || until.is_some() {
+                let (start, end) =
+                    report::resolve_report_window(hours, since.as_deref(), until.as_deref())?;
+                report::generate_range(&config, start, end, output.as_deref())?
+            } else {
+                report::generate(&config, hours, output.as_deref())?
+            };
+            println!("{}", path.display());
             Ok(())
         }
         Some(Command::InstallAutostart { elevated, start }) => {

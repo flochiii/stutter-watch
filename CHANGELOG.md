@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- Segment time-range index (`index.jsonl`) with atomic updates, conservative fallback, `verify --rebuild-index`, and `report --since` / `--until` range selection.
 - On-disk `Record::Format` (`schema_version = 1`) marker, honest unknown loss reporting for legacy/newer captures, `verify` format reporting, and `schema/record.schema.json` envelope schema with `docs/FORMAT.md`.
 - Tolerant capture reading in `analyze`/`compare`/`summarize` (with `--strict` to fail on the first damaged record) and a read-only `verify` CLI command (`--json`, exit code `3` on damaged captures).
 - Root `CHANGELOG.md` and `CODE_OF_CONDUCT.md`.

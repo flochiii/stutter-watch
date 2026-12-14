@@ -10,9 +10,26 @@ use std::{
     fs::{self, File, FileTimes, OpenOptions},
     io::{BufRead, BufReader, BufWriter, Read, Write},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, SystemTime},
 };
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SegmentIndexEntry {
+    pub path: String,
+    pub first_ts: Option<u64>,
+    pub last_ts: Option<u64>,
+    pub records: usize,
+    pub compressed_bytes: u64,
+    pub protected: bool,
+    #[serde(default)]
+    pub modified_ms: u64,
+}
+
+static INDEX_SERIAL: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Usage {
@@ -107,6 +124,7 @@ impl Storage {
         self.check_space()?;
         let limit = self.rotate_bytes.min(16 * 1024 * 1024);
         let mut lines = lines.into_iter().peekable();
+        let mut new_entries = Vec::new();
         while lines.peek().is_some() {
             self.serial += 1;
             let path = self.root.join(format!(
@@ -126,12 +144,19 @@ impl Storage {
             let mut writer = FrameEncoder::with_frame_info(info, file);
             write_record(&mut writer, &format_marker())?;
             let mut raw = 0;
+            let mut records = 1usize;
+            let mut first_ts = None;
+            let mut last_ts = None;
             for line in lines.by_ref() {
                 let bytes = line?;
                 ensure!(
                     bytes.len() <= 4 * 1024 * 1024,
                     "Record exceeds bounded decoder limit"
                 );
+                if let Ok(record) = serde_json::from_slice::<Record>(&bytes) {
+                    update_record_ts_bounds(&record, &mut first_ts, &mut last_ts);
+                }
+                records += 1;
                 writer.write_all(&bytes)?;
                 writer.write_all(b"\n")?;
                 raw += bytes.len() as u64 + 1;
@@ -143,10 +168,27 @@ impl Storage {
             file.sync_all()?;
             drop(file);
             fs::rename(&temp, &path)?;
-            self.usage.written_bytes += fs::metadata(&path)?.len();
+            let meta = fs::metadata(&path)?;
+            self.usage.written_bytes += meta.len();
+            if let Some(rel) = relative_index_path(&self.root, &path) {
+                new_entries.push(SegmentIndexEntry {
+                    path: rel,
+                    first_ts,
+                    last_ts,
+                    records,
+                    compressed_bytes: meta.len(),
+                    protected: false,
+                    modified_ms: meta.modified().map(system_time_ms).unwrap_or(0),
+                });
+            }
             if self.track_writes {
                 self.written_files.insert(path);
             }
+        }
+        if !new_entries.is_empty()
+            && let Err(err) = upsert_index_entries(&self.root, &new_entries)
+        {
+            eprintln!("stutter-watch: failed to update segment index: {err:#}");
         }
         self.maintain()
     }
@@ -177,8 +219,34 @@ impl Storage {
         writer.get_ref().sync_all()?;
         drop(writer);
         fs::rename(&tmp, &path)?;
+        let meta = fs::metadata(&path)?;
         if !pending.header.protected {
-            self.usage.written_bytes += fs::metadata(&path)?.len().saturating_sub(old_size);
+            self.usage.written_bytes += meta.len().saturating_sub(old_size);
+        }
+        let mut first_ts = None;
+        let mut last_ts = None;
+        update_incident_ts_bounds(&pending.header, &mut first_ts, &mut last_ts);
+        for sample in &pending.samples {
+            update_ts_bounds(sample.ts_ms, &mut first_ts, &mut last_ts);
+        }
+        if let Some(rel) = relative_index_path(&self.root, &path) {
+            let entry = SegmentIndexEntry {
+                path: rel,
+                first_ts,
+                last_ts,
+                records: 2 + pending.samples.len(),
+                compressed_bytes: meta.len(),
+                protected: pending.header.protected
+                    || pending
+                        .header
+                        .triggers
+                        .iter()
+                        .any(|t| t.reason == "manual_mark"),
+                modified_ms: meta.modified().map(system_time_ms).unwrap_or(0),
+            };
+            if let Err(err) = upsert_index_entries(&self.root, &[entry]) {
+                eprintln!("stutter-watch: failed to update segment index: {err:#}");
+            }
         }
         if self.track_writes {
             self.written_files.insert(path.clone());
@@ -211,6 +279,7 @@ impl Storage {
             .filter(|(p, _, _)| !protected.contains(p))
             .map(|(_, _, s)| s)
             .sum();
+        let mut removed = Vec::new();
         for (path, modified, size) in &files {
             if protected.contains(path) {
                 continue;
@@ -221,7 +290,15 @@ impl Storage {
                 fs::remove_file(path)
                     .with_context(|| format!("Cannot rotate {}", path.display()))?;
                 total = total.saturating_sub(*size);
+                if let Some(rel) = relative_index_path(&self.root, path) {
+                    removed.push(rel);
+                }
             }
+        }
+        if !removed.is_empty()
+            && let Err(err) = remove_index_entries(&self.root, &removed)
+        {
+            eprintln!("stutter-watch: failed to prune segment index: {err:#}");
         }
         self.usage.ordinary_bytes = total;
         self.usage.protected_bytes = files
@@ -313,8 +390,22 @@ pub fn compress_history(root: &Path) -> Result<CompressionResult> {
         }
         ensure_same_bytes(&path, &target)?;
         ensure_unchanged(&path, modified, size)?;
-        let compressed = fs::metadata(&target)?.len();
+        let target_meta = fs::metadata(&target)?;
+        let compressed = target_meta.len();
+        let compressed_modified_ms = target_meta.modified().map(system_time_ms).unwrap_or(0);
         fs::remove_file(&path)?;
+        if let (Some(old_rel), Some(new_rel)) = (
+            relative_index_path(root, &path),
+            relative_index_path(root, &target),
+        ) && let Err(err) = update_compressed_index_entry(
+            root,
+            &old_rel,
+            &new_rel,
+            compressed,
+            compressed_modified_ms,
+        ) {
+            eprintln!("stutter-watch: failed to update compressed segment index: {err:#}");
+        }
         result.files += 1;
         result.original_bytes += size;
         result.compressed_bytes += compressed;
@@ -429,6 +520,269 @@ pub fn managed_files(root: &Path) -> Result<Vec<(PathBuf, SystemTime, u64)>> {
         }
     }
     Ok(result)
+}
+
+fn update_ts_bounds(ts: u64, first_ts: &mut Option<u64>, last_ts: &mut Option<u64>) {
+    *first_ts = Some(first_ts.map_or(ts, |prev| prev.min(ts)));
+    *last_ts = Some(last_ts.map_or(ts, |prev| prev.max(ts)));
+}
+
+fn update_incident_ts_bounds(
+    incident: &Incident,
+    first_ts: &mut Option<u64>,
+    last_ts: &mut Option<u64>,
+) {
+    if incident.start_ms > 0 {
+        update_ts_bounds(incident.start_ms, first_ts, last_ts);
+    }
+    if incident.end_ms > 0 {
+        update_ts_bounds(incident.end_ms, first_ts, last_ts);
+    }
+    for trigger in &incident.triggers {
+        if trigger.ts_ms > 0 {
+            update_ts_bounds(trigger.ts_ms, first_ts, last_ts);
+        }
+    }
+}
+
+fn update_record_ts_bounds(record: &Record, first_ts: &mut Option<u64>, last_ts: &mut Option<u64>) {
+    match record {
+        Record::Sample(s) => update_ts_bounds(s.ts_ms, first_ts, last_ts),
+        Record::Session { ts_ms, .. } | Record::Event { ts_ms, .. } => {
+            update_ts_bounds(*ts_ms, first_ts, last_ts);
+        }
+        Record::Mark(t) => update_ts_bounds(t.ts_ms, first_ts, last_ts),
+        Record::Incident(i) => update_incident_ts_bounds(i, first_ts, last_ts),
+        Record::Summary(s) => {
+            update_ts_bounds(s.start_ms.min(s.end_ms), first_ts, last_ts);
+            update_ts_bounds(s.start_ms.max(s.end_ms), first_ts, last_ts);
+        }
+        Record::ExternalLog { imported_ms, .. } => {
+            update_ts_bounds(*imported_ms, first_ts, last_ts);
+        }
+        Record::Format { .. } | Record::ExternalFrame { .. } => {}
+    }
+}
+
+fn relative_index_path(root: &Path, path: &Path) -> Option<String> {
+    let rel = path.strip_prefix(root).ok()?;
+    let mut parts = Vec::new();
+    for component in rel.components() {
+        match component {
+            std::path::Component::Normal(part) => parts.push(part.to_string_lossy().into_owned()),
+            _ => return None,
+        }
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("/"))
+    }
+}
+
+fn system_time_ms(time: SystemTime) -> u64 {
+    time.duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn index_path(root: &Path) -> PathBuf {
+    root.join("index.jsonl")
+}
+
+fn ensure_no_symlink(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => ensure!(
+            !metadata.file_type().is_symlink(),
+            "Index path must not be a symbolic link: {}",
+            path.display()
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    Ok(())
+}
+
+/// Reads `index.jsonl` tolerantly, ignoring missing files, symlinks, and corrupt lines.
+fn read_segment_index_map(root: &Path) -> BTreeMap<String, SegmentIndexEntry> {
+    let path = index_path(root);
+    if ensure_no_symlink(&path).is_err() {
+        return BTreeMap::new();
+    }
+    let Ok(file) = File::open(&path) else {
+        return BTreeMap::new();
+    };
+    let mut reader = BufReader::new(file);
+    let mut entries = BTreeMap::new();
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if let Ok(entry) = serde_json::from_str::<SegmentIndexEntry>(trimmed)
+                    && !entry.path.is_empty()
+                {
+                    entries.insert(entry.path.clone(), entry);
+                }
+            }
+        }
+    }
+    entries
+}
+
+fn write_segment_index<'a>(
+    root: &Path,
+    entries: impl IntoIterator<Item = &'a SegmentIndexEntry>,
+) -> Result<()> {
+    let target = index_path(root);
+    ensure_no_symlink(&target)?;
+    let serial = INDEX_SERIAL.fetch_add(1, Ordering::Relaxed);
+    let temp = root.join(format!(
+        "index.jsonl.{}.{}.{}.tmp",
+        std::process::id(),
+        now_ms(),
+        serial
+    ));
+    let result = (|| -> Result<()> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)?;
+        {
+            let mut writer = BufWriter::new(&mut file);
+            for entry in entries {
+                serde_json::to_writer(&mut writer, entry)?;
+                writer.write_all(b"\n")?;
+            }
+            writer.flush()?;
+        }
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temp, &target)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
+}
+
+fn upsert_index_entries(root: &Path, new_entries: &[SegmentIndexEntry]) -> Result<()> {
+    let mut map = read_segment_index_map(root);
+    for entry in new_entries {
+        map.insert(entry.path.clone(), entry.clone());
+    }
+    write_segment_index(root, map.values())
+}
+
+fn remove_index_entries(root: &Path, removed_paths: &[String]) -> Result<()> {
+    if !index_path(root).exists() {
+        return Ok(());
+    }
+    let mut map = read_segment_index_map(root);
+    let mut changed = false;
+    for path in removed_paths {
+        if map.remove(path).is_some() {
+            changed = true;
+        }
+    }
+    if changed {
+        write_segment_index(root, map.values())?;
+    }
+    Ok(())
+}
+
+fn update_compressed_index_entry(
+    root: &Path,
+    old_rel: &str,
+    new_rel: &str,
+    compressed_bytes: u64,
+    modified_ms: u64,
+) -> Result<()> {
+    if !index_path(root).exists() {
+        return Ok(());
+    }
+    let mut map = read_segment_index_map(root);
+    if let Some(mut entry) = map.remove(old_rel) {
+        entry.path = new_rel.to_string();
+        entry.compressed_bytes = compressed_bytes;
+        entry.modified_ms = modified_ms;
+        map.insert(entry.path.clone(), entry);
+        write_segment_index(root, map.values())?;
+    }
+    Ok(())
+}
+
+/// Rebuilds `index.jsonl` from all managed capture files in `logs_dir`.
+pub fn rebuild_segment_index(logs_dir: &Path) -> Result<usize> {
+    if !logs_dir.exists() {
+        return Ok(0);
+    }
+    ensure!(
+        !fs::symlink_metadata(logs_dir)?.file_type().is_symlink(),
+        "Log directory must not be a symlink: {}",
+        logs_dir.display()
+    );
+    let mut entries = BTreeMap::new();
+    for (path, modified, size) in managed_files(logs_dir)? {
+        let Some(rel) = relative_index_path(logs_dir, &path) else {
+            continue;
+        };
+        let mut first_ts = None;
+        let mut last_ts = None;
+        let Ok(stats) = crate::analysis::read_records_tolerant(&path, |record| {
+            update_record_ts_bounds(&record, &mut first_ts, &mut last_ts);
+        }) else {
+            continue;
+        };
+        let protected = is_protected(logs_dir, &path);
+        entries.insert(
+            rel.clone(),
+            SegmentIndexEntry {
+                path: rel,
+                first_ts,
+                last_ts,
+                records: stats.records,
+                compressed_bytes: size,
+                protected,
+                modified_ms: system_time_ms(modified),
+            },
+        );
+    }
+    let count = entries.len();
+    write_segment_index(logs_dir, entries.values())?;
+    Ok(count)
+}
+
+/// Selects managed capture files whose indexed `[first_ts, last_ts]` overlaps `[start_ms, end_ms]`,
+/// conservatively including any unindexed, stale, or timestamp-less files.
+pub fn segments_for_range(logs_dir: &Path, start_ms: u64, end_ms: u64) -> Result<Vec<PathBuf>> {
+    let files = managed_files(logs_dir)?;
+    let index_map = read_segment_index_map(logs_dir);
+    let mut selected = Vec::new();
+    for (path, modified, size) in files {
+        let mod_ms = system_time_ms(modified);
+        let include = match relative_index_path(logs_dir, &path).and_then(|rel| index_map.get(&rel))
+        {
+            Some(entry) if entry.compressed_bytes == size && entry.modified_ms == mod_ms => {
+                match (entry.first_ts, entry.last_ts) {
+                    (Some(first), Some(last)) => last >= start_ms && first <= end_ms,
+                    _ => true,
+                }
+            }
+            _ => true,
+        };
+        if include {
+            selected.push(path);
+        }
+    }
+    selected.sort();
+    Ok(selected)
 }
 
 fn write_record(writer: &mut impl Write, record: &Record) -> Result<()> {
@@ -928,5 +1282,74 @@ mod tests {
         let mut store = Storage::new(&c).unwrap();
         assert!(store.flush_samples(&samples()).is_err());
         assert!(managed_files(tmp.path()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn write_segment_and_incident_maintain_segment_index_with_summary_bounds() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut config = Config {
+            logs_dir: tmp.path().into(),
+            ..Default::default()
+        };
+        config.history.mode = HistoryMode::Summary;
+        config.history.summary_seconds = 60;
+        let mut store = Storage::new(&config).unwrap();
+        store.track_writes = true;
+
+        // Write a Summary segment covering 1_000_000..=1_059_500.
+        store.flush_samples(&samples()).unwrap();
+        assert_eq!(store.written_files.len(), 1);
+        let summary_path = store.written_files.iter().next().unwrap().clone();
+        let summary_meta = fs::metadata(&summary_path).unwrap();
+
+        // Write a protected incident covering 2_000_000..=2_005_000.
+        let pending = Pending {
+            header: Incident {
+                id: "idx-inc".into(),
+                start_ms: 2_000_000,
+                end_ms: 2_005_000,
+                protected: true,
+                complete: true,
+                triggers: vec![Trigger {
+                    ts_ms: 2_002_000,
+                    reason: "manual_mark".into(),
+                    foreground: Foreground::default(),
+                }],
+                ..Default::default()
+            },
+            samples: vec![Arc::new(Sample {
+                ts_ms: 2_001_000,
+                ..Default::default()
+            })],
+            deadline_elapsed_ms: 0,
+        };
+        let inc_path = store.incident(&pending).unwrap();
+        let inc_meta = fs::metadata(&inc_path).unwrap();
+
+        let map = read_segment_index_map(tmp.path());
+        assert_eq!(map.len(), 2);
+
+        let summary_rel = relative_index_path(tmp.path(), &summary_path).unwrap();
+        let summary_entry = &map[&summary_rel];
+        assert_eq!(summary_entry.first_ts, Some(1_000_000));
+        assert_eq!(summary_entry.last_ts, Some(1_059_500));
+        assert_eq!(summary_entry.records, 2); // format + summary
+        assert_eq!(summary_entry.compressed_bytes, summary_meta.len());
+        assert!(!summary_entry.protected);
+
+        let inc_rel = relative_index_path(tmp.path(), &inc_path).unwrap();
+        let inc_entry = &map[&inc_rel];
+        assert_eq!(inc_entry.first_ts, Some(2_000_000));
+        assert_eq!(inc_entry.last_ts, Some(2_005_000));
+        assert_eq!(inc_entry.records, 3); // format + incident + sample
+        assert_eq!(inc_entry.compressed_bytes, inc_meta.len());
+        assert!(inc_entry.protected);
+
+        // Rotate ordinary files out; index.jsonl should drop the deleted summary segment.
+        store.max_bytes = 1;
+        store.maintain().unwrap();
+        let map_after = read_segment_index_map(tmp.path());
+        assert!(!map_after.contains_key(&summary_rel));
+        assert!(map_after.contains_key(&inc_rel));
     }
 }

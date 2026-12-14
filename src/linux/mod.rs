@@ -68,6 +68,12 @@ enum Action {
     Report {
         #[arg(long, default_value_t = 24)]
         hours: u64,
+        /// Start of report window (Unix epoch ms or RFC3339/ISO-8601 UTC timestamp).
+        #[arg(long, value_name = "EPOCH_MS_OR_ISO")]
+        since: Option<String>,
+        /// End of report window (Unix epoch ms or RFC3339/ISO-8601 UTC timestamp).
+        #[arg(long, value_name = "EPOCH_MS_OR_ISO")]
+        until: Option<String>,
     },
     InstallAutostart,
     RemoveAutostart,
@@ -392,11 +398,22 @@ pub fn main() -> Result<()> {
             );
             Ok(())
         }
-        Some(Action::Report { hours }) => {
-            println!(
-                "{}",
-                stutter_watch::report::generate(&config, hours, None)?.display()
-            );
+        Some(Action::Report {
+            hours,
+            since,
+            until,
+        }) => {
+            let path = if since.is_some() || until.is_some() {
+                let (start, end) = stutter_watch::report::resolve_report_window(
+                    hours,
+                    since.as_deref(),
+                    until.as_deref(),
+                )?;
+                stutter_watch::report::generate_range(&config, start, end, None)?
+            } else {
+                stutter_watch::report::generate(&config, hours, None)?
+            };
+            println!("{}", path.display());
             Ok(())
         }
         Some(Action::InstallAutostart) => autostart(&path, true),

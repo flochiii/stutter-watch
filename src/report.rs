@@ -1,6 +1,10 @@
-use crate::{config::Config, model::*, storage::managed_files};
+use crate::{
+    config::Config,
+    model::*,
+    storage::{managed_files, segments_for_range},
+};
 use anyhow::{Context, Result, ensure};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use std::{
     collections::{BTreeMap, HashSet},
     fs,
@@ -31,20 +35,96 @@ pub fn generate(config: &Config, hours: u64, output: Option<&Path>) -> Result<Pa
     ensure!((1..=24 * 365).contains(&hours), "hours must be 1..8760");
     let end = now_ms();
     let start = end.saturating_sub(hours * 3_600_000);
+    generate_range(config, start, end, output)
+}
+
+pub fn generate_range(
+    config: &Config,
+    start_ms: u64,
+    end_ms: u64,
+    output: Option<&Path>,
+) -> Result<PathBuf> {
+    ensure!(
+        start_ms <= end_ms,
+        "start_ms ({start_ms}) must be <= end_ms ({end_ms})"
+    );
     let mut analysis = Analysis::default();
-    for (path, _, _) in managed_files(&config.logs_dir)? {
-        analyze_file(&path, start, end, config, &mut analysis)?;
+    for path in segments_for_range(&config.logs_dir, start_ms, end_ms)? {
+        analyze_file(&path, start_ms, end_ms, config, &mut analysis)?;
     }
     let path = output.map(Path::to_path_buf).unwrap_or_else(|| {
         config
             .logs_dir
-            .join(format!("report_{}.md", time(end, "%Y-%m-%d")))
+            .join(format!("report_{}.md", time(end_ms, "%Y-%m-%d")))
     });
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
     }
-    fs::write(&path, render(&analysis, start, end, &config.language))?;
+    fs::write(&path, render(&analysis, start_ms, end_ms, &config.language))?;
     Ok(path)
+}
+
+pub fn parse_timestamp_ms(value: &str) -> Result<u64> {
+    let trimmed = value.trim();
+    if let Ok(ms) = trimmed.parse::<u64>() {
+        return Ok(ms);
+    }
+    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
+        let ms = dt.timestamp_millis();
+        ensure!(ms >= 0, "Timestamp '{value}' is before Unix epoch");
+        return Ok(ms as u64);
+    }
+    for fmt in [
+        "%Y-%m-%dT%H:%M:%S%.f",
+        "%Y-%m-%dT%H:%M:%S",
+        "%Y-%m-%d %H:%M:%S%.f",
+        "%Y-%m-%d %H:%M:%S",
+    ] {
+        if let Ok(ndt) = NaiveDateTime::parse_from_str(trimmed, fmt) {
+            let ms = ndt.and_utc().timestamp_millis();
+            ensure!(ms >= 0, "Timestamp '{value}' is before Unix epoch");
+            return Ok(ms as u64);
+        }
+    }
+    if let Ok(date) = NaiveDate::parse_from_str(trimmed, "%Y-%m-%d")
+        && let Some(ndt) = date.and_hms_opt(0, 0, 0)
+    {
+        let ms = ndt.and_utc().timestamp_millis();
+        ensure!(ms >= 0, "Timestamp '{value}' is before Unix epoch");
+        return Ok(ms as u64);
+    }
+    anyhow::bail!(
+        "Invalid timestamp '{value}': expected Unix epoch milliseconds or RFC3339/ISO-8601 UTC date-time"
+    )
+}
+
+pub fn resolve_report_window(
+    hours: u64,
+    since: Option<&str>,
+    until: Option<&str>,
+) -> Result<(u64, u64)> {
+    if since.is_none() && until.is_none() {
+        ensure!((1..=24 * 365).contains(&hours), "hours must be 1..8760");
+        let end = now_ms();
+        let start = end.saturating_sub(hours * 3_600_000);
+        return Ok((start, end));
+    }
+    let end = match until {
+        Some(raw) => parse_timestamp_ms(raw)?,
+        None => now_ms(),
+    };
+    let start = match since {
+        Some(raw) => parse_timestamp_ms(raw)?,
+        None => {
+            ensure!((1..=24 * 365).contains(&hours), "hours must be 1..8760");
+            end.saturating_sub(hours * 3_600_000)
+        }
+    };
+    ensure!(
+        start <= end,
+        "Invalid range: --since ({start}) must be <= --until ({end})"
+    );
+    Ok((start, end))
 }
 pub fn runtime_status(config: &Config) -> Result<serde_json::Value> {
     let mut files = managed_files(&config.logs_dir)?;
@@ -580,5 +660,159 @@ mod tests {
         let mut excluded = Analysis::default();
         analyze_file(&path, 11_000, 15_000, &Config::default(), &mut excluded).unwrap();
         assert_eq!(excluded.incidents, 0);
+    }
+
+    fn write_test_lz4_segment(path: &Path, records: &[Record]) {
+        use std::io::Write;
+        let file = fs::File::create(path).unwrap();
+        let mut enc = lz4_flex::frame::FrameEncoder::new(file);
+        for record in records {
+            writeln!(enc, "{}", serde_json::to_string(record).unwrap()).unwrap();
+        }
+        enc.finish().unwrap();
+    }
+
+    #[test]
+    fn range_selection_prunes_24h_corpus_and_skips_out_of_window_corrupt_lz4() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let hour = 3_600_000u64;
+        let base = 1_700_000_000_000u64;
+
+        for h in 0..24u64 {
+            let t0 = base + h * hour;
+            let t1 = t0 + hour - 1_000;
+            let seg = root.join(format!("stutter-{h:02}.jsonl.lz4"));
+            write_test_lz4_segment(
+                &seg,
+                &[
+                    format_marker(),
+                    Record::Sample(Box::new(Sample {
+                        ts_ms: t0,
+                        ..Default::default()
+                    })),
+                    Record::Sample(Box::new(Sample {
+                        ts_ms: t1,
+                        ..Default::default()
+                    })),
+                ],
+            );
+        }
+
+        // Rebuild index for the 24 hourly segments.
+        assert_eq!(crate::storage::rebuild_segment_index(root).unwrap(), 24);
+
+        // Select a 1-hour window around hour 10..11: should select at most 3 segments.
+        let win_start = base + 10 * hour + 10_000;
+        let win_end = base + 11 * hour - 10_000;
+        let selected = crate::storage::segments_for_range(root, win_start, win_end).unwrap();
+        assert!(!selected.is_empty() && selected.len() <= 3);
+
+        // Add a deliberately invalid LZ4 file outside the window with an accurate index entry.
+        let corrupt_out = root.join("stutter-corrupt-outside.jsonl.lz4");
+        fs::write(&corrupt_out, b"not valid lz4 bytes at all").unwrap();
+        let meta = fs::metadata(&corrupt_out).unwrap();
+        let modified_ms = meta
+            .modified()
+            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let corrupt_entry = crate::storage::SegmentIndexEntry {
+            path: "stutter-corrupt-outside.jsonl.lz4".into(),
+            first_ts: Some(base),
+            last_ts: Some(base + 1_000),
+            records: 1,
+            compressed_bytes: meta.len(),
+            protected: false,
+            modified_ms,
+        };
+        let mut index_data = fs::read_to_string(root.join("index.jsonl")).unwrap();
+        index_data.push_str(&serde_json::to_string(&corrupt_entry).unwrap());
+        index_data.push('\n');
+        fs::write(root.join("index.jsonl"), index_data).unwrap();
+
+        // generate_range for hour 10..11 must succeed without opening the out-of-window corrupt file.
+        let config = Config {
+            logs_dir: root.to_path_buf(),
+            ..Default::default()
+        };
+        let out_md = root.join("range-report.md");
+        let generated = generate_range(&config, win_start, win_end, Some(&out_md)).unwrap();
+        assert_eq!(generated, out_md);
+        let md = fs::read_to_string(&out_md).unwrap();
+        assert!(!md.contains("Malformed lines"));
+    }
+
+    #[test]
+    fn generate_range_falls_back_safely_when_index_missing_corrupt_or_stale() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let seg = root.join("stutter-1.jsonl.lz4");
+        write_test_lz4_segment(
+            &seg,
+            &[
+                format_marker(),
+                Record::Event {
+                    ts_ms: 50_000,
+                    name: "test".into(),
+                    detail: "ok".into(),
+                },
+            ],
+        );
+
+        let config = Config {
+            logs_dir: root.to_path_buf(),
+            ..Default::default()
+        };
+
+        // 1. Missing index.jsonl -> fallback includes the segment.
+        assert!(!root.join("index.jsonl").exists());
+        assert_eq!(
+            crate::storage::segments_for_range(root, 40_000, 60_000).unwrap(),
+            vec![seg.clone()]
+        );
+        generate_range(&config, 40_000, 60_000, Some(&root.join("r1.md"))).unwrap();
+
+        // 2. Completely corrupt index.jsonl + stale entry for a deleted file -> fallback still works.
+        fs::write(
+            root.join("index.jsonl"),
+            "not json at all\n{\"path\":\"deleted.jsonl.lz4\",\"first_ts\":45000,\"last_ts\":55000,\"records\":1,\"compressed_bytes\":10,\"protected\":false,\"modified_ms\":1}\n",
+        )
+        .unwrap();
+        assert_eq!(
+            crate::storage::segments_for_range(root, 40_000, 60_000).unwrap(),
+            vec![seg]
+        );
+        generate_range(&config, 40_000, 60_000, Some(&root.join("r2.md"))).unwrap();
+    }
+
+    #[test]
+    fn resolve_report_window_parses_epoch_ms_and_rfc3339_and_rejects_inverted_range() {
+        assert_eq!(
+            parse_timestamp_ms("1700000000000").unwrap(),
+            1_700_000_000_000
+        );
+        assert_eq!(
+            parse_timestamp_ms("2026-12-01T10:00:00Z").unwrap(),
+            DateTime::parse_from_rfc3339("2026-12-01T10:00:00Z")
+                .unwrap()
+                .timestamp_millis() as u64
+        );
+        let (s, e) = resolve_report_window(
+            24,
+            Some("2026-12-01T10:00:00Z"),
+            Some("2026-12-01T12:00:00Z"),
+        )
+        .unwrap();
+        assert_eq!(e - s, 2 * 3_600_000);
+        assert!(
+            resolve_report_window(
+                24,
+                Some("2026-12-01T12:00:00Z"),
+                Some("2026-12-01T10:00:00Z"),
+            )
+            .is_err()
+        );
     }
 }
