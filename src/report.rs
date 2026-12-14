@@ -4,7 +4,6 @@ use chrono::{DateTime, Utc};
 use std::{
     collections::{BTreeMap, HashSet},
     fs,
-    io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
 };
 
@@ -82,40 +81,9 @@ pub fn runtime_status(config: &Config) -> Result<serde_json::Value> {
     )
 }
 
-pub fn read_records(path: &Path, mut visit: impl FnMut(Record)) -> Result<usize> {
-    let input = crate::storage::decoded_reader(path)?;
-    let mut reader = BufReader::new(input);
-    let mut malformed = 0;
-    let mut bytes = Vec::new();
-    const LIMIT: u64 = 4 * 1024 * 1024;
-    loop {
-        bytes.clear();
-        let count = reader
-            .by_ref()
-            .take(LIMIT + 1)
-            .read_until(b'\n', &mut bytes)?;
-        if count == 0 {
-            break;
-        }
-        if count as u64 > LIMIT {
-            while bytes.last() != Some(&b'\n') {
-                bytes.clear();
-                if reader.by_ref().take(LIMIT).read_until(b'\n', &mut bytes)? == 0 {
-                    break;
-                }
-            }
-            malformed += 1;
-            continue;
-        }
-        if bytes.iter().all(u8::is_ascii_whitespace) {
-            continue;
-        }
-        match serde_json::from_slice::<Record>(&bytes) {
-            Ok(record) => visit(record),
-            Err(_) => malformed += 1,
-        }
-    }
-    Ok(malformed)
+pub fn read_records(path: &Path, visit: impl FnMut(Record)) -> Result<usize> {
+    let stats = crate::analysis::read_records_tolerant(path, visit)?;
+    Ok(stats.corrupt_lines)
 }
 
 fn analyze_file(

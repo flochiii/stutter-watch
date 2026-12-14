@@ -52,6 +52,7 @@ enum Action {
     Compare(stutter_watch::analysis_cli::CompareArgs),
     Summarize(stutter_watch::analysis_cli::SummarizeArgs),
     Library(stutter_watch::analysis_cli::LibraryArgs),
+    Verify(stutter_watch::analysis_cli::VerifyArgs),
     ImportCapture {
         file: PathBuf,
     },
@@ -328,6 +329,14 @@ pub fn main() -> Result<()> {
         Some(path) => path,
         None => xdg("XDG_CONFIG_HOME", ".config")?.join("config.toml"),
     };
+    if let Some(Action::Verify(args)) = &cli.command {
+        let logs_dir = if args.files.is_empty() {
+            Some(Config::load(&path)?.logs_dir)
+        } else {
+            None
+        };
+        return stutter_watch::analysis_cli::verify(args, logs_dir.as_deref());
+    }
     let fresh = !path.exists();
     let mut config = Config::load(&path)?;
     if fresh && default_config {
@@ -342,6 +351,7 @@ pub fn main() -> Result<()> {
         Some(Action::Library(args)) => {
             stutter_watch::analysis_cli::library(&config.logs_dir, &args)
         }
+        Some(Action::Verify(_)) => unreachable!(),
         Some(Action::ImportCapture { file }) => {
             println!(
                 "{}",

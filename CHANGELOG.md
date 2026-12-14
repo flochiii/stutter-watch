@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- Tolerant capture reading in `analyze`/`compare`/`summarize` (with `--strict` to fail on the first damaged record) and a read-only `verify` CLI command (`--json`, exit code `3` on damaged captures).
 - Root `CHANGELOG.md` and `CODE_OF_CONDUCT.md`.
 - `.github/dependabot.yml` and suspect-attribution issue template (`false_positive_suspect.yml`).
 - Dedicated `website/` source for GitHub Pages deployment via GitHub Actions.

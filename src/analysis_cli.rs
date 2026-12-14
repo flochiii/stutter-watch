@@ -1,8 +1,10 @@
 //! Offline commands; analysis never starts the recorder or another capture tool.
 use crate::analysis::{self, AnalysisOptions};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use clap::{Args, ValueEnum};
+use serde::Serialize;
 use serde_json::json;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, Default, ValueEnum)]
@@ -24,6 +26,8 @@ pub struct Selection {
     pub process_id: Option<u32>,
     #[arg(long)]
     pub stream_id: Option<String>,
+    #[arg(long)]
+    pub strict: bool,
 }
 impl Selection {
     fn options(&self) -> Result<AnalysisOptions> {
@@ -79,7 +83,11 @@ pub fn summarize(args: &SummarizeArgs) -> Result<()> {
     let options = args.selection.options()?;
     let mut runs = Vec::new();
     for file in &args.files {
-        let mut run = analysis::analyze(file, &options)?;
+        let mut run = if args.selection.strict {
+            analysis::analyze_many_strict(std::slice::from_ref(file), &options)?
+        } else {
+            analysis::analyze(file, &options)?
+        };
         crate::workflow::compact_run(&mut run);
         runs.push(run);
     }
@@ -115,7 +123,12 @@ fn emit(
     Ok(())
 }
 pub fn analyze(args: &AnalyzeArgs) -> Result<()> {
-    let result = analysis::analyze(&args.file, &args.selection.options()?)?;
+    let options = args.selection.options()?;
+    let result = if args.selection.strict {
+        analysis::analyze_many_strict(std::slice::from_ref(&args.file), &options)?
+    } else {
+        analysis::analyze(&args.file, &options)?
+    };
     emit(
         &json!({"schema_version":1,"result":result.privacy_safe()}),
         &result.markdown(),
@@ -125,8 +138,17 @@ pub fn analyze(args: &AnalyzeArgs) -> Result<()> {
 }
 pub fn compare(args: &CompareArgs) -> Result<()> {
     let options = args.selection.options()?;
-    let before = analysis::analyze(&args.before, &options)?;
-    let after = analysis::analyze(&args.after, &options)?;
+    let (before, after) = if args.selection.strict {
+        (
+            analysis::analyze_many_strict(std::slice::from_ref(&args.before), &options)?,
+            analysis::analyze_many_strict(std::slice::from_ref(&args.after), &options)?,
+        )
+    } else {
+        (
+            analysis::analyze(&args.before, &options)?,
+            analysis::analyze(&args.after, &options)?,
+        )
+    };
     let result = analysis::compare(&before, &after);
     emit(
         &json!({"schema_version":1,"result":result.privacy_safe(),"before":before.privacy_safe(),"after":after.privacy_safe()}),
@@ -143,4 +165,428 @@ pub fn library(root: &Path, args: &LibraryArgs) -> Result<()> {
     )?;
     println!("{}", serde_json::to_string_pretty(&result)?);
     Ok(())
+}
+
+#[derive(Args, Debug)]
+pub struct VerifyArgs {
+    /// Files to inspect. When empty, every capture in the configured logs directory is checked.
+    #[arg(value_name = "FILE")]
+    pub files: Vec<PathBuf>,
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct CaptureHealth {
+    pub path: PathBuf,
+    pub bytes: u64,
+    pub records: usize,
+    pub corrupt_lines: usize,
+    pub truncated: bool,
+    pub empty: bool,
+    pub error: Option<String>,
+    pub first_record: Option<String>,
+    pub incident_complete: Option<bool>,
+    pub first_ts_ms: Option<u64>,
+    pub last_ts_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct VerifySummary {
+    files: usize,
+    records: usize,
+    corrupt_lines: usize,
+    damaged_files: usize,
+}
+
+fn is_open_error(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|io_err| {
+                matches!(
+                    io_err.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+                )
+            })
+    })
+}
+
+pub fn inspect_capture(path: &Path) -> Result<CaptureHealth> {
+    match analysis::read_records_tolerant(path, |_| {}) {
+        Ok(stats) => Ok(CaptureHealth {
+            path: path.to_path_buf(),
+            bytes: stats.bytes,
+            records: stats.records,
+            corrupt_lines: stats.corrupt_lines,
+            truncated: stats.truncated,
+            empty: stats.records == 0,
+            error: None,
+            first_record: stats.first_record.map(str::to_owned),
+            incident_complete: stats.incident_complete,
+            first_ts_ms: stats.first_ts_ms,
+            last_ts_ms: stats.last_ts_ms,
+        }),
+        Err(err) => {
+            if is_open_error(&err) {
+                return Err(err);
+            }
+            Ok(CaptureHealth {
+                path: path.to_path_buf(),
+                bytes: 0,
+                records: 0,
+                corrupt_lines: 0,
+                truncated: false,
+                empty: false,
+                error: Some(format!("{err:#}")),
+                first_record: None,
+                incident_complete: None,
+                first_ts_ms: None,
+                last_ts_ms: None,
+            })
+        }
+    }
+}
+
+fn collect_capture_files(logs_dir: &Path) -> Result<Vec<PathBuf>> {
+    if !logs_dir.exists() {
+        return Ok(Vec::new());
+    }
+    let mut paths = Vec::new();
+    for entry in std::fs::read_dir(logs_dir)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_file() {
+            continue;
+        }
+        let path = entry.path();
+        if path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|ext| ext == "lz4" || ext == "jsonl")
+        {
+            paths.push(path);
+        }
+    }
+    paths.sort();
+    Ok(paths)
+}
+
+fn verify_into(args: &VerifyArgs, logs_dir: Option<&Path>, out: &mut impl Write) -> Result<usize> {
+    let paths = if args.files.is_empty() {
+        let dir = logs_dir.context("No capture files selected")?;
+        collect_capture_files(dir)?
+    } else {
+        args.files.clone()
+    };
+    let mut results = Vec::with_capacity(paths.len());
+    let mut total_records = 0usize;
+    let mut total_corrupt = 0usize;
+    let mut damaged_files = 0usize;
+    for path in &paths {
+        let health = inspect_capture(path)?;
+        total_records += health.records;
+        total_corrupt += health.corrupt_lines;
+        if health.error.is_some() || health.empty || health.corrupt_lines > 0 || health.truncated {
+            damaged_files += 1;
+        }
+        results.push(health);
+    }
+    if args.json {
+        let payload = json!({
+            "schema_version": 1,
+            "files": results,
+            "summary": VerifySummary {
+                files: results.len(),
+                records: total_records,
+                corrupt_lines: total_corrupt,
+                damaged_files,
+            }
+        });
+        writeln!(out, "{}", serde_json::to_string_pretty(&payload)?)?;
+    } else {
+        for h in &results {
+            if let Some(err) = &h.error {
+                let first_line = err.lines().next().unwrap_or(err.as_str());
+                writeln!(out, "{}: error={}", h.path.display(), first_line)?;
+            } else {
+                let truncated = if h.truncated { "yes" } else { "no" };
+                let first = h.first_ts_ms.map_or_else(|| "-".into(), |v| v.to_string());
+                let last = h.last_ts_ms.map_or_else(|| "-".into(), |v| v.to_string());
+                let first_record = h.first_record.as_deref().unwrap_or("none");
+                let header = match h.incident_complete {
+                    Some(true) => "complete",
+                    Some(false) => "incomplete",
+                    None => "absent",
+                };
+                let empty_suffix = if h.empty { " empty=yes" } else { "" };
+                writeln!(
+                    out,
+                    "{}: records={} corrupt={} truncated={} window={}..{} first={} header={}{}",
+                    h.path.display(),
+                    h.records,
+                    h.corrupt_lines,
+                    truncated,
+                    first,
+                    last,
+                    first_record,
+                    header,
+                    empty_suffix
+                )?;
+            }
+        }
+        writeln!(
+            out,
+            "checked {} file(s): {} records, {} corrupt line(s), {} damaged file(s)",
+            results.len(),
+            total_records,
+            total_corrupt,
+            damaged_files
+        )?;
+    }
+    out.flush()?;
+    Ok(damaged_files)
+}
+
+pub fn verify(args: &VerifyArgs, logs_dir: Option<&Path>) -> Result<()> {
+    let mut stdout = std::io::stdout();
+    let damaged_files = verify_into(args, logs_dir, &mut stdout)?;
+    if damaged_files > 0 {
+        std::process::exit(3);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Boot, Incident, Record, Sample, Summary};
+
+    #[test]
+    fn inspect_capture_distinguishes_clean_and_damaged() {
+        let temp = tempfile::tempdir().unwrap();
+        let clean = temp.path().join("clean.jsonl");
+        let header = serde_json::to_string(&Record::Incident(Incident {
+            id: "inc-1".into(),
+            start_ms: 100,
+            end_ms: 200,
+            complete: true,
+            ..Default::default()
+        }))
+        .unwrap();
+        let sample = serde_json::to_string(&Record::Sample(Box::new(Sample {
+            ts_ms: 150,
+            ..Default::default()
+        })))
+        .unwrap();
+        std::fs::write(&clean, format!("{header}\n{sample}\n")).unwrap();
+
+        let health = inspect_capture(&clean).unwrap();
+        assert_eq!(health.corrupt_lines, 0);
+        assert!(!health.truncated);
+        assert_eq!(health.first_record.as_deref(), Some("incident"));
+        assert_eq!(health.incident_complete, Some(true));
+        assert_eq!(health.first_ts_ms, Some(100));
+        assert_eq!(health.last_ts_ms, Some(150));
+
+        let damaged = temp.path().join("damaged.jsonl");
+        std::fs::write(&damaged, format!("{sample}\n{{bad\n")).unwrap();
+        let bad = inspect_capture(&damaged).unwrap();
+        assert_eq!(bad.corrupt_lines, 1);
+        assert_eq!(bad.first_record.as_deref(), Some("sample"));
+        assert_eq!(bad.incident_complete, None);
+    }
+
+    #[test]
+    fn verify_empty_directory_reports_zero_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut buf = Vec::new();
+        let args = VerifyArgs {
+            files: Vec::new(),
+            json: false,
+        };
+        let damaged = verify_into(&args, Some(temp.path()), &mut buf).unwrap();
+        assert_eq!(damaged, 0);
+        let text = String::from_utf8(buf).unwrap();
+        assert!(text.contains("checked 0 file(s)"));
+        verify(&args, Some(temp.path())).unwrap();
+    }
+
+    #[test]
+    fn verify_treats_rotated_segments_as_intact() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir_clean = temp.path().join("clean");
+        std::fs::create_dir_all(&dir_clean).unwrap();
+
+        let session = serde_json::to_string(&Record::Session {
+            ts_ms: 100,
+            version: "0.7.0".into(),
+            warnings: Vec::new(),
+            pid: 1,
+            elevated: false,
+            sample_ms: 500,
+            flush_seconds: 5,
+            detailed_logs: false,
+        })
+        .unwrap();
+        let sample = serde_json::to_string(&Record::Sample(Box::new(Sample {
+            ts_ms: 200,
+            ..Default::default()
+        })))
+        .unwrap();
+        let summary = serde_json::to_string(&Record::Summary(Box::new(Summary {
+            start_ms: 100,
+            end_ms: 300,
+            samples: 1,
+            metrics: Default::default(),
+            top_cpu: Vec::new(),
+            top_memory: Vec::new(),
+            top_io: Vec::new(),
+            gpu_transitions: Vec::new(),
+            boot: Boot::default(),
+            capabilities: Vec::new(),
+        })))
+        .unwrap();
+
+        let write_lz4 = |path: &Path, lines: &[&str]| {
+            let file = std::fs::File::create(path).unwrap();
+            let mut enc = lz4_flex::frame::FrameEncoder::new(file);
+            for line in lines {
+                writeln!(enc, "{line}").unwrap();
+            }
+            enc.finish().unwrap();
+        };
+
+        let a = dir_clean.join("seg-a.jsonl.lz4");
+        let b = dir_clean.join("seg-b.jsonl.lz4");
+        let c = dir_clean.join("seg-c.jsonl.lz4");
+        write_lz4(&a, &[&session, &sample]);
+        let b_lines: Vec<&str> = std::iter::repeat_n(sample.as_str(), 500).collect();
+        write_lz4(&b, &b_lines);
+        write_lz4(&c, &[&summary]);
+
+        for path in [&a, &b, &c] {
+            let health = inspect_capture(path).unwrap();
+            assert_eq!(health.corrupt_lines, 0);
+            assert!(!health.truncated);
+        }
+        let clean_damaged = verify_into(
+            &VerifyArgs {
+                files: Vec::new(),
+                json: false,
+            },
+            Some(&dir_clean),
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(clean_damaged, 0);
+
+        let dir_trunc = temp.path().join("trunc");
+        std::fs::create_dir_all(&dir_trunc).unwrap();
+        let d = dir_trunc.join("seg-d.jsonl.lz4");
+        let mut bytes = std::fs::read(&b).unwrap();
+        bytes.truncate(bytes.len().saturating_sub(16));
+        std::fs::write(&d, bytes).unwrap();
+        let d_health = inspect_capture(&d).unwrap();
+        assert!(d_health.truncated);
+        let trunc_damaged = verify_into(
+            &VerifyArgs {
+                files: Vec::new(),
+                json: false,
+            },
+            Some(&dir_trunc),
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(trunc_damaged, 1);
+    }
+
+    #[test]
+    fn verify_reports_undecodable_capture_as_damaged() {
+        let temp = tempfile::tempdir().unwrap();
+        let fake = temp.path().join("fake.jsonl.lz4");
+        std::fs::write(
+            &fake,
+            "{\"type\":\"event\",\"ts_ms\":1,\"name\":\"a\",\"detail\":\"b\"}\n",
+        )
+        .unwrap();
+        let health = inspect_capture(&fake).unwrap();
+        assert!(health.error.is_some());
+
+        let mut buf = Vec::new();
+        let damaged = verify_into(
+            &VerifyArgs {
+                files: Vec::new(),
+                json: false,
+            },
+            Some(temp.path()),
+            &mut buf,
+        )
+        .unwrap();
+        assert_eq!(damaged, 1);
+        let text = String::from_utf8(buf).unwrap();
+        assert!(text.contains("error="));
+    }
+
+    #[test]
+    fn verify_reports_empty_capture_as_damaged() {
+        let temp = tempfile::tempdir().unwrap();
+        let empty = temp.path().join("empty.jsonl.lz4");
+        std::fs::write(&empty, b"").unwrap();
+        let health = inspect_capture(&empty).unwrap();
+        assert!(health.empty);
+
+        let mut buf = Vec::new();
+        let damaged = verify_into(
+            &VerifyArgs {
+                files: Vec::new(),
+                json: false,
+            },
+            Some(temp.path()),
+            &mut buf,
+        )
+        .unwrap();
+        assert_eq!(damaged, 1);
+        let text = String::from_utf8(buf).unwrap();
+        assert!(text.contains("empty=yes"));
+    }
+
+    #[test]
+    fn verify_continues_past_undecodable_capture() {
+        let temp = tempfile::tempdir().unwrap();
+        let event = serde_json::to_string(&Record::Event {
+            ts_ms: 100,
+            name: "ok".into(),
+            detail: String::new(),
+        })
+        .unwrap();
+        let a = temp.path().join("01-clean.jsonl");
+        let b = temp.path().join("02-fake.jsonl.lz4");
+        let c = temp.path().join("03-clean.jsonl");
+        std::fs::write(&a, format!("{event}\n")).unwrap();
+        std::fs::write(&b, format!("{event}\n")).unwrap();
+        std::fs::write(&c, format!("{event}\n")).unwrap();
+
+        let mut buf = Vec::new();
+        let damaged = verify_into(
+            &VerifyArgs {
+                files: Vec::new(),
+                json: false,
+            },
+            Some(temp.path()),
+            &mut buf,
+        )
+        .unwrap();
+        assert_eq!(damaged, 1);
+        let text = String::from_utf8(buf).unwrap();
+        assert!(text.contains("01-clean.jsonl"));
+        assert!(text.contains("02-fake.jsonl.lz4"));
+        assert!(text.contains("03-clean.jsonl"));
+    }
+
+    #[test]
+    fn inspect_capture_errors_on_missing_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let missing = temp.path().join("does-not-exist.jsonl.lz4");
+        assert!(inspect_capture(&missing).is_err());
+    }
 }

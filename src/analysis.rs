@@ -11,6 +11,7 @@ use std::{
 const MAX_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_LINE: u64 = 4 * 1024 * 1024;
 const MAX_RECORDS: usize = 1_000_000;
+const LIMIT_ERROR: &str = "Capture exceeds the bounded analysis limit";
 const MAX_OBSERVATIONS: usize = 1_000_000;
 const MAX_TIMELINE: usize = 200_000;
 const MAX_SERIES: usize = 256;
@@ -193,6 +194,14 @@ pub struct AnalysisResult {
     pub limitations: Vec<String>,
     pub source_loss: u64,
     pub completeness: FrameCompleteness,
+    #[serde(default)]
+    pub records_read: usize,
+    #[serde(default)]
+    pub corrupt_lines: usize,
+    #[serde(default)]
+    pub segments_read: usize,
+    #[serde(default)]
+    pub segments_failed: usize,
 }
 impl AnalysisResult {
     pub fn markdown(&self) -> String {
@@ -215,6 +224,120 @@ impl AnalysisResult {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct ReadStats {
+    pub records: usize,
+    pub corrupt_lines: usize,
+    pub truncated: bool,
+    pub bytes: u64,
+    pub first_ts_ms: Option<u64>,
+    pub last_ts_ms: Option<u64>,
+    pub first_record: Option<&'static str>,
+    pub incident_complete: Option<bool>,
+}
+
+fn record_kind(record: &Record) -> &'static str {
+    match record {
+        Record::ExternalLog { .. } => "external_log",
+        Record::ExternalFrame { .. } => "external_frame",
+        Record::Session { .. } => "session",
+        Record::Summary(_) => "summary",
+        Record::Incident(_) => "incident",
+        Record::Sample(_) => "sample",
+        Record::Mark(_) => "mark",
+        Record::Event { .. } => "event",
+    }
+}
+
+fn record_ts_ms(record: &Record) -> Option<u64> {
+    match record {
+        Record::Sample(s) => Some(s.ts_ms),
+        Record::Session { ts_ms, .. } | Record::Event { ts_ms, .. } => Some(*ts_ms),
+        Record::Mark(t) => Some(t.ts_ms),
+        Record::Incident(i) => Some(i.start_ms),
+        Record::Summary(s) => Some(s.end_ms),
+        Record::ExternalLog { imported_ms, .. } => Some(*imported_ms),
+        Record::ExternalFrame { .. } => None,
+    }
+}
+
+/// Reads one capture file, skipping damaged lines while preserving bounded memory limits.
+pub fn read_records_tolerant(path: &Path, mut visit: impl FnMut(Record)) -> Result<ReadStats> {
+    let input = crate::storage::decoded_reader(path)?;
+    let mut reader = BufReader::new(input.take(MAX_BYTES + 1));
+    let mut stats = ReadStats::default();
+    let mut line = Vec::new();
+    let mut lines_read = 0usize;
+    loop {
+        line.clear();
+        let bytes = match reader
+            .by_ref()
+            .take(MAX_LINE + 1)
+            .read_until(b'\n', &mut line)
+        {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                if stats.bytes > 0 || !line.is_empty() {
+                    stats.truncated = true;
+                    break;
+                }
+                return Err(err.into());
+            }
+        };
+        if bytes == 0 {
+            break;
+        }
+        stats.bytes += bytes as u64;
+        lines_read += 1;
+        ensure!(
+            stats.bytes <= MAX_BYTES && lines_read <= MAX_RECORDS,
+            "{LIMIT_ERROR}"
+        );
+        if bytes as u64 > MAX_LINE {
+            while line.last() != Some(&b'\n') {
+                line.clear();
+                match reader.by_ref().take(MAX_LINE).read_until(b'\n', &mut line) {
+                    Ok(0) => break,
+                    Ok(chunk) => {
+                        stats.bytes += chunk as u64;
+                        ensure!(stats.bytes <= MAX_BYTES, "{LIMIT_ERROR}");
+                    }
+                    Err(_) => {
+                        stats.truncated = true;
+                        break;
+                    }
+                }
+            }
+            stats.corrupt_lines += 1;
+            if stats.truncated {
+                break;
+            }
+            continue;
+        }
+        if line.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        match serde_json::from_slice::<Record>(&line) {
+            Ok(record) => {
+                if stats.records == 0 {
+                    stats.first_record = Some(record_kind(&record));
+                    if let Record::Incident(incident) = &record {
+                        stats.incident_complete = Some(incident.complete);
+                    }
+                }
+                if let Some(ts) = record_ts_ms(&record) {
+                    stats.first_ts_ms = Some(stats.first_ts_ms.map_or(ts, |prev| prev.min(ts)));
+                    stats.last_ts_ms = Some(stats.last_ts_ms.map_or(ts, |prev| prev.max(ts)));
+                }
+                visit(record);
+                stats.records += 1;
+            }
+            Err(_) => stats.corrupt_lines += 1,
+        }
+    }
+    Ok(stats)
+}
+
 /// Reads plain JSONL and native LZ4 archives without an unbounded decompression or line allocation.
 pub fn analyze(path: &Path, options: &AnalysisOptions) -> Result<AnalysisResult> {
     analyze_many(&[path.to_path_buf()], options)
@@ -224,40 +347,126 @@ pub fn analyze_many(paths: &[PathBuf], options: &AnalysisOptions) -> Result<Anal
     options.validate()?;
     ensure!(!paths.is_empty(), "No capture files selected");
     let mut builder = Builder::new(options);
+    let mut total_bytes = 0u64;
+    let mut records_read = 0usize;
+    let mut corrupt_lines = 0usize;
+    let mut segments_read = 0usize;
+    let mut segments_failed = 0usize;
+    let mut segment_errors = Vec::new();
+    for path in paths {
+        if let Ok(meta) = path.metadata() {
+            ensure!(meta.len() <= MAX_BYTES, "Capture exceeds 512 MiB");
+        }
+        let mut push_err: Option<anyhow::Error> = None;
+        match read_records_tolerant(path, |record| {
+            if push_err.is_none()
+                && let Err(err) = builder.push(&record)
+            {
+                push_err = Some(err);
+            }
+        }) {
+            Ok(stats) => {
+                if let Some(err) = push_err {
+                    return Err(err);
+                }
+                total_bytes = total_bytes.saturating_add(stats.bytes);
+                records_read += stats.records;
+                corrupt_lines += stats.corrupt_lines;
+                ensure!(
+                    total_bytes <= MAX_BYTES && records_read <= MAX_RECORDS,
+                    "{LIMIT_ERROR}"
+                );
+                if stats.truncated {
+                    segments_failed += 1;
+                } else {
+                    segments_read += 1;
+                }
+            }
+            Err(err) => {
+                if err.to_string().contains(LIMIT_ERROR) {
+                    return Err(err);
+                }
+                segments_failed += 1;
+                let name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("segment");
+                segment_errors.push(format!("Capture segment {name} could not be read: {err}"));
+            }
+        }
+    }
+    ensure!(records_read > 0, "No readable capture records");
+    let mut result = builder.finish()?;
+    result.records_read = records_read;
+    result.corrupt_lines = corrupt_lines;
+    result.segments_read = segments_read;
+    result.segments_failed = segments_failed;
+    if corrupt_lines > 0 {
+        result.warnings.push(format!(
+            "Skipped {corrupt_lines} unreadable capture record(s)."
+        ));
+    }
+    if segments_failed > 0 {
+        result.warnings.push(format!(
+            "{segments_failed} capture segment(s) could not be read completely."
+        ));
+    }
+    result.warnings.extend(segment_errors);
+    Ok(result)
+}
+
+pub fn analyze_many_strict(paths: &[PathBuf], options: &AnalysisOptions) -> Result<AnalysisResult> {
+    options.validate()?;
+    ensure!(!paths.is_empty(), "No capture files selected");
+    let mut builder = Builder::new(options);
     let mut line = Vec::new();
     let mut total = 0u64;
-    let mut count = 0;
+    let mut count = 0usize;
+    let mut records_read = 0usize;
     for path in paths {
         ensure!(
             path.metadata()?.len() <= MAX_BYTES,
             "Capture exceeds 512 MiB"
         );
         let mut reader = BufReader::new(crate::storage::decoded_reader(path)?.take(MAX_BYTES + 1));
+        let mut line_no = 0usize;
         loop {
             line.clear();
+            line_no += 1;
             let bytes = reader
                 .by_ref()
                 .take(MAX_LINE + 1)
-                .read_until(b'\n', &mut line)?;
+                .read_until(b'\n', &mut line)
+                .with_context(|| format!("{}: read error at line {line_no}", path.display()))?;
             if bytes == 0 {
                 break;
             }
             total += bytes as u64;
             count += 1;
+            ensure!(total <= MAX_BYTES && count <= MAX_RECORDS, "{LIMIT_ERROR}");
             ensure!(
-                total <= MAX_BYTES && count <= MAX_RECORDS,
-                "Capture exceeds the bounded analysis limit"
+                bytes as u64 <= MAX_LINE,
+                "{}: capture record at line {line_no} exceeds 4 MiB",
+                path.display()
             );
-            ensure!(bytes as u64 <= MAX_LINE, "Capture record exceeds 4 MiB");
             if line.iter().all(u8::is_ascii_whitespace) {
                 continue;
             }
-            let record: Record =
-                serde_json::from_slice(&line).context("Malformed capture record")?;
+            let record: Record = serde_json::from_slice(&line).with_context(|| {
+                format!(
+                    "{}: malformed capture record at line {line_no}",
+                    path.display()
+                )
+            })?;
             builder.push(&record)?;
+            records_read += 1;
         }
     }
-    builder.finish()
+    ensure!(records_read > 0, "No readable capture records");
+    let mut result = builder.finish()?;
+    result.records_read = records_read;
+    result.segments_read = paths.len();
+    Ok(result)
 }
 
 pub fn analyze_records(records: &[Record], options: &AnalysisOptions) -> Result<AnalysisResult> {
@@ -1161,6 +1370,10 @@ impl<'a> Builder<'a> {
             } else {
                 FrameCompleteness::Complete
             },
+            records_read: 0,
+            corrupt_lines: 0,
+            segments_read: 0,
+            segments_failed: 0,
         })
     }
 }
@@ -1708,6 +1921,13 @@ pub fn render_markdown(result: &AnalysisResult) -> String {
     }
     for warning in result.warnings.iter().chain(result.limitations.iter()) {
         let _ = writeln!(text, "- {warning}");
+    }
+    if result.corrupt_lines > 0 || result.segments_failed > 0 {
+        let _ = writeln!(
+            text,
+            "\n## Data integrity\n\n- Records read: {}\n- Corrupt lines skipped: {}\n- Segments read: {}\n- Segments failed: {}",
+            result.records_read, result.corrupt_lines, result.segments_read, result.segments_failed
+        );
     }
     text
 }
@@ -2292,5 +2512,198 @@ mod tests {
         let path = temp.path().join("too-large.jsonl");
         std::fs::write(&path, vec![b' '; MAX_LINE as usize + 1]).unwrap();
         assert!(analyze(&path, &Default::default()).is_err());
+    }
+
+    fn write_jsonl(path: &Path, lines: &[String]) {
+        std::fs::write(path, lines.join("\n") + "\n").unwrap();
+    }
+
+    fn write_lz4(path: &Path, lines: &[String]) {
+        use std::io::Write;
+        let file = std::fs::File::create(path).unwrap();
+        let mut encoder = lz4_flex::frame::FrameEncoder::new(file);
+        for line in lines {
+            writeln!(encoder, "{line}").unwrap();
+        }
+        encoder.finish().unwrap();
+    }
+
+    #[test]
+    fn corrupt_json_in_the_middle_is_skipped() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("mid_corrupt.jsonl");
+        let rec1 = serde_json::to_string(&capture(&[10.0])[0]).unwrap();
+        let rec2 = serde_json::to_string(&capture(&[12.0])[0]).unwrap();
+        write_jsonl(&path, &[rec1, "{not valid json".into(), rec2]);
+        let result = analyze(&path, &Default::default()).unwrap();
+        assert_eq!(result.frame_count, 2);
+        assert_eq!(result.corrupt_lines, 1);
+        assert_eq!(result.records_read, 2);
+        assert!(result.warnings.iter().any(|w| w.contains("unreadable")));
+    }
+
+    #[test]
+    fn truncated_lz4_segment_keeps_preceding_records() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("truncated.jsonl.lz4");
+        let rec = serde_json::to_string(&capture(&[10.0])[0]).unwrap();
+        let lines: Vec<String> = (0..50).map(|_| rec.clone()).collect();
+        write_lz4(&path, &lines);
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes.truncate(bytes.len().saturating_sub(16));
+        std::fs::write(&path, bytes).unwrap();
+        let result = analyze(&path, &Default::default()).unwrap();
+        assert!(result.frame_count > 0);
+        assert_eq!(result.segments_failed, 1);
+        assert!(result.warnings.iter().any(|w| w.contains("segment")));
+    }
+
+    #[test]
+    fn strict_mode_reports_the_file_and_line() {
+        let temp = tempfile::tempdir().unwrap();
+        let corrupt_path = temp.path().join("strict_corrupt.jsonl");
+        let rec = serde_json::to_string(&capture(&[10.0])[0]).unwrap();
+        write_jsonl(&corrupt_path, &[rec.clone(), "{bad".into(), rec.clone()]);
+        let err = analyze_many_strict(std::slice::from_ref(&corrupt_path), &Default::default())
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains(&corrupt_path.display().to_string())
+        );
+
+        let lz4_path = temp.path().join("strict_trunc.jsonl.lz4");
+        let lines: Vec<String> = (0..50).map(|_| rec.clone()).collect();
+        write_lz4(&lz4_path, &lines);
+        let mut bytes = std::fs::read(&lz4_path).unwrap();
+        bytes.truncate(bytes.len().saturating_sub(16));
+        std::fs::write(&lz4_path, bytes).unwrap();
+        let err =
+            analyze_many_strict(std::slice::from_ref(&lz4_path), &Default::default()).unwrap_err();
+        assert!(err.to_string().contains(&lz4_path.display().to_string()));
+    }
+
+    #[test]
+    fn oversized_line_is_skipped_and_reading_continues() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("oversized_mid.jsonl");
+        let rec1 = serde_json::to_string(&capture(&[10.0])[0]).unwrap();
+        let rec2 = serde_json::to_string(&capture(&[12.0])[0]).unwrap();
+        let big = "x".repeat(MAX_LINE as usize + 64);
+        write_jsonl(&path, &[rec1, big, rec2]);
+        let result = analyze(&path, &Default::default()).unwrap();
+        assert_eq!(result.frame_count, 2);
+        assert_eq!(result.corrupt_lines, 1);
+    }
+
+    #[test]
+    fn blank_file_reports_no_readable_records() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("blank.jsonl");
+        std::fs::write(&path, "   \n\t\n  ").unwrap();
+        let stats = read_records_tolerant(&path, |_| {}).unwrap();
+        assert_eq!(stats.records, 0);
+        assert_eq!(stats.corrupt_lines, 0);
+        let err = analyze(&path, &Default::default()).unwrap_err();
+        assert!(err.to_string().contains("No readable capture records"));
+    }
+
+    #[test]
+    fn legacy_analysis_json_still_deserializes() {
+        let legacy = serde_json::json!({
+            "schema_version": 1,
+            "timestamp_basis": "capture_relative_ms_per_clock_domain",
+            "target_fps": 60.0,
+            "metadata": {
+                "name": "",
+                "target": "",
+                "notes": "",
+                "scenes": [],
+                "hardware": "",
+                "os": "",
+                "driver": "",
+                "power_mode": ""
+            },
+            "sample_count": 0,
+            "frame_count": 0,
+            "duration_ms": 0.0,
+            "frame_statistics": null,
+            "series": [],
+            "timeline": [],
+            "findings": [],
+            "warnings": [],
+            "limitations": [],
+            "source_loss": 0,
+            "completeness": "unknown"
+        });
+        let parsed: AnalysisResult = serde_json::from_value(legacy).unwrap();
+        assert_eq!(parsed.records_read, 0);
+        assert_eq!(parsed.corrupt_lines, 0);
+        assert_eq!(parsed.segments_read, 0);
+        assert_eq!(parsed.segments_failed, 0);
+        let roundtrip = serde_json::to_value(&parsed).unwrap();
+        assert!(roundtrip.get("records_read").is_some());
+        assert!(roundtrip.get("corrupt_lines").is_some());
+        assert!(roundtrip.get("segments_read").is_some());
+        assert!(roundtrip.get("segments_failed").is_some());
+    }
+
+    #[test]
+    fn missing_file_is_an_error_and_partial_last_line_is_corruption() {
+        let temp = tempfile::tempdir().unwrap();
+        let missing = temp.path().join("does_not_exist.jsonl");
+        assert!(read_records_tolerant(&missing, |_| {}).is_err());
+
+        let partial = temp.path().join("no_newline.jsonl");
+        let rec = serde_json::to_string(&capture(&[10.0])[0]).unwrap();
+        std::fs::write(&partial, format!("{rec}\n{{\"incomplete\":")).unwrap();
+        let stats = read_records_tolerant(&partial, |_| {}).unwrap();
+        assert_eq!(stats.records, 1);
+        assert_eq!(stats.corrupt_lines, 1);
+        assert!(!stats.truncated);
+    }
+
+    #[test]
+    fn clean_report_markdown_is_unchanged() {
+        let result = analyze_records(&capture(&[10.0, 20.0]), &Default::default()).unwrap();
+        let golden = "\
+# Capture analysis
+
+Schema: 1. Target: 60.0 FPS. Telemetry samples: 1. Observed frame intervals: 2.
+
+| Metric | Value |
+| --- | ---: |
+| Observed FPS | 66.667 |
+| p50 (ms) | 10.000 |
+| p95 (ms) | 20.000 |
+| p99 (ms) | 20.000 |
+| 1% low (FPS) | 50.000 |
+| 0.1% low (FPS) | 50.000 |
+| Budget breaches (%) | 50.000 |
+
+Per-series observations (work durations do not measure presentation or display cadence):
+
+| Source | Kind | Sampling | N | Mean (ms) | p95 (ms) | Max (ms) | FPS |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| frame_provider | PresentInterval | PerFrame | 2 | 15.000 | 20.000 | 20.000 | 66.667 |
+
+Duration histogram of selected observations:
+
+| Duration (ms) | Count |
+| --- | ---: |
+| 0.000 to <4.000 | 0 |
+| 4.000 to <8.000 | 0 |
+| 8.000 to <16.000 | 1 |
+| 16.000 to <20.000 | 0 |
+| 20.000 to <33.333 | 1 |
+| 33.333 to <50.000 | 0 |
+| 50.000 to <100.000 | 0 |
+| 100.000 to <250.000 | 0 |
+| 250.000+ | 0 |
+
+Source loss: 0. Completeness: Complete.
+
+- Resource peaks and temporal correlations are evidence for investigation, not proof of a root cause.
+";
+        assert_eq!(result.markdown(), golden);
     }
 }

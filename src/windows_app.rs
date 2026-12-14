@@ -53,6 +53,8 @@ enum Command {
     Summarize(stutter_watch::analysis_cli::SummarizeArgs),
     /// Search locally saved capture metadata.
     Library(stutter_watch::analysis_cli::LibraryArgs),
+    /// Verify capture integrity without modifying files.
+    Verify(stutter_watch::analysis_cli::VerifyArgs),
     /// Import a documented local frame capture CSV.
     ImportCapture {
         file: PathBuf,
@@ -162,6 +164,14 @@ fn execute(cli: Cli, update_recovery: &stutter_watch::updater::UpdateRecoveryRep
         Some(Command::Summarize(args)) => stutter_watch::analysis_cli::summarize(&args),
         Some(Command::Library(args)) => {
             stutter_watch::analysis_cli::library(&Config::load(&cli.config)?.logs_dir, &args)
+        }
+        Some(Command::Verify(args)) => {
+            if args.files.is_empty() {
+                let config = Config::load(&cli.config)?;
+                stutter_watch::analysis_cli::verify(&args, Some(&config.logs_dir))
+            } else {
+                stutter_watch::analysis_cli::verify(&args, None)
+            }
         }
         Some(Command::ImportCapture { file }) => {
             let config = Config::load(&cli.config)?;
