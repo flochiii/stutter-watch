@@ -71,13 +71,26 @@ pub fn import(source: &Path, root: &Path, reserve: u64) -> Result<PathBuf> {
             "Import archive must not be a symbolic link"
         );
         // Do not accept a corrupted or unrelated file as a successful deduplication.
+        let mut reader = BufReader::new(crate::storage::decoded_reader(&destination)?);
         let mut first = String::new();
-        BufReader::new(crate::storage::decoded_reader(&destination)?.take(16384))
-            .read_line(&mut first)?;
-        ensure!(
-            matches!(serde_json::from_str::<Record>(&first)?, Record::ExternalLog { sha256, source, .. } if sha256 == hash && source == format.source()),
-            "Existing archive does not match this CSV"
-        );
+        let mut matched = false;
+        for _ in 0..2 {
+            first.clear();
+            if reader.by_ref().take(16384).read_line(&mut first)? == 0 {
+                break;
+            }
+            match serde_json::from_str::<Record>(&first)? {
+                Record::Format { .. } => continue,
+                Record::ExternalLog { sha256, source, .. }
+                    if sha256 == hash && source == format.source() =>
+                {
+                    matched = true;
+                    break;
+                }
+                _ => break,
+            }
+        }
+        ensure!(matched, "Existing archive does not match this CSV");
         crate::analysis::analyze(&destination, &crate::analysis::AnalysisOptions::default())?;
         return Ok(destination);
     }
@@ -101,6 +114,7 @@ pub fn import(source: &Path, root: &Path, reserve: u64) -> Result<PathBuf> {
         let info = lz4_flex::frame::FrameInfo::new().content_checksum(true);
         let mut writer = lz4_flex::frame::FrameEncoder::with_frame_info(info, output);
         let imported_ms = now_ms();
+        write_record(&mut writer, &crate::model::format_marker())?;
         write_record(
             &mut writer,
             &Record::ExternalLog {

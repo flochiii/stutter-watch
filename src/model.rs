@@ -226,6 +226,7 @@ pub struct Frames {
     pub dropped_frames: Option<u64>,
     pub dwm_max_gap_ms: Option<f64>,
     pub dwm_work_ms: Option<f64>,
+    #[serde(default)]
     pub events_lost: u32,
     #[serde(default)]
     pub present_work_ms: Option<f64>,
@@ -456,9 +457,24 @@ pub struct Incident {
     pub requested_end_ms: u64,
 }
 
+pub const RECORD_SCHEMA_VERSION: u32 = 1;
+
+pub fn format_marker() -> Record {
+    Record::Format {
+        schema_version: RECORD_SCHEMA_VERSION,
+        app_version: env!("CARGO_PKG_VERSION").into(),
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Record {
+    /// First record of every capture file; identifies the on-disk record format.
+    Format {
+        schema_version: u32,
+        #[serde(default)]
+        app_version: String,
+    },
     ExternalLog {
         source: String,
         basename: String,
@@ -501,4 +517,84 @@ pub fn top_processes(processes: &[Process], metric: impl Fn(&Process) -> f64) ->
     let mut rows: Vec<_> = processes.iter().collect();
     rows.sort_unstable_by(|a, b| metric(b).total_cmp(&metric(a)));
     rows.into_iter().take(5).cloned().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn record_schema_envelope_covers_every_variant() {
+        let variants = [
+            Record::Format {
+                schema_version: RECORD_SCHEMA_VERSION,
+                app_version: "0.0.0".into(),
+            },
+            Record::ExternalLog {
+                source: "mangohud".into(),
+                basename: "a.csv".into(),
+                sha256: "0".into(),
+                imported_ms: 1,
+                time_basis: "relative".into(),
+            },
+            Record::ExternalFrame {
+                elapsed_ns: 1,
+                fps: 60.0,
+                frametime_ms: 16.6,
+            },
+            Record::Session {
+                ts_ms: 1,
+                version: "0.0.0".into(),
+                warnings: Vec::new(),
+                pid: 1,
+                elevated: false,
+                sample_ms: 500,
+                flush_seconds: 5,
+                detailed_logs: false,
+            },
+            Record::Summary(Box::new(Summary {
+                start_ms: 1,
+                end_ms: 2,
+                samples: 1,
+                metrics: BTreeMap::new(),
+                top_cpu: Vec::new(),
+                top_memory: Vec::new(),
+                top_io: Vec::new(),
+                gpu_transitions: Vec::new(),
+                boot: Boot::default(),
+                capabilities: Vec::new(),
+            })),
+            Record::Incident(Incident::default()),
+            Record::Sample(Box::default()),
+            Record::Mark(Trigger {
+                ts_ms: 1,
+                reason: "manual_mark".into(),
+                foreground: Foreground::default(),
+            }),
+            Record::Event {
+                ts_ms: 1,
+                name: "test".into(),
+                detail: String::new(),
+            },
+        ];
+        let actual: BTreeSet<String> = variants
+            .iter()
+            .map(|record| {
+                let value = serde_json::to_value(record).unwrap();
+                value["type"].as_str().unwrap().to_owned()
+            })
+            .collect();
+        let schema: serde_json::Value =
+            serde_json::from_str(include_str!("../schema/record.schema.json")).unwrap();
+        let required = schema["required"].as_array().unwrap();
+        assert!(required.iter().any(|v| v.as_str() == Some("type")));
+        let expected: BTreeSet<String> = schema["properties"]["type"]["enum"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(actual, expected);
+    }
 }

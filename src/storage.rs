@@ -124,6 +124,7 @@ impl Storage {
                 .block_size(BlockSize::Max64KB)
                 .content_checksum(true);
             let mut writer = FrameEncoder::with_frame_info(info, file);
+            write_record(&mut writer, &format_marker())?;
             let mut raw = 0;
             for line in lines.by_ref() {
                 let bytes = line?;
@@ -166,6 +167,7 @@ impl Storage {
             .block_size(BlockSize::Max64KB)
             .content_checksum(true);
         let mut writer = FrameEncoder::with_frame_info(info, BufWriter::new(File::create(&tmp)?));
+        write_record(&mut writer, &format_marker())?;
         write_record(&mut writer, &Record::Incident(pending.header.clone()))?;
         for sample in &pending.samples {
             write_record(&mut writer, &Record::Sample(Box::new((**sample).clone())))?;
@@ -253,14 +255,20 @@ pub fn decoded_reader(path: &Path) -> Result<Box<dyn Read>> {
 }
 
 pub fn incident_header(path: &Path) -> Result<Incident> {
+    let mut reader = BufReader::new(decoded_reader(path)?);
     let mut header = String::new();
-    BufReader::new(decoded_reader(path)?)
-        .take(262_144)
-        .read_line(&mut header)?;
-    match serde_json::from_str::<Record>(&header)? {
-        Record::Incident(header) => Ok(header),
-        _ => anyhow::bail!("Missing incident header"),
+    for _ in 0..2 {
+        header.clear();
+        if reader.by_ref().take(262_144).read_line(&mut header)? == 0 {
+            break;
+        }
+        match serde_json::from_str::<Record>(&header)? {
+            Record::Format { .. } => continue,
+            Record::Incident(header) => return Ok(header),
+            _ => anyhow::bail!("Missing incident header"),
+        }
     }
+    anyhow::bail!("Missing incident header")
 }
 
 #[derive(Default, serde::Serialize)]
@@ -678,7 +686,12 @@ mod tests {
     fn records(path: &Path) -> Vec<Record> {
         let mut rows = Vec::new();
         assert_eq!(
-            crate::report::read_records(path, |r| rows.push(r)).unwrap(),
+            crate::report::read_records(path, |r| {
+                if !matches!(r, Record::Format { .. }) {
+                    rows.push(r);
+                }
+            })
+            .unwrap(),
             0
         );
         rows
@@ -833,6 +846,37 @@ mod tests {
         assert!(path.exists());
         assert_eq!(store.usage.ordinary_bytes, 0);
         assert!(store.usage.protected_bytes > 0);
+    }
+    #[test]
+    fn format_marker_is_first_line_of_each_segment() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut store = Storage::new(&Config {
+            logs_dir: tmp.path().into(),
+            ..Default::default()
+        })
+        .unwrap();
+        store.rotate_bytes = 100;
+        store.flush_samples(&samples()[..2]).unwrap();
+        let files = managed_files(tmp.path()).unwrap();
+        assert_eq!(files.len(), 2);
+        for (path, _, _) in files {
+            let mut first = String::new();
+            BufReader::new(decoded_reader(&path).unwrap())
+                .read_line(&mut first)
+                .unwrap();
+            assert!(
+                first.starts_with("{\"type\":\"format\",\"schema_version\":1,"),
+                "unexpected first line: {first}"
+            );
+            let parsed: Record = serde_json::from_str(&first).unwrap();
+            assert!(matches!(
+                parsed,
+                Record::Format {
+                    schema_version: 1,
+                    ..
+                }
+            ));
+        }
     }
     #[test]
     fn independent_segments_rotate_and_keep_unrelated_files() {

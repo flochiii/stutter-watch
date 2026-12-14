@@ -187,6 +187,7 @@ pub struct CaptureHealth {
     pub error: Option<String>,
     pub first_record: Option<String>,
     pub incident_complete: Option<bool>,
+    pub format_version: Option<u32>,
     pub first_ts_ms: Option<u64>,
     pub last_ts_ms: Option<u64>,
 }
@@ -224,6 +225,7 @@ pub fn inspect_capture(path: &Path) -> Result<CaptureHealth> {
             error: None,
             first_record: stats.first_record.map(str::to_owned),
             incident_complete: stats.incident_complete,
+            format_version: stats.format_version,
             first_ts_ms: stats.first_ts_ms,
             last_ts_ms: stats.last_ts_ms,
         }),
@@ -241,6 +243,7 @@ pub fn inspect_capture(path: &Path) -> Result<CaptureHealth> {
                 error: Some(format!("{err:#}")),
                 first_record: None,
                 incident_complete: None,
+                format_version: None,
                 first_ts_ms: None,
                 last_ts_ms: None,
             })
@@ -319,13 +322,17 @@ fn verify_into(args: &VerifyArgs, logs_dir: Option<&Path>, out: &mut impl Write)
                     None => "absent",
                 };
                 let empty_suffix = if h.empty { " empty=yes" } else { "" };
+                let format = h
+                    .format_version
+                    .map_or_else(|| "legacy".into(), |v| v.to_string());
                 writeln!(
                     out,
-                    "{}: records={} corrupt={} truncated={} window={}..{} first={} header={}{}",
+                    "{}: records={} corrupt={} truncated={} format={} window={}..{} first={} header={}{}",
                     h.path.display(),
                     h.records,
                     h.corrupt_lines,
                     truncated,
+                    format,
                     first,
                     last,
                     first_record,
@@ -588,5 +595,136 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let missing = temp.path().join("does-not-exist.jsonl.lz4");
         assert!(inspect_capture(&missing).is_err());
+    }
+
+    #[test]
+    fn verify_reports_format_for_marked_legacy_and_newer_captures() {
+        let dir = tempfile::tempdir().unwrap();
+        let sample = serde_json::to_string(&Record::Sample(Box::default())).unwrap();
+        let marked = dir.path().join("marked.jsonl.lz4");
+        let legacy = dir.path().join("legacy.jsonl.lz4");
+        let newer = dir.path().join("newer.jsonl.lz4");
+
+        let marker_v1 = serde_json::to_string(&crate::model::format_marker()).unwrap();
+        let marker_v99 = serde_json::to_string(&Record::Format {
+            schema_version: 99,
+            app_version: "9.9.9".into(),
+        })
+        .unwrap();
+
+        let write_lz4 = |path: &Path, lines: &[&str]| {
+            let file = std::fs::File::create(path).unwrap();
+            let mut enc = lz4_flex::frame::FrameEncoder::new(file);
+            for line in lines {
+                writeln!(enc, "{line}").unwrap();
+            }
+            enc.finish().unwrap();
+        };
+
+        write_lz4(&marked, &[&marker_v1, &sample]);
+        write_lz4(&legacy, &[&sample]);
+        write_lz4(&newer, &[&marker_v99, &sample]);
+
+        let mut text_out = Vec::new();
+        let damaged = verify_into(
+            &VerifyArgs {
+                files: vec![marked.clone(), legacy.clone(), newer.clone()],
+                json: false,
+            },
+            None,
+            &mut text_out,
+        )
+        .unwrap();
+        assert_eq!(damaged, 0);
+        let text = String::from_utf8(text_out).unwrap();
+        assert!(text.contains("format=1 "));
+        assert!(text.contains("format=legacy "));
+        assert!(text.contains("format=99 "));
+        assert!(text.contains("0 damaged file(s)"));
+
+        let mut json_out = Vec::new();
+        let damaged_json = verify_into(
+            &VerifyArgs {
+                files: vec![marked, legacy, newer],
+                json: true,
+            },
+            None,
+            &mut json_out,
+        )
+        .unwrap();
+        assert_eq!(damaged_json, 0);
+        let payload: serde_json::Value = serde_json::from_slice(&json_out).unwrap();
+        assert_eq!(payload["summary"]["damaged_files"], 0);
+        assert_eq!(payload["files"][0]["format_version"], 1);
+        assert!(payload["files"][1]["format_version"].is_null());
+        assert_eq!(payload["files"][2]["format_version"], 99);
+    }
+
+    #[test]
+    fn verify_reports_header_complete_for_format_marked_incident() {
+        let dir = tempfile::tempdir().unwrap();
+        let incident_path = dir.path().join("incident.jsonl.lz4");
+
+        let marker = serde_json::to_string(&crate::model::format_marker()).unwrap();
+        let header = serde_json::to_string(&Record::Incident(Incident {
+            id: "inc-marked".into(),
+            start_ms: 100,
+            end_ms: 200,
+            complete: true,
+            ..Default::default()
+        }))
+        .unwrap();
+        let sample = serde_json::to_string(&Record::Sample(Box::new(Sample {
+            ts_ms: 150,
+            ..Default::default()
+        })))
+        .unwrap();
+
+        let file = std::fs::File::create(&incident_path).unwrap();
+        let mut enc = lz4_flex::frame::FrameEncoder::new(file);
+        for line in [&marker, &header, &sample] {
+            writeln!(enc, "{line}").unwrap();
+        }
+        enc.finish().unwrap();
+
+        let health = inspect_capture(&incident_path).unwrap();
+        assert_eq!(health.corrupt_lines, 0);
+        assert!(!health.truncated);
+        assert_eq!(health.first_record.as_deref(), Some("format"));
+        assert_eq!(health.format_version, Some(1));
+        assert_eq!(health.incident_complete, Some(true));
+
+        let mut text_out = Vec::new();
+        let damaged = verify_into(
+            &VerifyArgs {
+                files: vec![incident_path.clone()],
+                json: false,
+            },
+            None,
+            &mut text_out,
+        )
+        .unwrap();
+        assert_eq!(damaged, 0);
+        let text = String::from_utf8(text_out).unwrap();
+        assert!(text.contains("format=1 "));
+        assert!(text.contains("first=format "));
+        assert!(text.contains("header=complete"));
+        assert!(text.contains("0 damaged file(s)"));
+
+        let mut json_out = Vec::new();
+        let damaged_json = verify_into(
+            &VerifyArgs {
+                files: vec![incident_path],
+                json: true,
+            },
+            None,
+            &mut json_out,
+        )
+        .unwrap();
+        assert_eq!(damaged_json, 0);
+        let payload: serde_json::Value = serde_json::from_slice(&json_out).unwrap();
+        assert_eq!(payload["summary"]["damaged_files"], 0);
+        assert_eq!(payload["files"][0]["format_version"], 1);
+        assert_eq!(payload["files"][0]["incident_complete"], true);
     }
 }

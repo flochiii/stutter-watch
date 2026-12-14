@@ -10,18 +10,25 @@ use std::{
 const LIMIT: u64 = 64 * 1024 * 1024;
 
 pub fn header(path: &Path) -> Result<(String, u64)> {
-    let mut line = String::new();
     let input = File::open(path)?;
-    let mut reader = BufReader::new(lz4_flex::frame::FrameDecoder::new(input).take(16384));
-    reader.read_line(&mut line)?;
-    match serde_json::from_str(&line)? {
-        Record::ExternalLog {
-            basename,
-            imported_ms,
-            ..
-        } => Ok((basename, imported_ms)),
-        _ => anyhow::bail!("Not an imported recording"),
+    let mut reader = BufReader::new(lz4_flex::frame::FrameDecoder::new(input));
+    let mut line = String::new();
+    for _ in 0..2 {
+        line.clear();
+        if reader.by_ref().take(16384).read_line(&mut line)? == 0 {
+            break;
+        }
+        match serde_json::from_str(&line)? {
+            Record::Format { .. } => continue,
+            Record::ExternalLog {
+                basename,
+                imported_ms,
+                ..
+            } => return Ok((basename, imported_ms)),
+            _ => anyhow::bail!("Not an imported recording"),
+        }
     }
+    anyhow::bail!("Not an imported recording")
 }
 
 /// Bound viewer memory while retaining short frame-time peaks in long logs.
@@ -99,6 +106,8 @@ pub fn import(source: &Path, root: &Path, reserve: u64) -> Result<PathBuf> {
             lz4_flex::frame::FrameInfo::new().content_checksum(true),
             output,
         );
+        serde_json::to_writer(&mut encoder, &crate::model::format_marker())?;
+        encoder.write_all(b"\n")?;
         let header = Record::ExternalLog {
             source: "mangohud".into(),
             basename: source

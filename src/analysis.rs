@@ -202,6 +202,10 @@ pub struct AnalysisResult {
     pub segments_read: usize,
     #[serde(default)]
     pub segments_failed: usize,
+    #[serde(default)]
+    pub record_schema_versions: Vec<u32>,
+    #[serde(default)]
+    pub loss_counters_known: bool,
 }
 impl AnalysisResult {
     pub fn markdown(&self) -> String {
@@ -234,10 +238,13 @@ pub struct ReadStats {
     pub last_ts_ms: Option<u64>,
     pub first_record: Option<&'static str>,
     pub incident_complete: Option<bool>,
+    pub format_version: Option<u32>,
+    pub format_versions: BTreeSet<u32>,
 }
 
 fn record_kind(record: &Record) -> &'static str {
     match record {
+        Record::Format { .. } => "format",
         Record::ExternalLog { .. } => "external_log",
         Record::ExternalFrame { .. } => "external_frame",
         Record::Session { .. } => "session",
@@ -257,7 +264,7 @@ fn record_ts_ms(record: &Record) -> Option<u64> {
         Record::Incident(i) => Some(i.start_ms),
         Record::Summary(s) => Some(s.end_ms),
         Record::ExternalLog { imported_ms, .. } => Some(*imported_ms),
-        Record::ExternalFrame { .. } => None,
+        Record::Format { .. } | Record::ExternalFrame { .. } => None,
     }
 }
 
@@ -266,6 +273,7 @@ pub fn read_records_tolerant(path: &Path, mut visit: impl FnMut(Record)) -> Resu
     let input = crate::storage::decoded_reader(path)?;
     let mut reader = BufReader::new(input.take(MAX_BYTES + 1));
     let mut stats = ReadStats::default();
+    let mut seen_non_format = false;
     let mut line = Vec::new();
     let mut lines_read = 0usize;
     loop {
@@ -319,8 +327,15 @@ pub fn read_records_tolerant(path: &Path, mut visit: impl FnMut(Record)) -> Resu
         }
         match serde_json::from_slice::<Record>(&line) {
             Ok(record) => {
+                if let Record::Format { schema_version, .. } = &record {
+                    stats.format_version.get_or_insert(*schema_version);
+                    stats.format_versions.insert(*schema_version);
+                }
                 if stats.records == 0 {
                     stats.first_record = Some(record_kind(&record));
+                }
+                if !seen_non_format && !matches!(&record, Record::Format { .. }) {
+                    seen_non_format = true;
                     if let Record::Incident(incident) = &record {
                         stats.incident_complete = Some(incident.complete);
                     }
@@ -353,6 +368,8 @@ pub fn analyze_many(paths: &[PathBuf], options: &AnalysisOptions) -> Result<Anal
     let mut segments_read = 0usize;
     let mut segments_failed = 0usize;
     let mut segment_errors = Vec::new();
+    let mut format_versions = BTreeSet::new();
+    let mut has_legacy_segment = false;
     for path in paths {
         if let Ok(meta) = path.metadata() {
             ensure!(meta.len() <= MAX_BYTES, "Capture exceeds 512 MiB");
@@ -368,6 +385,11 @@ pub fn analyze_many(paths: &[PathBuf], options: &AnalysisOptions) -> Result<Anal
             Ok(stats) => {
                 if let Some(err) = push_err {
                     return Err(err);
+                }
+                if stats.format_versions.is_empty() {
+                    has_legacy_segment = true;
+                } else {
+                    format_versions.extend(&stats.format_versions);
                 }
                 total_bytes = total_bytes.saturating_add(stats.bytes);
                 records_read += stats.records;
@@ -401,6 +423,7 @@ pub fn analyze_many(paths: &[PathBuf], options: &AnalysisOptions) -> Result<Anal
     result.corrupt_lines = corrupt_lines;
     result.segments_read = segments_read;
     result.segments_failed = segments_failed;
+    apply_format_metadata(&mut result, &format_versions, has_legacy_segment);
     if corrupt_lines > 0 {
         result.warnings.push(format!(
             "Skipped {corrupt_lines} unreadable capture record(s)."
@@ -423,6 +446,8 @@ pub fn analyze_many_strict(paths: &[PathBuf], options: &AnalysisOptions) -> Resu
     let mut total = 0u64;
     let mut count = 0usize;
     let mut records_read = 0usize;
+    let mut format_versions = BTreeSet::new();
+    let mut has_legacy_segment = false;
     for path in paths {
         ensure!(
             path.metadata()?.len() <= MAX_BYTES,
@@ -430,6 +455,7 @@ pub fn analyze_many_strict(paths: &[PathBuf], options: &AnalysisOptions) -> Resu
         );
         let mut reader = BufReader::new(crate::storage::decoded_reader(path)?.take(MAX_BYTES + 1));
         let mut line_no = 0usize;
+        let mut segment_formats = BTreeSet::new();
         loop {
             line.clear();
             line_no += 1;
@@ -458,25 +484,74 @@ pub fn analyze_many_strict(paths: &[PathBuf], options: &AnalysisOptions) -> Resu
                     path.display()
                 )
             })?;
+            if let Record::Format { schema_version, .. } = &record {
+                segment_formats.insert(*schema_version);
+            }
             builder.push(&record)?;
             records_read += 1;
+        }
+        if segment_formats.is_empty() {
+            has_legacy_segment = true;
+        } else {
+            format_versions.extend(segment_formats);
         }
     }
     ensure!(records_read > 0, "No readable capture records");
     let mut result = builder.finish()?;
     result.records_read = records_read;
     result.segments_read = paths.len();
+    apply_format_metadata(&mut result, &format_versions, has_legacy_segment);
     Ok(result)
+}
+
+fn apply_format_metadata(
+    result: &mut AnalysisResult,
+    format_versions: &BTreeSet<u32>,
+    has_legacy_segment: bool,
+) {
+    result.record_schema_versions = format_versions.iter().copied().collect();
+    let mut known = !has_legacy_segment;
+    if has_legacy_segment {
+        let msg =
+            "This capture predates the record format marker; loss counters are treated as unknown."
+                .to_string();
+        if !result.limitations.contains(&msg) {
+            result.limitations.push(msg);
+        }
+    }
+    for &version in format_versions {
+        if version > RECORD_SCHEMA_VERSION {
+            known = false;
+            let msg =
+                format!("The capture was written by a newer record format (version {version}).");
+            if !result.warnings.contains(&msg) {
+                result.warnings.push(msg);
+            }
+        } else if version == 0 {
+            known = false;
+            let msg = "The capture uses an unsupported record format (version 0).".to_string();
+            if !result.warnings.contains(&msg) {
+                result.warnings.push(msg);
+            }
+        }
+    }
+    result.loss_counters_known = known;
 }
 
 pub fn analyze_records(records: &[Record], options: &AnalysisOptions) -> Result<AnalysisResult> {
     options.validate()?;
     ensure!(records.len() <= MAX_RECORDS, "Too many records to analyze");
     let mut builder = Builder::new(options);
+    let mut format_versions = BTreeSet::new();
     for record in records {
+        if let Record::Format { schema_version, .. } = record {
+            format_versions.insert(*schema_version);
+        }
         builder.push(record)?;
     }
-    builder.finish()
+    let mut result = builder.finish()?;
+    apply_format_metadata(&mut result, &format_versions, false);
+    Ok(result)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -1374,6 +1449,8 @@ impl<'a> Builder<'a> {
             corrupt_lines: 0,
             segments_read: 0,
             segments_failed: 0,
+            record_schema_versions: Vec::new(),
+            loss_counters_known: true,
         })
     }
 }
@@ -1901,11 +1978,15 @@ pub fn render_markdown(result: &AnalysisResult) -> String {
         }
         text.push('\n');
     }
-    let _ = writeln!(
-        text,
-        "Source loss: {}. Completeness: {:?}.\n",
-        result.source_loss, result.completeness
-    );
+    if result.loss_counters_known {
+        let _ = writeln!(
+            text,
+            "Source loss: {}. Completeness: {:?}.\n",
+            result.source_loss, result.completeness
+        );
+    } else {
+        text.push_str("Source loss: unknown. Completeness: Unknown.\n\n");
+    }
     for finding in result.findings.iter().take(20) {
         let _ = writeln!(
             text,
@@ -2221,7 +2302,7 @@ pub fn render_localized_markdown(result: &AnalysisResult, language: &str) -> Str
             finding.timestamp_ms / 1000.0
         );
     }
-    if result.source_loss > 0 {
+    if result.loss_counters_known && result.source_loss > 0 {
         let msg = if uk {
             format!("\nВтрачено подій джерела: {}.", result.source_loss)
         } else if ru {
@@ -2705,5 +2786,147 @@ Source loss: 0. Completeness: Complete.
 - Resource peaks and temporal correlations are evidence for investigation, not proof of a root cause.
 ";
         assert_eq!(result.markdown(), golden);
+    }
+
+    #[test]
+    fn legacy_file_without_marker_treats_loss_as_unknown() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("legacy.jsonl");
+        let rec = serde_json::to_string(&capture(&[10.0, 20.0])[0]).unwrap();
+        std::fs::write(&path, format!("{rec}\n")).unwrap();
+
+        let result = analyze(&path, &Default::default()).unwrap();
+        assert!(!result.loss_counters_known);
+        assert!(result.record_schema_versions.is_empty());
+        assert_eq!(result.corrupt_lines, 0);
+        assert!(result.limitations.iter().any(|l| {
+            l == "This capture predates the record format marker; loss counters are treated as unknown."
+        }));
+        let md = result.markdown();
+        assert!(md.contains("Source loss: unknown. Completeness: Unknown."));
+        assert!(!md.contains("Source loss: 0"));
+    }
+
+    #[test]
+    fn marked_file_reports_known_loss_counters_and_unchanged_markdown() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("marked.jsonl");
+        let marker = serde_json::to_string(&format_marker()).unwrap();
+        let rec = serde_json::to_string(&capture(&[10.0, 20.0])[0]).unwrap();
+        std::fs::write(&path, format!("{marker}\n{rec}\n")).unwrap();
+
+        let result = analyze(&path, &Default::default()).unwrap();
+        assert!(result.loss_counters_known);
+        assert_eq!(result.record_schema_versions, vec![RECORD_SCHEMA_VERSION]);
+        let md = result.markdown();
+        assert!(md.contains("Source loss: 0. Completeness: Complete."));
+    }
+
+    #[test]
+    fn newer_format_version_warns_and_treats_loss_as_unknown() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("future.jsonl");
+        let marker = serde_json::to_string(&Record::Format {
+            schema_version: 99,
+            app_version: "9.9.9".into(),
+        })
+        .unwrap();
+        let rec = serde_json::to_string(&capture(&[10.0, 20.0])[0]).unwrap();
+        std::fs::write(&path, format!("{marker}\n{rec}\n")).unwrap();
+
+        let result = analyze(&path, &Default::default()).unwrap();
+        assert!(!result.loss_counters_known);
+        assert_eq!(result.record_schema_versions, vec![99]);
+        assert!(
+            result
+                .warnings
+                .iter()
+                .any(|w| { w == "The capture was written by a newer record format (version 99)." })
+        );
+    }
+
+    #[test]
+    fn multiple_format_markers_in_single_file_detect_newer_version() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("multi-format.jsonl");
+        let marker_v1 = serde_json::to_string(&format_marker()).unwrap();
+        let marker_v99 = serde_json::to_string(&Record::Format {
+            schema_version: 99,
+            app_version: "9.9.9".into(),
+        })
+        .unwrap();
+        let rec = serde_json::to_string(&capture(&[10.0, 20.0])[0]).unwrap();
+        std::fs::write(&path, format!("{marker_v1}\n{rec}\n{marker_v99}\n{rec}\n")).unwrap();
+
+        for result in [
+            analyze(&path, &Default::default()).unwrap(),
+            analyze_many_strict(std::slice::from_ref(&path), &Default::default()).unwrap(),
+        ] {
+            assert!(!result.loss_counters_known);
+            assert_eq!(result.record_schema_versions, vec![1, 99]);
+            assert!(result.warnings.iter().any(|w| {
+                w == "The capture was written by a newer record format (version 99)."
+            }));
+        }
+    }
+
+    #[test]
+    fn zero_format_version_warns_and_treats_loss_as_unknown() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("zero-format.jsonl");
+        let marker_v0 = serde_json::to_string(&Record::Format {
+            schema_version: 0,
+            app_version: "0.0.0".into(),
+        })
+        .unwrap();
+        let rec = serde_json::to_string(&capture(&[10.0, 20.0])[0]).unwrap();
+        std::fs::write(&path, format!("{marker_v0}\n{rec}\n")).unwrap();
+
+        let result = analyze(&path, &Default::default()).unwrap();
+        assert!(!result.loss_counters_known);
+        assert_eq!(result.record_schema_versions, vec![0]);
+        assert!(
+            result
+                .warnings
+                .iter()
+                .any(|w| { w == "The capture uses an unsupported record format (version 0)." })
+        );
+    }
+
+    #[test]
+    fn analyze_many_mixed_segments_treat_loss_as_unknown() {
+        let temp = tempfile::tempdir().unwrap();
+        let marked = temp.path().join("marked.jsonl");
+        let legacy = temp.path().join("legacy.jsonl");
+        let newer = temp.path().join("newer.jsonl");
+
+        let marker_v1 = serde_json::to_string(&format_marker()).unwrap();
+        let marker_v99 = serde_json::to_string(&Record::Format {
+            schema_version: 99,
+            app_version: "9.9.9".into(),
+        })
+        .unwrap();
+        let rec = serde_json::to_string(&capture(&[10.0, 20.0])[0]).unwrap();
+
+        std::fs::write(&marked, format!("{marker_v1}\n{rec}\n")).unwrap();
+        std::fs::write(&legacy, format!("{rec}\n")).unwrap();
+        std::fs::write(&newer, format!("{marker_v99}\n{rec}\n")).unwrap();
+
+        let mixed_legacy = analyze_many(&[marked.clone(), legacy], &Default::default()).unwrap();
+        assert!(!mixed_legacy.loss_counters_known);
+        assert_eq!(mixed_legacy.record_schema_versions, vec![1]);
+        assert!(mixed_legacy.limitations.iter().any(|l| {
+            l == "This capture predates the record format marker; loss counters are treated as unknown."
+        }));
+
+        let mixed_newer = analyze_many(&[marked, newer], &Default::default()).unwrap();
+        assert!(!mixed_newer.loss_counters_known);
+        assert_eq!(mixed_newer.record_schema_versions, vec![1, 99]);
+        assert!(
+            mixed_newer
+                .warnings
+                .iter()
+                .any(|w| { w == "The capture was written by a newer record format (version 99)." })
+        );
     }
 }
