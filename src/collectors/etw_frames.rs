@@ -601,7 +601,7 @@ fn observe(
         && duration_ms > 0.0
         && let Ok(mut live) = context.live_hud_frames.lock()
     {
-        if live.len() >= 512 {
+        if live.len() >= 4096 {
             live.pop_front();
         }
         live.push_back((ts_ms.max(0.0) as u64, duration_ms));
@@ -627,11 +627,7 @@ fn observe(
 }
 
 fn tail_fps(times: &[f64], fraction: f64) -> Option<f64> {
-    if times.is_empty() {
-        return None;
-    }
-    let n = (times.len() as f64 * fraction).ceil() as usize;
-    Some(1000.0 / (times[..n].iter().sum::<f64>() / n as f64))
+    crate::model::low_fps_from_frame_times(times, fraction)
 }
 
 unsafe extern "system" fn buffer_callback(log: *mut EVENT_TRACE_LOGFILEW) -> u32 {

@@ -519,6 +519,26 @@ pub fn top_processes(processes: &[Process], metric: impl Fn(&Process) -> f64) ->
     rows.into_iter().take(5).cloned().collect()
 }
 
+/// Mean FPS of the slowest `fraction` (e.g. 0.01 for 1% low, 0.001 for 0.1% low)
+/// of finite positive frame times in milliseconds.
+pub fn low_fps_from_frame_times(frame_times_ms: &[f64], fraction: f64) -> Option<f64> {
+    if !fraction.is_finite() || fraction <= 0.0 || fraction > 1.0 {
+        return None;
+    }
+    let mut valid: Vec<f64> = frame_times_ms
+        .iter()
+        .copied()
+        .filter(|ft| ft.is_finite() && *ft > 0.0)
+        .collect();
+    if valid.is_empty() {
+        return None;
+    }
+    valid.sort_by(|a, b| b.total_cmp(a));
+    let count = ((valid.len() as f64 * fraction).ceil() as usize).clamp(1, valid.len());
+    let mean = valid[..count].iter().sum::<f64>() / count as f64;
+    (mean.is_finite() && mean > 0.0).then_some(1000.0 / mean)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -596,5 +616,33 @@ mod tests {
             .map(|v| v.as_str().unwrap().to_owned())
             .collect();
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn low_fps_from_frame_times_handles_edge_cases_and_counts() {
+        assert_eq!(low_fps_from_frame_times(&[], 0.01), None);
+        assert_eq!(
+            low_fps_from_frame_times(&[f64::NAN, 0.0, -5.0, f64::INFINITY], 0.01),
+            None
+        );
+        assert_eq!(low_fps_from_frame_times(&[10.0, 20.0], 0.0), None);
+        assert_eq!(low_fps_from_frame_times(&[10.0, 20.0], -0.1), None);
+        assert_eq!(low_fps_from_frame_times(&[10.0, 20.0], 1.1), None);
+        assert_eq!(low_fps_from_frame_times(&[10.0, 20.0], f64::NAN), None);
+
+        let mixed = [f64::NAN, 0.0, 20.0, 10.0, -1.0];
+        let mixed_low = low_fps_from_frame_times(&mixed, 0.5).unwrap();
+        assert!((mixed_low - 1000.0 / 20.0).abs() < 1e-12);
+
+        let mut hundred = vec![8.0; 99];
+        hundred.push(40.0);
+        let low_100 = low_fps_from_frame_times(&hundred, 0.01).unwrap();
+        assert!((low_100 - 1000.0 / 40.0).abs() < 1e-12);
+
+        let mut two_hundred = vec![8.0; 198];
+        two_hundred.push(40.0);
+        two_hundred.push(20.0);
+        let low_200 = low_fps_from_frame_times(&two_hundred, 0.01).unwrap();
+        assert!((low_200 - 1000.0 / 30.0).abs() < 1e-12);
     }
 }

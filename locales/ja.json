@@ -262,7 +262,7 @@
   "rate_standard": "標準 (500 ms)",
   "hud_fps_graph": "FPS グラフ",
   "hud_show_fps": "FPS",
-  "hud_show_1pct": "1% Low",
+  "hud_show_1pct": "1% Low (2s)",
   "hud_show_framems": "フレーム時間, ms",
   "hud_text_outline": "文字の縁取り",
   "hud_graph_width": "グラフ幅",

@@ -58,7 +58,7 @@ pub fn show(root: &egui::Ui, config: &Config, live: &HudLiveBuffer, _t: &Text) {
             w += 46.0 * scale;
         }
         if cfg.show_low_1pct {
-            w += 52.0 * scale;
+            w += 88.0 * scale;
         }
         if has_gpu {
             w += 68.0 * scale;
@@ -74,7 +74,7 @@ pub fn show(root: &egui::Ui, config: &Config, live: &HudLiveBuffer, _t: &Text) {
         }
         w.max(120.0 * scale)
     } else {
-        let mut text_w = 156.0 * scale;
+        let mut text_w = 196.0 * scale;
         if has_gpu {
             let extras = cfg.show_gpu_temp as i32
                 + cfg.show_gpu_clock as i32
@@ -230,7 +230,15 @@ pub fn show(root: &egui::Ui, config: &Config, live: &HudLiveBuffer, _t: &Text) {
                     }
                     if cfg.show_low_1pct {
                         let txt = low_1pct.map_or("—".to_owned(), |v| format!("{v:.0}"));
-                        outlined_kv(ui, "1% ", &txt, label_col, Color32::WHITE, &mono, outline);
+                        outlined_kv(
+                            ui,
+                            "1% (2s) ",
+                            &txt,
+                            label_col,
+                            Color32::WHITE,
+                            &mono,
+                            outline,
+                        );
                     }
                     if cfg.show_gpu {
                         let txt = gpu_val.map_or("—".to_owned(), |v| format!("{v:.0}%"));
@@ -265,8 +273,10 @@ pub fn show(root: &egui::Ui, config: &Config, live: &HudLiveBuffer, _t: &Text) {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let right_s = match (cfg.show_low_1pct, low_1pct, cfg.show_frame_ms, ft_val)
                         {
-                            (true, Some(l), true, Some(ms)) => format!("1% {l:.0}  {ms:.1}ms"),
-                            (true, Some(l), _, _) => format!("1% {l:.0}"),
+                            (true, Some(l), true, Some(ms)) => {
+                                format!("1% (2s) {l:.0}  {ms:.1}ms")
+                            }
+                            (true, Some(l), _, _) => format!("1% (2s) {l:.0}"),
                             (_, _, true, Some(ms)) => format!("{ms:.1}ms"),
                             _ => String::new(),
                         };

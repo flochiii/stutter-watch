@@ -1516,14 +1516,6 @@ fn nearest_rank(sorted: &[f64], percentile: f64) -> Option<f64> {
             .min(sorted.len() - 1)]
     })
 }
-fn slow_low(sorted: &[f64], fraction: f64) -> Option<f64> {
-    if sorted.is_empty() {
-        return None;
-    }
-    let count = (sorted.len() as f64 * fraction).ceil().max(1.0) as usize;
-    let mean = sorted[sorted.len() - count..].iter().sum::<f64>() / count as f64;
-    (mean > 0.0).then_some(1000.0 / mean)
-}
 fn statistics(
     points: &[FramePoint],
     kind: FrameKind,
@@ -1580,12 +1572,12 @@ fn statistics(
             None
         },
         low_1pct_fps: if frame && interval {
-            slow_low(&durations, 0.01)
+            crate::model::low_fps_from_frame_times(&durations, 0.01)
         } else {
             None
         },
         low_01pct_fps: if frame && interval {
-            slow_low(&durations, 0.001)
+            crate::model::low_fps_from_frame_times(&durations, 0.001)
         } else {
             None
         },
@@ -1928,8 +1920,8 @@ pub fn render_markdown(result: &AnalysisResult) -> String {
             ("p50 (ms)", stats.p50_ms),
             ("p95 (ms)", stats.p95_ms),
             ("p99 (ms)", stats.p99_ms),
-            ("1% low (FPS)", stats.low_1pct_fps),
-            ("0.1% low (FPS)", stats.low_01pct_fps),
+            ("1% low (full window, FPS)", stats.low_1pct_fps),
+            ("0.1% low (full window, FPS)", stats.low_01pct_fps),
             ("Budget breaches (%)", stats.budget_breach_pct),
         ] {
             if let Some(value) = value {
@@ -2069,8 +2061,24 @@ fn localized_metric_name<'a>(key: &'a str, language: &str) -> &'a str {
                 "Frame p99 (ms)"
             }
         }
-        "low_1pct_fps" => "1% low (FPS)",
-        "low_01pct_fps" => "0.1% low (FPS)",
+        "low_1pct_fps" => {
+            if uk {
+                "1% low (усе вікно, FPS)"
+            } else if ru {
+                "1% low (всё окно, FPS)"
+            } else {
+                "1% low (full window, FPS)"
+            }
+        }
+        "low_01pct_fps" => {
+            if uk {
+                "0.1% low (усе вікно, FPS)"
+            } else if ru {
+                "0.1% low (всё окно, FPS)"
+            } else {
+                "0.1% low (full window, FPS)"
+            }
+        }
         "max_frame_ms" => {
             if uk {
                 "Найдовший кадр (мс)"
@@ -2757,8 +2765,8 @@ Schema: 1. Target: 60.0 FPS. Telemetry samples: 1. Observed frame intervals: 2.
 | p50 (ms) | 10.000 |
 | p95 (ms) | 20.000 |
 | p99 (ms) | 20.000 |
-| 1% low (FPS) | 50.000 |
-| 0.1% low (FPS) | 50.000 |
+| 1% low (full window, FPS) | 50.000 |
+| 0.1% low (full window, FPS) | 50.000 |
 | Budget breaches (%) | 50.000 |
 
 Per-series observations (work durations do not measure presentation or display cadence):
@@ -2928,5 +2936,40 @@ Source loss: 0. Completeness: Complete.
                 .iter()
                 .any(|w| { w == "The capture was written by a newer record format (version 99)." })
         );
+    }
+
+    #[test]
+    fn report_and_locale_labels_specify_windows() {
+        let result = analyze_records(&capture(&[10.0, 20.0]), &Default::default()).unwrap();
+        let md = render_markdown(&result);
+        assert!(md.contains("1% low (full window, FPS)"));
+        assert!(md.contains("0.1% low (full window, FPS)"));
+
+        assert_eq!(
+            localized_metric_name("low_1pct_fps", "en"),
+            "1% low (full window, FPS)"
+        );
+        assert_eq!(
+            localized_metric_name("low_01pct_fps", "en"),
+            "0.1% low (full window, FPS)"
+        );
+        assert_eq!(
+            localized_metric_name("low_1pct_fps", "uk"),
+            "1% low (усе вікно, FPS)"
+        );
+        assert_eq!(
+            localized_metric_name("low_1pct_fps", "ru"),
+            "1% low (всё окно, FPS)"
+        );
+
+        let en: serde_json::Value =
+            serde_json::from_str(include_str!("../locales/en.json")).unwrap();
+        let ru: serde_json::Value =
+            serde_json::from_str(include_str!("../locales/ru.json")).unwrap();
+        let uk: serde_json::Value =
+            serde_json::from_str(include_str!("../locales/uk.json")).unwrap();
+        assert!(en["hud_show_1pct"].as_str().unwrap().contains("(2s)"));
+        assert!(ru["hud_show_1pct"].as_str().unwrap().contains("(2 с)"));
+        assert!(uk["hud_show_1pct"].as_str().unwrap().contains("(2 с)"));
     }
 }

@@ -204,7 +204,7 @@ impl Hud {
                     text_w += 46.0;
                 }
                 if cfg.show_low_1pct {
-                    text_w += 52.0;
+                    text_w += 88.0;
                 }
                 if has_gpu_row {
                     text_w += 68.0;
@@ -224,7 +224,7 @@ impl Hud {
                 ((total_w * k) as i32, (total_h * k) as i32)
             }
             HudLayout::StackedGraph => {
-                let mut text_w: f64 = 156.0;
+                let mut text_w: f64 = 196.0;
                 if has_gpu_row {
                     let extras = cfg.show_gpu_temp as i32
                         + cfg.show_gpu_clock as i32
@@ -401,7 +401,7 @@ impl Hud {
                             dc,
                             &mut x,
                             y,
-                            "1% ",
+                            "1% (2s) ",
                             &low1
                                 .map(|v| format!("{v:.0}"))
                                 .unwrap_or_else(|| "—".into()),
@@ -509,11 +509,11 @@ impl Hud {
                             );
                         }
                         let right_s = match (cfg.show_low_1pct, low1, cfg.show_frame_ms, fms) {
-                            (true, Some(l), true, Some(ms)) => format!("1% {l:.0}  {ms:.1}ms"),
-                            (true, Some(l), _, _) => format!("1% {l:.0}"),
+                            (true, Some(l), true, Some(ms)) => format!("1% (2s) {l:.0}  {ms:.1}ms"),
+                            (true, Some(l), _, _) => format!("1% (2s) {l:.0}"),
                             (_, _, true, Some(ms)) => format!("{ms:.1}ms"),
-                            (true, None, true, None) => "1% —  —ms".into(),
-                            (true, None, false, _) => "1% —".into(),
+                            (true, None, true, None) => "1% (2s) —  —ms".into(),
+                            (true, None, false, _) => "1% (2s) —".into(),
                             (false, _, true, None) => "—ms".into(),
                             _ => String::new(),
                         };

@@ -262,7 +262,7 @@
   "rate_standard": "Padrão (500 ms)",
   "hud_fps_graph": "Gráfico de FPS",
   "hud_show_fps": "FPS",
-  "hud_show_1pct": "1% baixo",
+  "hud_show_1pct": "1% baixo (2s)",
   "hud_show_framems": "Tempo de quadro, ms",
   "hud_text_outline": "Contorno do texto",
   "hud_graph_width": "Largura dos gráficos",

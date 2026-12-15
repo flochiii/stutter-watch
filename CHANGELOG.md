@@ -15,6 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Dedicated `website/` source for GitHub Pages deployment via GitHub Actions.
 
 ### Changed
+- Unified `1% low` / `0.1% low` calculation across HUD, ETW collector, and analyzer, stopped overwriting the 2s HUD `1% low` with 30s sample values, and labeled measurement windows (`2s` vs `full window`).
 - Moved Windows manifest template to `packaging/windows/app.manifest` and marked `scripts/**` and `packaging/**` as `linguist-vendored` in `.gitattributes`.
 - Updated `Cargo.toml` description and keywords (`stutter`, `frametime`, `etw`, `fps`, `latency`).
 - Hardened `scripts/smoke-linux.py` window polling and added `paths-ignore` to CI workflows for docs/website-only changes.

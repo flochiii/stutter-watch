@@ -262,7 +262,7 @@
   "rate_standard": "Стандартна (500 мс)",
   "hud_fps_graph": "Графік FPS",
   "hud_show_fps": "FPS",
-  "hud_show_1pct": "1% low",
+  "hud_show_1pct": "1% low (2 с)",
   "hud_show_framems": "Час кадру, мс",
   "hud_text_outline": "Обведення тексту",
   "hud_graph_width": "Ширина графіків",

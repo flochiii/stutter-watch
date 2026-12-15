@@ -65,7 +65,7 @@ impl HudLiveBuffer {
             .recent_frames
             .front()
             .is_some_and(|(t, _)| *t < cutoff_2s)
-            || self.recent_frames.len() > 600
+            || self.recent_frames.len() > 4096
         {
             self.recent_frames.pop_front();
         }
@@ -86,10 +86,7 @@ impl HudLiveBuffer {
             self.display_fps = Some(1000.0 / avg_ft);
         }
         if !all_ft.is_empty() {
-            all_ft.sort_by(|a, b| b.total_cmp(a));
-            let n = ((all_ft.len() as f64 * 0.01).ceil() as usize).max(1);
-            let mean_worst = all_ft[..n].iter().sum::<f64>() / n as f64;
-            self.display_low_1pct = (mean_worst > 0.0).then_some(1000.0 / mean_worst);
+            self.display_low_1pct = crate::model::low_fps_from_frame_times(&all_ft, 0.01);
         }
     }
 
@@ -124,9 +121,6 @@ impl HudLiveBuffer {
             }
             if let Some(fps) = s.frames.fps {
                 self.display_fps = Some(fps);
-            }
-            if let Some(low1) = s.frames.low_1pct_fps {
-                self.display_low_1pct = Some(low1);
             }
             if let Some(ft) = s.frames.frame_time_ms {
                 self.display_ft_ms = Some(ft);
@@ -935,5 +929,64 @@ mod tests {
             partial: false,
         };
         assert_eq!(auto_show_limit_reason(Some(&ok)), None);
+    }
+
+    #[test]
+    fn hud_live_buffer_low_1pct_matches_analysis_for_2s_window() {
+        let mut buf = HudLiveBuffer::default();
+        let mut observations = Vec::with_capacity(200);
+        let mut ts_ms = 10_000u64;
+        for i in 0..200 {
+            let ft_ms = match i {
+                10 => 40.0,
+                75 => 25.0,
+                140 => 18.0,
+                _ => 8.0,
+            };
+            ts_ms += 8;
+            buf.push_frame(ts_ms, ft_ms);
+            observations.push(FrameObservation {
+                timestamp_ms: ts_ms as f64,
+                duration_ms: ft_ms,
+                source: "synthetic".into(),
+                kind: FrameKind::PresentInterval,
+                sampling: FrameSampling::PerFrame,
+                completeness: FrameCompleteness::Complete,
+                ..Default::default()
+            });
+        }
+        let records = vec![Record::Sample(Box::new(Sample {
+            ts_ms,
+            frames: Frames {
+                observations,
+                ..Default::default()
+            },
+            ..Default::default()
+        }))];
+        let analysis = crate::analysis::analyze_records(&records, &Default::default()).unwrap();
+        let hud_low1 = buf.display_low_1pct.unwrap();
+        let analysis_low1 = analysis.frame_statistics.unwrap().low_1pct_fps.unwrap();
+        assert!((hud_low1 - analysis_low1).abs() < 1e-9);
+    }
+
+    #[test]
+    fn push_sample_does_not_overwrite_2s_low_1pct_with_30s_sample() {
+        let mut buf = HudLiveBuffer::default();
+        let sample = Sample {
+            ts_ms: 5_000,
+            frames: Frames {
+                low_1pct_fps: Some(42.0),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        buf.push_sample(&sample, false);
+        assert_eq!(buf.display_low_1pct, None);
+
+        buf.push_frame(1_000, 10.0);
+        buf.expire_stale_frames(5_000);
+        assert_eq!(buf.display_low_1pct, None);
+        buf.push_sample(&sample, true);
+        assert_eq!(buf.display_low_1pct, None);
     }
 }
