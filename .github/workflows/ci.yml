@@ -47,11 +47,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           rustup override set 1.97.1
       - name: Check formatting
-        run: cargo fmt --check
+        run: cargo fmt --all -- --check
       - name: Run Clippy
-        run: cargo clippy --locked --all-targets -- -D warnings
+        run: cargo clippy --locked -p stutter-watch -p core-model -p core-storage --all-targets -- -D warnings
       - name: Run tests
-        run: cargo test --locked --all-targets
+        run: cargo test --locked -p stutter-watch -p core-model -p core-storage --all-targets
       - name: Check portable release packaging
         run: python scripts/package-windows.py --arch ${{ matrix.arch }}
       - name: Smoke-test the packaged executable

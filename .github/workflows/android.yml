@@ -7,6 +7,7 @@ on:
       - 'website/**'
       - '*.md'
   workflow_dispatch:
+  pull_request:
 permissions:
   contents: read
 concurrency:
@@ -103,30 +104,15 @@ jobs:
         run: android/gradlew -p android --stop
       - name: Enable runner virtualization
         run: sudo chmod a+rw /dev/kvm
+      - name: Create isolated emulator
+        run: |
+          sdkmanager --install 'emulator' 'system-images;android-${{ matrix.api }};${{ matrix.image }};x86_64'
+          echo no | avdmanager create avd --name stutter_watch_ci --package 'system-images;android-${{ matrix.api }};${{ matrix.image }};x86_64' --device pixel_2
       - name: Exercise recording lifecycle and packaged analyzer
-        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
-        with:
-          api-level: ${{ matrix.api }}
-          target: ${{ matrix.image }}
-          arch: x86_64
-          ram-size: 4096M
-          disable-animations: true
-          emulator-options: -no-window -no-snapshot -gpu swiftshader_indirect -noaudio -no-boot-anim
-          script: |
-            test "$(adb shell getconf PAGE_SIZE | tr -d '\r')" = '${{ matrix.page }}'
-            adb install -r android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
-            adb install -r android/app/build/outputs/apk/androidTest/universal/debug/app-universal-debug-androidTest.apk
-            adb shell am instrument -w -r io.github.flochiii.stutterwatch.debug.test/androidx.test.runner.AndroidJUnitRunner | tee android-instrumentation.log
-            adb logcat -d > android-logcat.log
-            adb logcat -d -b crash > android-crashes.log
-            cat android-crashes.log
-            grep -q 'OK (5 tests)' android-instrumentation.log || { cat android-instrumentation.log; exit 1; }
+        run: bash scripts/android-lifecycle-smoke.sh '${{ matrix.page }}' stutter_watch_ci
       - name: Keep device test results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: android-device-${{ matrix.api }}-${{ matrix.page }}
-          path: |
-            android-instrumentation.log
-            android-logcat.log
-            android-crashes.log
+          path: android-*.log

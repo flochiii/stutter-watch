@@ -63,6 +63,8 @@ val nativeBuild by tasks.registering(Exec::class) {
     commandLine(providers.environmentVariable("PYTHON").orElse("python").get(), "scripts/build-android-native.py", "--abis", nativeAbis.joinToString(","))
     environment("ANDROID_HOME", androidComponents.sdkComponents.sdkDirectory.get().asFile.absolutePath)
     inputs.files(fileTree("../../src"), file("../../Cargo.toml"), file("../../Cargo.lock"), fileTree("../native/src"))
+    inputs.files(fileTree("../../crates/core-model/src"), fileTree("../../crates/core-storage/src"))
+    inputs.files(file("../../crates/core-model/Cargo.toml"), file("../../crates/core-storage/Cargo.toml"))
     inputs.files(file("../native/Cargo.toml"), file("../../scripts/build-android-native.py"), file("../../scripts/fetch-android-trace-processor.py"))
     inputs.files(file("../../scripts/package-android-notices.py"),file("../../scripts/package-notices.py"),fileTree("../../packaging/licenses"))
     outputs.dir(layout.buildDirectory.dir("generated/jniLibs"))
