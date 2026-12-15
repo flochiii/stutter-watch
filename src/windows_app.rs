@@ -196,7 +196,7 @@ fn execute(cli: Cli, update_recovery: &stutter_watch::updater::UpdateRecoveryRep
             let config = Config::load(&cli.config)?;
             println!(
                 "{}",
-                stutter_watch::mangohud::import(
+                stutter_watch::capture_import::import(
                     &file,
                     &config.logs_dir,
                     config.history.reserve_free_bytes

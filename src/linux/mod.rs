@@ -373,7 +373,7 @@ pub fn main() -> Result<()> {
         Some(Action::ImportMangohud { file }) => {
             println!(
                 "{}",
-                stutter_watch::mangohud::import(
+                stutter_watch::capture_import::import(
                     &file,
                     &config.logs_dir,
                     config.history.reserve_free_bytes

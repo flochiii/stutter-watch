@@ -216,7 +216,7 @@ fn detect(bytes: &[u8]) -> Result<(Format, csv::StringRecord, usize)> {
         } else if has("ProcessID") && has("TimeInSeconds") && has("MsBetweenPresents") {
             Some(Format::PresentMon1)
         } else if has("ProcessID")
-            && has("CPUStartTime")
+            && (has("CPUStartTime") || has("CPUStartQPC"))
             && (has("CPUFrameTime") || has("FrameTime"))
         {
             Some(Format::PresentMon2)
@@ -254,6 +254,12 @@ fn convert(
         .from_reader(bytes);
     let mut previous: BTreeMap<(u32, String), f64> = BTreeMap::new();
     let mut count = 0;
+    let mut first_qpc: Option<f64> = None;
+    let mut pm2_raw_times: Vec<(f64, f64)> = Vec::new();
+    let mut mangohud_steps: Vec<(f64, f64)> = Vec::new();
+    let mut samples: Vec<Sample> = Vec::new();
+    let has_qpc_freq = columns.contains_key("QPCFrequency");
+    let has_time_in_seconds = columns.contains_key("TimeInSeconds");
     for record in reader.records() {
         let record = record.context("Malformed CSV row")?;
         ensure!(
@@ -296,8 +302,24 @@ fn convert(
                 );
                 let time = if format == Format::PresentMon1 {
                     required(&["TimeInSeconds"])? * 1000.0
+                } else if has_qpc_freq {
+                    let qpc_freq = required(&["QPCFrequency"])?;
+                    ensure!(
+                        qpc_freq > 0.0 && qpc_freq.is_finite(),
+                        "Invalid PresentMon QPCFrequency"
+                    );
+                    let qpc = required(&["CPUStartTime", "CPUStartQPC"])?;
+                    let base = *first_qpc.get_or_insert(qpc);
+                    (qpc - base) * 1000.0 / qpc_freq
+                } else if has_time_in_seconds {
+                    required(&["TimeInSeconds"])? * 1000.0
                 } else {
-                    required(&["CPUStartTime"])?
+                    let raw_time = required(&["CPUStartTime", "CPUStartQPC"])?;
+                    ensure!(
+                        raw_time < 1.0e9,
+                        "Ambiguous PresentMon CPUStartTime clock basis (likely QPC ticks or non-millisecond units); provide QPCFrequency or TimeInSeconds"
+                    );
+                    raw_time
                 };
                 let duration = if format == Format::PresentMon1 {
                     number(&["MsBetweenPresents"])?
@@ -305,6 +327,9 @@ fn convert(
                     number(&["CPUFrameTime", "FrameTime"])?
                 }
                 .unwrap_or(0.0);
+                if format == Format::PresentMon2 && !has_qpc_freq && !has_time_in_seconds {
+                    pm2_raw_times.push((time, duration));
+                }
                 (
                     time,
                     duration,
@@ -388,6 +413,7 @@ fn convert(
             ));
         }
         if format == Format::MangoHud {
+            mangohud_steps.push((timestamp, duration));
             let fps = required(&["fps"])?;
             ensure!(
                 (0.0..=1_000_000.0).contains(&fps),
@@ -522,10 +548,65 @@ fn convert(
             diagnostics.sensors.status = "imported".into();
             sample.diagnostics = Some(diagnostics);
         }
-        visit(sample)?;
+        samples.push(sample);
     }
     ensure!(count > 0, "CSV contains no measurement rows");
+    if format == Format::PresentMon2
+        && !has_qpc_freq
+        && !has_time_in_seconds
+        && pm2_raw_times.len() >= 2
+    {
+        let delta_cpu = pm2_raw_times.last().unwrap().0 - pm2_raw_times.first().unwrap().0;
+        let sum_frame_ms: f64 = pm2_raw_times
+            .iter()
+            .map(|(_, d)| *d)
+            .filter(|d| *d > 0.0)
+            .sum();
+        if sum_frame_ms > 0.0 {
+            let ratio = delta_cpu / sum_frame_ms;
+            ensure!(
+                (0.01..=10.0).contains(&ratio),
+                "Ambiguous PresentMon CPUStartTime clock basis (likely QPC ticks or non-millisecond units); provide QPCFrequency or TimeInSeconds"
+            );
+        }
+    }
+    if format == Format::MangoHud && is_mangohud_per_frame(&mangohud_steps) {
+        for sample in &mut samples {
+            sample.frames.status = "imported_frames".into();
+            for obs in &mut sample.frames.observations {
+                obs.sampling = FrameSampling::PerFrame;
+                obs.kind = FrameKind::PresentInterval;
+            }
+        }
+    }
+    for sample in samples {
+        visit(sample)?;
+    }
     Ok(count)
+}
+
+fn is_mangohud_per_frame(steps: &[(f64, f64)]) -> bool {
+    let positive_frames = steps.iter().filter(|(_, d)| *d > 0.0).count();
+    if positive_frames < 2 || steps.len() < 2 {
+        return false;
+    }
+    let mut total_transitions = 0usize;
+    let mut matched_transitions = 0usize;
+    for pair in steps.windows(2) {
+        let (t0, d0) = pair[0];
+        let (t1, d1) = pair[1];
+        let delta = t1 - t0;
+        if delta <= 0.0 {
+            continue;
+        }
+        total_transitions += 1;
+        let tol_curr = (d1 * 0.35).max(2.0);
+        let tol_prev = (d0 * 0.35).max(2.0);
+        if (delta - d1).abs() <= tol_curr || (delta - d0).abs() <= tol_prev {
+            matched_transitions += 1;
+        }
+    }
+    total_transitions >= 1 && matched_transitions * 100 >= total_transitions * 85
 }
 fn duration_value(value: Option<f64>) -> Result<Option<f64>> {
     if let Some(v) = value {
@@ -643,5 +724,74 @@ mod tests {
         let root = temp.path().join("library");
         assert!(import(&source, &root, u64::MAX).is_err());
         assert_eq!(fs::read_dir(root.join("protected")).unwrap().count(), 0);
+    }
+    #[test]
+    fn presentmon_v2_rejects_qpc_ticks_without_qpc_frequency_and_leaves_no_archive() {
+        for csv in [
+            "ProcessID,CPUStartTime,CPUFrameTime\n1,10000000,16.6\n1,10166000,16.6\n",
+            "ProcessID,CPUStartTime,CPUFrameTime\n1,100000000000,16.6\n1,100000166000,16.6\n",
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let source = temp.path().join("pm2_qpc.csv");
+            fs::write(&source, csv).unwrap();
+            let root = temp.path().join("library");
+            let err = import(&source, &root, 0).unwrap_err();
+            assert!(
+                err.to_string().contains("QPCFrequency") || err.to_string().contains("clock basis"),
+                "unexpected error: {err}"
+            );
+            assert_eq!(fs::read_dir(root.join("protected")).unwrap().count(), 0);
+        }
+    }
+    #[test]
+    fn presentmon_v2_with_qpc_frequency_converts_ticks_to_relative_ms() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("pm2_qpc_freq.csv");
+        fs::write(
+            &source,
+            "ProcessID,CPUStartTime,CPUFrameTime,QPCFrequency\n\
+             1,100000000,10.0,10000000\n\
+             1,100100000,10.0,10000000\n\
+             1,100200000,20.0,10000000\n",
+        )
+        .unwrap();
+        let root = temp.path().join("library");
+        let output = import(&source, &root, 0).unwrap();
+        let mut timestamps = Vec::new();
+        crate::report::read_records(&output, |record| {
+            if let Record::Sample(sample) = record {
+                timestamps.push(sample.elapsed_ms);
+            }
+        })
+        .unwrap();
+        assert_eq!(timestamps, vec![0, 10, 20]);
+        let analysis = crate::analysis::analyze(&output, &Default::default()).unwrap();
+        assert_eq!(analysis.frame_count, 3);
+        let stats = analysis.frame_statistics.unwrap();
+        assert!(stats.p95_ms.is_some());
+        assert!(stats.low_1pct_fps.is_some());
+    }
+    #[test]
+    fn mangohud_per_frame_log_is_detected_as_per_frame_population() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("mangohud_per_frame.csv");
+        fs::write(
+            &source,
+            "fps,frametime,elapsed\n\
+             60,16.6,0\n\
+             60,16.6,16600000\n\
+             50,20.0,36600000\n\
+             62,16.0,52600000\n",
+        )
+        .unwrap();
+        let root = temp.path().join("library");
+        let output = import(&source, &root, 0).unwrap();
+        let analysis = crate::analysis::analyze(&output, &Default::default()).unwrap();
+        assert_eq!(analysis.frame_count, 4);
+        let stats = analysis.frame_statistics.unwrap();
+        assert!(stats.p50_ms.is_some());
+        assert!(stats.p95_ms.is_some());
+        assert!(stats.p99_ms.is_some());
+        assert!(stats.low_1pct_fps.is_some());
     }
 }
