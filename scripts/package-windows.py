@@ -104,6 +104,10 @@ def main():
         for package in sorted(metadata["packages"], key=lambda p: (p["name"], p["version"])):
             if package["id"] not in included or package["id"] == root:
                 continue
+            if package.get("source") is None:
+                if package.get("license") != "GPL-3.0-only":
+                    raise RuntimeError(f"Review missing licensing for {package['name']}")
+                continue
             source = Path(package["manifest_path"]).parent
             notices = [p for p in source.iterdir() if p.is_file() and p.name.lower().startswith(
                 ("license", "licence", "copying", "notice", "copyright"))]
