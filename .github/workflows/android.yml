@@ -63,8 +63,6 @@ jobs:
   android-lifecycle:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
-    env:
-      ANDROID_AVD_HOME: ${{ runner.temp }}/stutter-watch-avd
     strategy:
       fail-fast: false
       matrix:
@@ -109,7 +107,10 @@ jobs:
       - name: Enable runner virtualization
         run: sudo chmod a+rw /dev/kvm
       - name: Create isolated emulator
+        env:
+          ANDROID_AVD_HOME: ${{ runner.temp }}/stutter-watch-avd
         run: |
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
           mkdir -p "$ANDROID_AVD_HOME"
           sdkmanager --install 'emulator' 'system-images;android-${{ matrix.api }};${{ matrix.image }};x86_64'
           echo no | avdmanager create avd --name stutter_watch_ci --package 'system-images;android-${{ matrix.api }};${{ matrix.image }};x86_64' --device pixel_2

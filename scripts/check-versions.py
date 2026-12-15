@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import re
 import sys
-import tomllib
+import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGES = ("Cargo.toml", "crates/core-model/Cargo.toml", "crates/core-storage/Cargo.toml", "android/native/Cargo.toml")
@@ -20,7 +20,11 @@ def semver(value):
 
 
 def check_versions(root=ROOT):
-    packages = [tomllib.loads((root / path).read_text("utf-8"))["package"] for path in PACKAGES]
+    metadata = json.loads(subprocess.check_output(
+        ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"],
+        cwd=root, text=True, encoding="utf-8"))
+    manifests = {Path(package["manifest_path"]).resolve(): package for package in metadata["packages"]}
+    packages = [manifests[(root / path).resolve()] for path in PACKAGES]
     version = packages[0]["version"]
     source_version = semver(version)
     for path, package in zip(PACKAGES, packages):
@@ -50,6 +54,6 @@ def check_versions(root=ROOT):
 if __name__ == "__main__":
     try:
         print(json.dumps(check_versions(), sort_keys=True))
-    except (OSError, KeyError, ValueError, tomllib.TOMLDecodeError) as error:
+    except (OSError, KeyError, ValueError, subprocess.CalledProcessError) as error:
         print(f"Version validation failed: {error}", file=sys.stderr)
         sys.exit(2)
