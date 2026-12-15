@@ -5,7 +5,7 @@ use crate::{
 };
 use anyhow::{Result, ensure};
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -13,41 +13,7 @@ use std::{
     sync::Arc,
 };
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Metrics {
-    pub provider: String,
-    pub session_id: String,
-    pub elapsed_realtime_ns: u64,
-    pub low_memory: Option<bool>,
-    pub low_memory_threshold_bytes: Option<u64>,
-    pub battery_pct: Option<f64>,
-    pub battery_temperature_c: Option<f64>,
-    pub battery_current_ma: Option<f64>,
-    pub battery_voltage_v: Option<f64>,
-    pub battery_power_w: Option<f64>,
-    pub charging: Option<bool>,
-    pub thermal_status: Option<u32>,
-    pub thermal_headroom: Option<f64>,
-    pub cpu_headroom: Option<f64>,
-    pub gpu_headroom: Option<f64>,
-    pub own_cpu_pct: Option<f64>,
-    pub own_memory_bytes: Option<u64>,
-    pub cpu_frequency_mhz: Option<f64>,
-    pub gpu_frequency_mhz: Option<f64>,
-    pub cpu_temperature_c: Option<f64>,
-    pub gpu_temperature_c: Option<f64>,
-    pub fps: Option<f64>,
-    pub frame_ms: Option<f64>,
-    pub frame_duration_ms: Option<f64>,
-    pub frame_source: String,
-    pub fps_sample_elapsed_ms: Option<u64>,
-    pub fps_task_id: Option<i32>,
-    pub deadline_misses: u64,
-    pub deadline_source: String,
-    pub target_package: String,
-    pub layer: String,
-}
+pub use core_model::Metrics;
 
 #[derive(Default, Deserialize)]
 #[serde(default)]

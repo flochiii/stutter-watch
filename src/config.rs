@@ -399,59 +399,7 @@ pub struct Privacy {
     pub window_titles: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Collection {
-    pub cpu_total: bool,
-    pub cpu_cores: bool,
-    pub memory: bool,
-    pub disks: bool,
-    pub process_cpu: bool,
-    pub process_memory: bool,
-    pub process_io: bool,
-    pub window_response: bool,
-    pub frames: bool,
-    pub gpu: bool,
-    pub gpu_details: bool,
-    pub dpc: bool,
-    pub dpc_events: bool,
-    pub boot: bool,
-    pub process_limit: usize,
-    pub rate_mode: RateMode,
-    pub game_sample_ms: u64,
-}
-impl Default for Collection {
-    fn default() -> Self {
-        Self {
-            cpu_total: true,
-            cpu_cores: false,
-            memory: true,
-            disks: true,
-            process_cpu: true,
-            process_memory: true,
-            process_io: true,
-            window_response: true,
-            frames: true,
-            gpu: true,
-            gpu_details: false,
-            dpc: true,
-            dpc_events: true,
-            boot: true,
-            process_limit: 5,
-            rate_mode: RateMode::AutoGame,
-            game_sample_ms: 100,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RateMode {
-    Standard,
-    High,
-    #[default]
-    AutoGame,
-}
+pub use core_model::{Collection, RateMode};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -677,55 +625,6 @@ impl HudConfig {
             });
         }
         self.graphs = list;
-    }
-}
-impl Collection {
-    pub fn gpu_source(&self) -> bool {
-        self.gpu || self.gpu_details
-    }
-    pub fn foreground_identity(&self) -> bool {
-        self.window_response || self.frames || self.gpu_source()
-    }
-    pub fn process_snapshot(&self, boot_active: bool) -> bool {
-        self.process_cpu
-            || self.process_memory
-            || self.process_io
-            || self.frames
-            || (self.boot && boot_active)
-    }
-    pub fn flags(&self) -> [bool; 14] {
-        [
-            self.cpu_total,
-            self.cpu_cores,
-            self.memory,
-            self.disks,
-            self.process_cpu,
-            self.process_memory,
-            self.process_io,
-            self.window_response,
-            self.frames,
-            self.gpu,
-            self.gpu_details,
-            self.dpc,
-            self.dpc_events,
-            self.boot,
-        ]
-    }
-    pub fn set_flags(&mut self, f: [bool; 14]) {
-        self.cpu_total = f[0];
-        self.cpu_cores = f[1];
-        self.memory = f[2];
-        self.disks = f[3];
-        self.process_cpu = f[4];
-        self.process_memory = f[5];
-        self.process_io = f[6];
-        self.window_response = f[7];
-        self.frames = f[8];
-        self.gpu = f[9];
-        self.gpu_details = f[10];
-        self.dpc = f[11];
-        self.dpc_events = f[12];
-        self.boot = f[13];
     }
 }
 
