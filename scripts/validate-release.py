@@ -4,14 +4,18 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 
 PLACEHOLDER_SIGNING_PUBLIC_KEY = "RWQrIOEcucfGV7Ho9BpFFuY1bt0DvTo438nUM93u92YQUT+IMprRfiyo"
 
 root=Path(__file__).resolve().parents[1]
+versions=json.loads(subprocess.check_output([sys.executable,str(root/"scripts/check-versions.py")],cwd=root,text=True))
 metadata=json.loads(subprocess.check_output(["cargo","metadata","--locked","--no-deps","--format-version","1"],cwd=root))
 pkg=next(p for p in metadata["packages"] if p["name"]=="stutter-watch")
 android_pkg=next(p for p in metadata["packages"] if p["name"]=="stutter-watch-android")
 version=pkg["version"]
+if version != versions["version"]:
+    raise RuntimeError("Cargo metadata disagrees with source version validation")
 if pkg.get("license")!="GPL-3.0-only" or android_pkg.get("license")!="GPL-3.0-only":
     raise RuntimeError("Cargo package licenses must be GPL-3.0-only")
 license_text=(root/"LICENSE").read_text("utf-8")

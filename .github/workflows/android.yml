@@ -44,7 +44,9 @@ jobs:
             ~/.gradle/caches
             ~/.gradle/wrapper
           key: android-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'android/**/*.gradle.kts', 'android/gradle/wrapper/gradle-wrapper.properties') }}
-      - name: Test and build both Android installers
+      - name: Check versions
+        run: python3 scripts/check-versions.py
+      - name: Test and build Android installers
         run: android/gradlew -p android :app:testUniversalDebugUnitTest :app:lintUniversalDebug :app:assembleUniversalDebug :app:assembleArm64Debug --console=plain
       - name: Check APK architectures and native page alignment
         run: |
@@ -61,6 +63,8 @@ jobs:
   android-lifecycle:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
+    env:
+      ANDROID_AVD_HOME: ${{ runner.temp }}/stutter-watch-avd
     strategy:
       fail-fast: false
       matrix:
@@ -106,8 +110,10 @@ jobs:
         run: sudo chmod a+rw /dev/kvm
       - name: Create isolated emulator
         run: |
+          mkdir -p "$ANDROID_AVD_HOME"
           sdkmanager --install 'emulator' 'system-images;android-${{ matrix.api }};${{ matrix.image }};x86_64'
           echo no | avdmanager create avd --name stutter_watch_ci --package 'system-images;android-${{ matrix.api }};${{ matrix.image }};x86_64' --device pixel_2
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx stutter_watch_ci
       - name: Exercise recording lifecycle and packaged analyzer
         run: bash scripts/android-lifecycle-smoke.sh '${{ matrix.page }}' stutter_watch_ci
       - name: Keep device test results

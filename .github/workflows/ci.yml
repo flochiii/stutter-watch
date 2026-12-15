@@ -46,7 +46,9 @@ jobs:
           rustup toolchain install 1.97.1 --profile minimal --component clippy --component rustfmt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           rustup override set 1.97.1
-      - name: Check formatting
+      - name: Check versions
+        run: python scripts/check-versions.py
+      - name: Check Rust formatting
         run: cargo fmt --all -- --check
       - name: Run Clippy
         run: cargo clippy --locked -p stutter-watch -p core-model -p core-storage --all-targets -- -D warnings

@@ -23,6 +23,12 @@ fi
 for log in android-instrumentation.log android-logcat.log android-crashes.log android-emulator.log android-install.log android-readiness.log; do
     : > "$log"
 done
+"$emulator" -list-avds > android-avds.log 2>&1
+if ! tr -d '\r' < android-avds.log | grep -Fxq "$avd_name"; then
+    cat android-avds.log >&2
+    echo "Fresh AVD $avd_name is not visible to the emulator; use the same ANDROID_AVD_HOME when creating and launching it" >&2
+    exit 1
+fi
 emulator_pid=
 cleanup() {
     result=$?
