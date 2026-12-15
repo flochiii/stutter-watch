@@ -1,0 +1,1097 @@
+use crate::{
+    capacity,
+    collectors::pdh::wide,
+    config::{Config, HistoryMode},
+    i18n::{LANGUAGE_NAMES, LANGUAGES, Text},
+    model::*,
+    recorder::Status,
+    theme::{self, Kind, Theme},
+    tray::Command,
+};
+use anyhow::Result;
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex, mpsc::SyncSender},
+};
+use windows::Win32::UI::{Input::KeyboardAndMouse::EnableWindow, Shell::Common::COMDLG_FILTERSPEC};
+use windows::{
+    Win32::{
+        Foundation::*,
+        Graphics::Gdi::*,
+        System::LibraryLoader::GetModuleHandleW,
+        UI::{Controls::*, HiDpi::GetDpiForWindow, WindowsAndMessaging::*},
+    },
+    core::{PCWSTR, PWSTR, w},
+};
+mod layout;
+#[path = "../node_editor_win.rs"]
+mod node_editor_win;
+mod render;
+mod state;
+#[cfg(test)]
+mod tests;
+#[path = "../workbench_window.rs"]
+mod workbench_window;
+
+use layout::*;
+use render::*;
+use state::*;
+
+pub const SOURCE_KEYS: [&str; 14] = [
+    "cpu_total",
+    "cpu_cores",
+    "memory",
+    "disks",
+    "process_cpu",
+    "process_memory",
+    "process_io",
+    "window_response",
+    "frames",
+    "gpu",
+    "gpu_details",
+    "dpc",
+    "dpc_events",
+    "boot",
+];
+pub const TRAY_KEYS: [&str; 7] = [
+    "tray_status",
+    "cpu_total",
+    "memory",
+    "gpu",
+    "disks",
+    "dpc",
+    "window_response",
+];
+pub const CONFIG_CHANGED: u32 = WM_APP + 10;
+const ANALYSIS_CLOSED: u32 = WM_APP + 11;
+const TBM_GETPOS: u32 = WM_USER;
+
+/// Route modeless analysis controls through the same dialog keyboard navigation.
+///
+/// # Safety
+/// Must run on the thread that owns the panel and its analysis window.
+pub unsafe fn dialog_message(panel: HWND, message: &MSG) -> bool {
+    unsafe {
+        if !IsWindow(Some(panel)).as_bool() {
+            return false;
+        }
+        let pointer = GetWindowLongPtrW(panel, GWLP_USERDATA) as *const State;
+        let analysis = pointer
+            .as_ref()
+            .map(|state| state.analysis_window)
+            .unwrap_or_default();
+        dialog_target(panel, analysis, message.hwnd)
+            .is_some_and(|target| IsDialogMessageW(target, message).as_bool())
+    }
+}
+unsafe fn dialog_target(panel: HWND, analysis: HWND, source: HWND) -> Option<HWND> {
+    unsafe {
+        [analysis, panel].into_iter().find(|&target| {
+            IsWindow(Some(target)).as_bool()
+                && (source == target || IsChild(target, source).as_bool())
+        })
+    }
+}
+pub(super) struct Surface {
+    pub(super) dc: HDC,
+    pub(super) bitmap: HBITMAP,
+    pub(super) previous: HGDIOBJ,
+    pub(super) width: i32,
+    pub(super) height: i32,
+}
+impl Surface {
+    pub(super) unsafe fn new(target: HDC, width: i32, height: i32) -> Option<Self> {
+        unsafe {
+            let dc = CreateCompatibleDC(Some(target));
+            if dc.is_invalid() {
+                return None;
+            }
+            let bitmap = CreateCompatibleBitmap(target, width.max(1), height.max(1));
+            if bitmap.is_invalid() {
+                let _ = DeleteDC(dc);
+                return None;
+            }
+            let previous = SelectObject(dc, HGDIOBJ(bitmap.0));
+            Some(Self {
+                dc,
+                bitmap,
+                previous,
+                width,
+                height,
+            })
+        }
+    }
+}
+impl Drop for Surface {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.dc, self.previous);
+            let _ = DeleteObject(HGDIOBJ(self.bitmap.0));
+            let _ = DeleteDC(self.dc);
+        }
+    }
+}
+pub use crate::dashboard::{Dashboard, Point, envelope};
+
+pub(super) struct State {
+    pub(super) shared: Arc<Mutex<Dashboard>>,
+    pub(super) sender: SyncSender<Command>,
+    pub(super) text: Text,
+    pub(super) page: usize,
+    pub(super) font: HFONT,
+    pub(super) small_font: HFONT,
+    pub(super) fonts: theme::Fonts,
+    pub(super) controls: Vec<(HWND, usize)>,
+    pub(super) checks: Vec<HWND>,
+    pub(super) tray_checks: Vec<HWND>,
+    pub(super) tray_preview: HWND,
+    pub(super) preview_width: i32,
+    pub(super) mode: HWND,
+    pub(super) budget: HWND,
+    pub(super) retention: HWND,
+    pub(super) language: HWND,
+    pub(super) footer: HWND,
+    pub(super) list: HWND,
+    pub(super) paths: Vec<PathBuf>,
+    pub(super) rows: Vec<String>,
+    pub(super) incident_rows:
+        std::collections::HashMap<PathBuf, (std::time::SystemTime, u64, String)>,
+    pub(super) tooltip: HWND,
+    pub(super) help_texts: Vec<Vec<u16>>,
+    pub(super) incident: Vec<Point>,
+    pub(super) selected_header: Option<Incident>,
+    pub(super) selected_insight: Option<crate::incident_analysis::IncidentInsight>,
+    pub(super) mango_view: bool,
+    pub(super) importing: Option<std::sync::mpsc::Receiver<Result<Option<PathBuf>>>>,
+    pub(super) saving_png: Option<std::sync::mpsc::Receiver<Result<Option<PathBuf>>>>,
+    pub(super) copied_until: Option<std::time::Instant>,
+    pub(super) saved_png_until: Option<std::time::Instant>,
+    pub(super) card_preview: Option<(HBITMAP, i32, i32)>,
+    pub(super) incident_message: Option<&'static str>,
+    pub(super) dpi: i32,
+    pub(super) last_incident_refresh: std::time::Instant,
+    pub(super) shown: [bool; 8],
+    pub(super) surface: Option<Surface>,
+    pub(super) theme: Theme,
+    pub(super) details_window: HWND,
+    pub(super) details_edit: HWND,
+    pub(super) analysis_window: HWND,
+    pub(super) node_window: HWND,
+    pub(super) updater: stutter_watch::updater::UpdateController,
+    pub(super) autostart_check: HWND,
+    pub(super) auto_update_check: HWND,
+    pub(super) update_status_label: HWND,
+    pub(super) banner_label: HWND,
+    pub(super) banner_action: HWND,
+    pub(super) banner_dismiss: HWND,
+}
+impl Drop for State {
+    fn drop(&mut self) {
+        unsafe {
+            if let Some((bmp, _, _)) = self.card_preview.take() {
+                let _ = DeleteObject(HGDIOBJ(bmp.0));
+            }
+            let _ = DeleteObject(HGDIOBJ(self.font.0));
+            let _ = DeleteObject(HGDIOBJ(self.small_font.0));
+        }
+        let mut d = self.shared.lock().unwrap_or_else(|p| p.into_inner());
+        d.visible = false;
+    }
+}
+
+pub(super) struct Snapshot {
+    pub(super) config: Config,
+    pub(super) paused: bool,
+    pub(super) latest: Option<Arc<Sample>>,
+    pub(super) recording: Status,
+    pub(super) observed_seconds: f64,
+    pub(super) warnings: Vec<String>,
+    pub(super) samples: u64,
+}
+
+pub fn open(shared: Arc<Mutex<Dashboard>>, sender: SyncSender<Command>) -> Result<HWND> {
+    unsafe {
+        let instance = HINSTANCE(GetModuleHandleW(None)?.0);
+        let class = w!("stutter-watch-panel");
+        let _ = RegisterClassW(&WNDCLASSW {
+            lpfnWndProc: Some(window_proc),
+            hInstance: instance,
+            lpszClassName: class,
+            hIcon: LoadIconW(Some(instance), PCWSTR(std::ptr::without_provenance(1)))
+                .unwrap_or_default(),
+            hCursor: LoadCursorW(None, IDC_ARROW)?,
+            ..Default::default()
+        });
+        let config = shared
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .config
+            .clone();
+        let state = Box::new(State {
+            shared: Arc::clone(&shared),
+            sender,
+            text: Text::new(&config.language),
+            page: 0,
+            font: HFONT::default(),
+            small_font: HFONT::default(),
+            fonts: theme::Fonts::new(),
+            controls: Vec::new(),
+            checks: Vec::new(),
+            tray_checks: Vec::new(),
+            tray_preview: HWND::default(),
+            preview_width: 220,
+            mode: HWND::default(),
+            budget: HWND::default(),
+            retention: HWND::default(),
+            language: HWND::default(),
+            footer: HWND::default(),
+            list: HWND::default(),
+            paths: Vec::new(),
+            rows: Vec::new(),
+            incident_rows: std::collections::HashMap::new(),
+            tooltip: HWND::default(),
+            help_texts: Vec::new(),
+            incident: Vec::new(),
+            selected_header: None,
+            selected_insight: None,
+            mango_view: false,
+            importing: None,
+            saving_png: None,
+            copied_until: None,
+            saved_png_until: None,
+            card_preview: None,
+            incident_message: None,
+            dpi: 96,
+            last_incident_refresh: std::time::Instant::now(),
+            shown: [true; 8],
+            surface: None,
+            theme: Theme::new(),
+            details_window: HWND::default(),
+            analysis_window: HWND::default(),
+            node_window: HWND::default(),
+            details_edit: HWND::default(),
+            updater: stutter_watch::updater::UpdateController::default(),
+            autostart_check: HWND::default(),
+            auto_update_check: HWND::default(),
+            update_status_label: HWND::default(),
+            banner_label: HWND::default(),
+            banner_action: HWND::default(),
+            banner_dismiss: HWND::default(),
+        });
+        let raw = Box::into_raw(state);
+        let result = CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            class,
+            PCWSTR(wide(crate::branding::NAME).as_ptr()),
+            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            1120,
+            800,
+            None,
+            None,
+            Some(instance),
+            Some(raw.cast()),
+        );
+        let hwnd = match result {
+            Ok(hwnd) => hwnd,
+            Err(e) => {
+                drop(Box::from_raw(raw));
+                return Err(e.into());
+            }
+        };
+        (*raw).theme.titlebar(hwnd);
+        theme::window_icon(hwnd);
+        (*raw).dpi = GetDpiForWindow(hwnd) as i32;
+        let mut monitor = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(
+            MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
+            &mut monitor,
+        )
+        .as_bool()
+        {
+            let k = (*raw).dpi as f64 / 96.0;
+            let width = (1120.0 * k) as i32;
+            let height = (800.0 * k) as i32;
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                monitor.rcWork.left
+                    + (monitor.rcWork.right
+                        - monitor.rcWork.left
+                        - width.min(monitor.rcWork.right - monitor.rcWork.left))
+                        / 2,
+                monitor.rcWork.top
+                    + (monitor.rcWork.bottom
+                        - monitor.rcWork.top
+                        - height.min(monitor.rcWork.bottom - monitor.rcWork.top))
+                        / 2,
+                width.min(monitor.rcWork.right - monitor.rcWork.left),
+                height.min(monitor.rcWork.bottom - monitor.rcWork.top),
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+        (*raw).font = (*raw)
+            .fonts
+            .font(crate::design::BODY_SIZE, (*raw).dpi, &config.language);
+        (*raw).small_font =
+            (*raw)
+                .fonts
+                .font(crate::design::SMALL_SIZE, (*raw).dpi, &config.language);
+        setup(hwnd, &mut *raw);
+        (*raw).updater.maybe_auto_check(&config.updates);
+        update_banner_ui(hwnd, &mut *raw);
+        layout(hwnd, &mut *raw);
+        refresh(&mut *raw);
+        (*raw)
+            .shared
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .visible = true;
+        let _ = SetTimer(Some(hwnd), 1, 500, None);
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        // A launcher may set STARTF_USESHOWWINDOW/SW_HIDE for the console.
+        // Explicitly show this window independently of that first-call override.
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_SHOWWINDOW,
+        );
+        let _ = SetForegroundWindow(hwnd);
+        Ok(hwnd)
+    }
+}
+
+unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe {
+        if message == WM_NCCREATE {
+            let create = &*(lp.0 as *const CREATESTRUCTW);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, create.lpCreateParams as isize);
+        }
+        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut State;
+        if let Some(s) = ptr.as_mut() {
+            match message {
+                WM_DRAWITEM => {
+                    let item = &*(lp.0 as *const DRAWITEMSTRUCT);
+                    if item.CtlType == ODT_COMBOBOX {
+                        s.theme.combo_item(item, s.font, s.dpi);
+                        return LRESULT(1);
+                    }
+                }
+                WM_MEASUREITEM => {
+                    let item = &mut *(lp.0 as *mut MEASUREITEMSTRUCT);
+                    if item.CtlType == ODT_COMBOBOX {
+                        item.itemHeight = (28 * s.dpi / 96) as u32;
+                        return LRESULT(1);
+                    }
+                }
+                CONFIG_CHANGED => {
+                    config_changed(hwnd, s);
+                    return LRESULT(0);
+                }
+                ANALYSIS_CLOSED => {
+                    if s.analysis_window.0 as usize == wp.0 {
+                        s.analysis_window = HWND::default();
+                    }
+                    return LRESULT(0);
+                }
+                WM_SIZE => {
+                    layout(hwnd, s);
+                    return LRESULT(0);
+                }
+                WM_GETMINMAXINFO => {
+                    let info = &mut *(lp.0 as *mut MINMAXINFO);
+                    info.ptMinTrackSize = POINT {
+                        x: 940 * s.dpi / 96,
+                        y: 780 * s.dpi / 96,
+                    };
+                    return LRESULT(0);
+                }
+                WM_DPICHANGED => {
+                    s.dpi = (wp.0 & 0xffff) as i32;
+                    update_fonts(s);
+                    let r = &*(lp.0 as *const RECT);
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        r.left,
+                        r.top,
+                        r.right - r.left,
+                        r.bottom - r.top,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                    layout(hwnd, s);
+                    return LRESULT(0);
+                }
+                WM_TIMER => {
+                    if let Some(receiver) = &s.importing
+                        && let Ok(result) = receiver.try_recv()
+                    {
+                        s.importing = None;
+                        let _ = EnableWindow(GetDlgItem(Some(hwnd), 301).unwrap_or_default(), true);
+                        match result {
+                            Ok(Some(path)) => {
+                                load_incidents(s);
+                                if let Some(index) = s.paths.iter().position(|p| *p == path) {
+                                    send(s.list, LB_SETCURSEL, WPARAM(index), LPARAM(0));
+                                    select_incident(s);
+                                }
+                            }
+                            Ok(None) => {}
+                            Err(e) => {
+                                let message =
+                                    wide(&format!("{}\n\n{e:#}", s.text.get("operation_failed")));
+                                let _ = MessageBoxW(
+                                    Some(hwnd),
+                                    PCWSTR(message.as_ptr()),
+                                    PCWSTR(wide(crate::branding::NAME).as_ptr()),
+                                    MB_OK | MB_ICONERROR,
+                                );
+                            }
+                        }
+                    }
+                    poll_save_png_and_timers(hwnd, s);
+                    poll_updates(hwnd, s);
+                    refresh(s);
+                    if s.page == 2
+                        && s.last_incident_refresh.elapsed() >= std::time::Duration::from_secs(5)
+                    {
+                        load_incidents(s);
+                        s.last_incident_refresh = std::time::Instant::now();
+                    }
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                    return LRESULT(0);
+                }
+                WM_ERASEBKGND => return LRESULT(1),
+                WM_CTLCOLORSTATIC | WM_CTLCOLORBTN | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
+                    let dc = HDC(wp.0 as *mut _);
+                    let ctl = HWND(lp.0 as *mut _);
+                    let id = GetDlgCtrlID(ctl);
+                    SetBkMode(dc, TRANSPARENT);
+                    SetTextColor(
+                        dc,
+                        match id {
+                            304 => theme::GREEN,
+                            620 | 624 | 630 => theme::BLUE,
+                            700 if matches!(
+                                s.updater.phase,
+                                stutter_watch::updater::UpdatePhase::Error(_)
+                            ) =>
+                            {
+                                theme::DANGER
+                            }
+                            700 => theme::AMBER,
+                            _ => theme::FOREGROUND,
+                        },
+                    );
+                    let field = message == WM_CTLCOLOREDIT || message == WM_CTLCOLORLISTBOX;
+                    SetBkColor(
+                        dc,
+                        if field {
+                            theme::FIELD
+                        } else {
+                            theme::BACKGROUND
+                        },
+                    );
+                    return LRESULT(if field {
+                        s.theme.field.0
+                    } else {
+                        s.theme.background.0
+                    } as isize);
+                }
+                WM_HSCROLL => {
+                    let ctrl = HWND(lp.0 as *mut _);
+                    let cid = GetDlgCtrlID(ctrl);
+                    if matches!(cid, 638 | 647 | 650) {
+                        let pos = send(ctrl, TBM_GETPOS, WPARAM(0), LPARAM(0)).0 as i32;
+                        let (opacity, gw, scale, cfg_path, cfg_snap) = {
+                            let mut d = s.shared.lock().unwrap_or_else(|p| p.into_inner());
+                            match cid {
+                                638 => d.config.hud.opacity_pct = pos.clamp(0, 100) as u8,
+                                647 => d.config.hud.graph_width = pos.clamp(120, 600) as u16,
+                                650 => d.config.hud.scale_pct = pos.clamp(75, 200) as u8,
+                                _ => {}
+                            }
+                            (
+                                d.config.hud.opacity_pct,
+                                d.config.hud.graph_width,
+                                d.config.hud.scale_pct,
+                                d.config_path.clone(),
+                                d.config.clone(),
+                            )
+                        };
+                        match cid {
+                            638 => {
+                                if let Ok(lbl) = GetDlgItem(Some(hwnd), 639) {
+                                    set_text(
+                                        lbl,
+                                        &format!("{}: {}%", s.text.get("hud_opacity"), opacity),
+                                    );
+                                }
+                            }
+                            647 => {
+                                if let Ok(ed) = GetDlgItem(Some(hwnd), 648) {
+                                    set_text(ed, &gw.to_string());
+                                }
+                            }
+                            650 => {
+                                if let Ok(lbl) = GetDlgItem(Some(hwnd), 651) {
+                                    set_text(
+                                        lbl,
+                                        &format!("{}: {}%", s.text.get("hud_scale"), scale),
+                                    );
+                                }
+                            }
+                            _ => {}
+                        }
+                        if !cfg_path.as_os_str().is_empty() {
+                            let _ = cfg_snap.save(&cfg_path);
+                        }
+                        return LRESULT(0);
+                    }
+                }
+                WM_PAINT => {
+                    paint(hwnd, s);
+                    return LRESULT(0);
+                }
+                WM_COMMAND => {
+                    match wp.0 & 0xffff {
+                        2 => {
+                            let _ = DestroyWindow(hwnd);
+                        }
+                        10..=13 => {
+                            s.page = (wp.0 & 0xffff) - 10;
+                            if s.page == 2 {
+                                load_incidents(s);
+                            }
+                            poll_save_png_and_timers(hwnd, s);
+                            refresh(s);
+                            layout(hwnd, s);
+                        }
+                        20 => {
+                            let _ = s.sender.try_send(Command::Mark);
+                        }
+                        21 => {
+                            let _ = s.sender.try_send(Command::Pause);
+                        }
+                        22 => {
+                            let _ = s.sender.try_send(Command::Quit);
+                            let _ = DestroyWindow(hwnd);
+                        }
+                        301 if s.importing.is_none() => {
+                            let config = s
+                                .shared
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .config
+                                .clone();
+                            let (tx, rx) = std::sync::mpsc::channel();
+                            s.importing = Some(rx);
+                            let owner = hwnd.0 as usize;
+                            let _ = EnableWindow(HWND(lp.0 as *mut _), false);
+                            std::thread::spawn(move || {
+                                let _ = tx.send(import_mangohud(config, owner));
+                            });
+                        }
+                        305 => {
+                            if IsWindow(Some(s.analysis_window)).as_bool() {
+                                let _ = SetForegroundWindow(s.analysis_window);
+                            } else {
+                                match workbench_window::open(
+                                    hwnd,
+                                    Arc::clone(&s.shared),
+                                    s.sender.clone(),
+                                ) {
+                                    Ok(window) => s.analysis_window = window,
+                                    Err(error) => {
+                                        let _ = MessageBoxW(
+                                            Some(hwnd),
+                                            PCWSTR(wide(&error.to_string()).as_ptr()),
+                                            PCWSTR(wide(s.text.get("operation_failed")).as_ptr()),
+                                            MB_OK | MB_ICONERROR,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        302 => {
+                            if let Some(insight) = &s.selected_insight {
+                                let summary = crate::incident_analysis::format_share_summary(
+                                    insight, &s.text,
+                                );
+                                match copy_to_clipboard(hwnd, &summary) {
+                                    Ok(()) => {
+                                        s.copied_until = Some(
+                                            std::time::Instant::now()
+                                                + std::time::Duration::from_secs(2),
+                                        );
+                                        layout(hwnd, s);
+                                    }
+                                    Err(e) => {
+                                        let message = wide(&format!(
+                                            "{}\n\n{e:#}",
+                                            s.text.get("operation_failed")
+                                        ));
+                                        let _ = MessageBoxW(
+                                            Some(hwnd),
+                                            PCWSTR(message.as_ptr()),
+                                            PCWSTR(wide(crate::branding::NAME).as_ptr()),
+                                            MB_OK | MB_ICONERROR,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        303 if s.saving_png.is_none() && !s.incident.is_empty() => {
+                            match render_incident_png_card(s) {
+                                Ok(card) => {
+                                    if let Some((old, _, _)) = s.card_preview.replace((
+                                        card.bitmap,
+                                        card.width,
+                                        card.height,
+                                    )) {
+                                        let _ = DeleteObject(HGDIOBJ(old.0));
+                                    }
+                                    layout(hwnd, s);
+                                    let _ = RedrawWindow(
+                                        Some(hwnd),
+                                        None,
+                                        None,
+                                        RDW_INVALIDATE | RDW_UPDATENOW,
+                                    );
+                                    let default_name = s
+                                        .selected_insight
+                                        .as_ref()
+                                        .filter(|i| i.start_ms > 0)
+                                        .map(|i| {
+                                            let ts = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(
+                                                i.start_ms as i64,
+                                            )
+                                            .unwrap_or_default()
+                                            .format("%Y%m%d-%H%M%S");
+                                            format!("stutter-watch-incident-{ts}.png")
+                                        })
+                                        .unwrap_or_else(|| "stutter-watch-incident.png".into());
+                                    let (tx, rx) = std::sync::mpsc::channel();
+                                    s.saving_png = Some(rx);
+                                    update_incident_actions(s);
+                                    let owner = hwnd.0 as usize;
+                                    let png_bytes = card.png;
+                                    std::thread::spawn(move || {
+                                        let _ = tx.send(save_incident_png(
+                                            owner,
+                                            default_name,
+                                            png_bytes,
+                                        ));
+                                    });
+                                }
+                                Err(e) => {
+                                    let message = wide(&format!(
+                                        "{}\n\n{e:#}",
+                                        s.text.get("operation_failed")
+                                    ));
+                                    let _ = MessageBoxW(
+                                        Some(hwnd),
+                                        PCWSTR(message.as_ptr()),
+                                        PCWSTR(wide(crate::branding::NAME).as_ptr()),
+                                        MB_OK | MB_ICONERROR,
+                                    );
+                                }
+                            }
+                        }
+                        600..=606 => {
+                            if let Some(receiver) = &s.saving_png
+                                && let Ok(result) = receiver.try_recv()
+                            {
+                                s.saving_png = None;
+                                update_incident_actions(s);
+                                match result {
+                                    Ok(Some(_)) => {
+                                        s.saved_png_until = Some(
+                                            std::time::Instant::now()
+                                                + std::time::Duration::from_secs(2),
+                                        );
+                                        if let Ok(btn) = GetDlgItem(Some(hwnd), 303) {
+                                            set_text(btn, s.text.get("saved_png"));
+                                            layout(hwnd, s);
+                                        }
+                                    }
+                                    Ok(None) => {}
+                                    Err(e) => {
+                                        let message = wide(&format!(
+                                            "{}\n\n{e:#}",
+                                            s.text.get("operation_failed")
+                                        ));
+                                        let _ = MessageBoxW(
+                                            Some(hwnd),
+                                            PCWSTR(message.as_ptr()),
+                                            PCWSTR(wide(crate::branding::NAME).as_ptr()),
+                                            MB_OK | MB_ICONERROR,
+                                        );
+                                    }
+                                }
+                            }
+                            let now = std::time::Instant::now();
+                            let mut relayout = false;
+                            if s.copied_until.is_some_and(|until| now >= until) {
+                                s.copied_until = None;
+                                if let Ok(btn) = GetDlgItem(Some(hwnd), 302) {
+                                    set_text(btn, s.text.get("copy_summary"));
+                                    relayout = true;
+                                }
+                            }
+                            if s.saved_png_until.is_some_and(|until| now >= until) {
+                                s.saved_png_until = None;
+                                if let Ok(btn) = GetDlgItem(Some(hwnd), 303) {
+                                    set_text(btn, s.text.get("save_png"));
+                                    relayout = true;
+                                }
+                            }
+                            if relayout {
+                                layout(hwnd, s);
+                            }
+                            refresh(s);
+                        }
+                        612 => {
+                            let display = draft_tray(s);
+                            let selected_lang =
+                                send(s.language, CB_GETCURSEL, WPARAM(0), LPARAM(0)).0 as usize;
+                            let next_lang = LANGUAGES.get(selected_lang).copied().unwrap_or("en");
+                            let auto_check =
+                                send(s.auto_update_check, BM_GETCHECK, WPARAM(0), LPARAM(0)).0 == 1;
+                            let mut cfg = s
+                                .shared
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .config
+                                .clone();
+                            let lang_changed = cfg.language != next_lang;
+                            cfg.tray_display = display.clone();
+                            cfg.language = next_lang.to_owned();
+                            cfg.updates.auto_check = auto_check;
+                            if lang_changed {
+                                let _ = s.sender.try_send(Command::Apply(Box::new(cfg)));
+                            } else {
+                                let _ = s.sender.try_send(Command::ApplyTray(display));
+                                let _ = s.sender.try_send(Command::SaveUpdates(cfg.updates));
+                            }
+                        }
+                        621 => {
+                            let _ = s.sender.try_send(Command::Autostart);
+                        }
+                        622 => {
+                            let _ = s.sender.try_send(Command::OpenLogs);
+                        }
+                        623 => {
+                            let _ = s.sender.try_send(Command::Report);
+                        }
+                        625 => {
+                            let auto_check =
+                                send(s.auto_update_check, BM_GETCHECK, WPARAM(0), LPARAM(0)).0 == 1;
+                            let mut updates_cfg = s
+                                .shared
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .config
+                                .updates
+                                .clone();
+                            updates_cfg.auto_check = auto_check;
+                            let _ = s.sender.try_send(Command::SaveUpdates(updates_cfg));
+                        }
+                        626 => {
+                            s.updater.check_now();
+                            update_banner_ui(hwnd, s);
+                        }
+                        631..=663 => {
+                            let cid = wp.0 & 0xffff;
+                            if cid == 656 {
+                                if IsWindow(Some(s.node_window)).as_bool() {
+                                    let _ = SetForegroundWindow(s.node_window);
+                                } else if let Ok(w) =
+                                    node_editor_win::open(hwnd, Arc::clone(&s.shared))
+                                {
+                                    s.node_window = w;
+                                }
+                                return LRESULT(0);
+                            }
+                            if cid == 657 {
+                                let logs_dir = s
+                                    .shared
+                                    .lock()
+                                    .unwrap_or_else(|p| p.into_inner())
+                                    .config
+                                    .logs_dir
+                                    .clone();
+                                let dest = logs_dir.join(format!(
+                                    "stutter-watch-report-{}.log",
+                                    stutter_watch::model::now_ms()
+                                ));
+                                match stutter_watch::diag_log::export_bundle(
+                                    &dest,
+                                    &logs_dir,
+                                    "Windows desktop",
+                                ) {
+                                    Ok(()) => {
+                                        stutter_watch::diag_log::acknowledge_crash(&logs_dir);
+                                        let msg = wide(&format!(
+                                            "{}: {}",
+                                            s.text.get("saved_png"),
+                                            dest.display()
+                                        ));
+                                        let _ = MessageBoxW(
+                                            Some(hwnd),
+                                            PCWSTR(msg.as_ptr()),
+                                            PCWSTR(wide(crate::branding::NAME).as_ptr()),
+                                            MB_OK | MB_ICONINFORMATION,
+                                        );
+                                    }
+                                    Err(e) => {
+                                        let msg = wide(&format!("{e:#}"));
+                                        let _ = MessageBoxW(
+                                            Some(hwnd),
+                                            PCWSTR(msg.as_ptr()),
+                                            PCWSTR(wide(crate::branding::NAME).as_ptr()),
+                                            MB_OK | MB_ICONERROR,
+                                        );
+                                    }
+                                }
+                                return LRESULT(0);
+                            }
+                            if cid == 658 {
+                                if let Err(e) = apply(s) {
+                                    let text = wide(&format!("{e:#}"));
+                                    let _ = MessageBoxW(
+                                        Some(hwnd),
+                                        PCWSTR(text.as_ptr()),
+                                        PCWSTR(wide(crate::branding::NAME).as_ptr()),
+                                        MB_OK | MB_ICONERROR,
+                                    );
+                                }
+                                return LRESULT(0);
+                            }
+                            let is_checked = |id: i32| {
+                                GetDlgItem(Some(hwnd), id).is_ok_and(|c| {
+                                    send(c, BM_GETCHECK, WPARAM(0), LPARAM(0)).0 == 1
+                                })
+                            };
+                            let combo_sel = |id: i32| {
+                                GetDlgItem(Some(hwnd), id)
+                                    .map(|c| send(c, CB_GETCURSEL, WPARAM(0), LPARAM(0)).0 as usize)
+                                    .unwrap_or(0)
+                            };
+                            let edit_u16 = |id: i32| {
+                                GetDlgItem(Some(hwnd), id)
+                                    .ok()
+                                    .and_then(|c| window_text(c).trim().parse::<u16>().ok())
+                            };
+                            let gw_edit = if cid == 648 && (wp.0 >> 16) as u32 == EN_CHANGE {
+                                edit_u16(648).filter(|v| (120..=600).contains(v))
+                            } else {
+                                None
+                            };
+                            let mx_edit =
+                                if matches!(cid, 654 | 655) && (wp.0 >> 16) as u32 == EN_CHANGE {
+                                    edit_u16(654).filter(|v| *v <= 500)
+                                } else {
+                                    None
+                                };
+                            let my_edit =
+                                if matches!(cid, 654 | 655) && (wp.0 >> 16) as u32 == EN_CHANGE {
+                                    edit_u16(655).filter(|v| *v <= 500)
+                                } else {
+                                    None
+                                };
+                            let (sync_slider_gw, cfg_path, cfg_snap) = {
+                                let mut d = s.shared.lock().unwrap_or_else(|p| p.into_inner());
+                                d.config.hud.enabled = is_checked(631);
+                                d.config.hud.auto_show_in_game = is_checked(632);
+                                d.config.hud.text_outline = is_checked(653);
+                                d.config.hud.layout = if is_checked(634) {
+                                    crate::config::HudLayout::CompactBar
+                                } else {
+                                    crate::config::HudLayout::StackedGraph
+                                };
+                                d.config.hud.show_fps = is_checked(640);
+                                d.config.hud.show_low_1pct = is_checked(641);
+                                d.config.hud.show_frame_ms = is_checked(642);
+                                d.config.hud.show_cpu = is_checked(643);
+                                d.config.hud.show_gpu = is_checked(644);
+                                d.config.hud.show_ram = is_checked(645);
+                                d.config.hud.show_dpc_delay = is_checked(646);
+                                d.config.hud.show_gpu_temp = is_checked(660);
+                                d.config.hud.show_gpu_clock = is_checked(661);
+                                d.config.hud.show_gpu_power = is_checked(662);
+                                d.config.hud.show_vram = is_checked(663);
+                                d.config.hud.corner = match combo_sel(635) {
+                                    1 => crate::config::HudCorner::TopRight,
+                                    2 => crate::config::HudCorner::BottomLeft,
+                                    3 => crate::config::HudCorner::BottomRight,
+                                    _ => crate::config::HudCorner::TopLeft,
+                                };
+                                d.config.collection.rate_mode = match combo_sel(636) {
+                                    1 => crate::config::RateMode::High,
+                                    2 => crate::config::RateMode::Standard,
+                                    _ => crate::config::RateMode::AutoGame,
+                                };
+                                d.config.hud.accent = match combo_sel(652) {
+                                    1 => crate::config::HudAccent::Severity,
+                                    2 => crate::config::HudAccent::Cyan,
+                                    3 => crate::config::HudAccent::Green,
+                                    4 => crate::config::HudAccent::White,
+                                    _ => crate::config::HudAccent::RtssOrange,
+                                };
+                                let mut sync_gw = None;
+                                if let Some(gw) = gw_edit
+                                    && d.config.hud.graph_width != gw
+                                {
+                                    d.config.hud.graph_width = gw;
+                                    sync_gw = Some(gw);
+                                }
+                                if let Some(mx) = mx_edit {
+                                    d.config.hud.margin_x = mx;
+                                }
+                                if let Some(my) = my_edit {
+                                    d.config.hud.margin_y = my;
+                                }
+                                (sync_gw, d.config_path.clone(), d.config.clone())
+                            };
+                            if let Some(gw) = sync_slider_gw
+                                && let Ok(sl) = GetDlgItem(Some(hwnd), 647)
+                            {
+                                send(sl, TBM_SETPOS, WPARAM(1), LPARAM(gw as isize));
+                            }
+                            if !cfg_path.as_os_str().is_empty() {
+                                let _ = cfg_snap.save(&cfg_path);
+                            }
+                        }
+                        701 => {
+                            let config_path = s
+                                .shared
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .config_path
+                                .clone();
+                            s.updater.start_install(config_path);
+                            update_banner_ui(hwnd, s);
+                        }
+                        702 => {
+                            if let Some(version) = s.updater.dismiss() {
+                                let mut updates_cfg = s
+                                    .shared
+                                    .lock()
+                                    .unwrap_or_else(|p| p.into_inner())
+                                    .config
+                                    .updates
+                                    .clone();
+                                updates_cfg.dismissed_version = version;
+                                let _ = s.sender.try_send(Command::SaveUpdates(updates_cfg));
+                            }
+                            update_banner_ui(hwnd, s);
+                            layout(hwnd, s);
+                        }
+                        205 => {
+                            open_details(hwnd, s);
+                            if let Some(receiver) = &s.saving_png
+                                && let Ok(result) = receiver.try_recv()
+                            {
+                                s.saving_png = None;
+                                update_incident_actions(s);
+                                match result {
+                                    Ok(Some(_)) => {
+                                        s.saved_png_until = Some(
+                                            std::time::Instant::now()
+                                                + std::time::Duration::from_secs(2),
+                                        );
+                                        if let Ok(btn) = GetDlgItem(Some(hwnd), 303) {
+                                            set_text(btn, s.text.get("saved_png"));
+                                            layout(hwnd, s);
+                                        }
+                                    }
+                                    Ok(None) => {}
+                                    Err(e) => {
+                                        let message = wide(&format!(
+                                            "{}\n\n{e:#}",
+                                            s.text.get("operation_failed")
+                                        ));
+                                        let _ = MessageBoxW(
+                                            Some(hwnd),
+                                            PCWSTR(message.as_ptr()),
+                                            PCWSTR(wide(crate::branding::NAME).as_ptr()),
+                                            MB_OK | MB_ICONERROR,
+                                        );
+                                    }
+                                }
+                            }
+                            let now = std::time::Instant::now();
+                            let mut relayout = false;
+                            if s.copied_until.is_some_and(|until| now >= until) {
+                                s.copied_until = None;
+                                if let Ok(btn) = GetDlgItem(Some(hwnd), 302) {
+                                    set_text(btn, s.text.get("copy_summary"));
+                                    relayout = true;
+                                }
+                            }
+                            if s.saved_png_until.is_some_and(|until| now >= until) {
+                                s.saved_png_until = None;
+                                if let Ok(btn) = GetDlgItem(Some(hwnd), 303) {
+                                    set_text(btn, s.text.get("save_png"));
+                                    relayout = true;
+                                }
+                            }
+                            if relayout {
+                                layout(hwnd, s);
+                            }
+                            refresh(s);
+                        }
+                        204 => {
+                            if let Err(e) = apply(s) {
+                                let text = wide(&format!("{e:#}"));
+                                let _ = MessageBoxW(
+                                    Some(hwnd),
+                                    PCWSTR(text.as_ptr()),
+                                    PCWSTR(wide(crate::branding::NAME).as_ptr()),
+                                    MB_OK | MB_ICONERROR,
+                                );
+                            }
+                        }
+                        300 if (wp.0 >> 16) as u32 == LBN_SELCHANGE => {
+                            select_incident(s);
+                            let _ = InvalidateRect(Some(hwnd), None, false);
+                        }
+                        400..=407 => {
+                            let id = wp.0 & 0xffff;
+                            s.shown[id - 400] =
+                                send(HWND(lp.0 as *mut _), BM_GETCHECK, WPARAM(0), LPARAM(0)).0
+                                    == 1;
+                            let _ = InvalidateRect(Some(hwnd), None, false);
+                        }
+                        _ => {}
+                    }
+                    return LRESULT(0);
+                }
+                WM_CLOSE => {
+                    let _ = DestroyWindow(hwnd);
+                    return LRESULT(0);
+                }
+                WM_NCDESTROY => {
+                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                    let _ = KillTimer(Some(hwnd), 1);
+                    if IsWindow(Some(s.details_window)).as_bool() {
+                        let _ = DestroyWindow(s.details_window);
+                    }
+                    drop(Box::from_raw(ptr));
+                    return DefWindowProcW(hwnd, message, wp, lp);
+                }
+                _ => {}
+            }
+        }
+        DefWindowProcW(hwnd, message, wp, lp)
+    }
+}
