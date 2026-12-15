@@ -30,7 +30,7 @@ mod render;
 mod state;
 #[cfg(test)]
 mod tests;
-#[path = "../workbench_window.rs"]
+#[path = "../workbench_window/mod.rs"]
 mod workbench_window;
 
 use layout::*;
