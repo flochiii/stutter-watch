@@ -24,7 +24,7 @@ if not candidate:
     subprocess.run(["git","merge-base","--is-ancestor","HEAD","origin/main"],cwd=root,check=True)
 if not (root/f"docs/releases/v{version}.md").is_file():
     raise RuntimeError("Release notes are missing")
-updater_text=(root/"src/updater.rs").read_text("utf-8")
+updater_text=(root/"src/updater/mod.rs").read_text("utf-8")
 key_match=re.search(r'pub\s+const\s+RELEASE_SIGNING_PUBLIC_KEY\s*:\s*&str\s*=\s*"([^"]+)"',updater_text)
 if not key_match:
     raise RuntimeError("RELEASE_SIGNING_PUBLIC_KEY not found in src/updater.rs")
