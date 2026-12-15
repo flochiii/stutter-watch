@@ -715,9 +715,7 @@ impl<'a> Builder<'a> {
                 self.limitations.insert("Legacy MangoHud rows have unknown logging cadence; full-frame percentiles and lows are unavailable.".into());
             }
             Record::Sample(sample) => self.sample(sample)?,
-            Record::Summary(_) => {
-                self.limitations.insert("Summary records contain aggregate samples; raw frame distributions cannot be reconstructed.".into());
-            }
+            Record::Summary(summary) => self.summary(summary)?,
             Record::Incident(header) if !header.complete => {
                 self.incomplete = true;
                 self.warnings
@@ -728,6 +726,64 @@ impl<'a> Builder<'a> {
                     .insert("The recording session reported provider warnings.".into());
             }
             _ => {}
+        }
+        Ok(())
+    }
+    fn summary(&mut self, summary: &Summary) -> Result<()> {
+        self.limitations.insert("Summary records contain aggregate samples; raw frame distributions cannot be reconstructed.".into());
+        self.count += summary.samples;
+        let basis = if (summary.start_ms == 0 && summary.end_ms == 0) || self.imported_relative {
+            FrameTimeBasis::Relative
+        } else {
+            FrameTimeBasis::UnixEpoch
+        };
+        if basis == FrameTimeBasis::UnixEpoch && summary.start_ms > 0 {
+            let origin = summary.start_ms as f64;
+            self.utc_origin = Some(self.utc_origin.map_or(origin, |v| v.min(origin)));
+        }
+        let mut by_ts: BTreeMap<u64, TimelinePoint> = BTreeMap::new();
+        let mut insert_metric = |ts_ms: u64, key: &str, value: f64| {
+            if !value.is_finite() {
+                return;
+            }
+            if basis == FrameTimeBasis::UnixEpoch && ts_ms > 0 {
+                let ts_f = ts_ms as f64;
+                self.utc_origin = Some(self.utc_origin.map_or(ts_f, |v| v.min(ts_f)));
+            }
+            let point = by_ts.entry(ts_ms).or_insert_with(|| TimelinePoint {
+                timestamp_ms: ts_ms as f64,
+                time_basis: basis,
+                ..Default::default()
+            });
+            if key == MetricKey::CollectionMs.as_str() {
+                point.collection_ms = value;
+            }
+            point.metrics.insert(key.into(), value);
+        };
+        for (raw_key, stats) in &summary.metrics {
+            let Some(metric) = MetricKey::from_summary_key(raw_key) else {
+                continue;
+            };
+            let canonical = metric.as_str();
+            let min_ts = if stats.min_value_ts_ms == 0 {
+                summary.start_ms
+            } else {
+                stats.min_value_ts_ms
+            };
+            let max_ts = if stats.max_value_ts_ms == 0 {
+                summary.end_ms
+            } else {
+                stats.max_value_ts_ms
+            };
+            insert_metric(min_ts, canonical, stats.min);
+            insert_metric(max_ts, canonical, stats.max);
+        }
+        for point in by_ts.into_values() {
+            ensure!(
+                self.timeline.len() < MAX_TIMELINE,
+                "Capture exceeds 200000 telemetry samples"
+            );
+            self.timeline.push(point);
         }
         Ok(())
     }
@@ -797,34 +853,46 @@ impl<'a> Builder<'a> {
                 point.metrics.insert(key.into(), v);
             }
         };
-        add("cpu_pct", sample.cpu.usage_pct);
+        add(MetricKey::CpuPct.as_str(), sample.cpu.usage_pct);
         add(
-            "ram_used_pct",
+            MetricKey::RamUsedPct.as_str(),
             (sample.memory.total_bytes > 0).then(|| {
                 sample.memory.used_bytes as f64 / sample.memory.total_bytes as f64 * 100.0
             }),
         );
         add(
-            "ram_available_bytes",
+            MetricKey::RamAvailableBytes.as_str(),
             (sample.memory.total_bytes > 0).then_some(sample.memory.available_bytes as f64),
         );
         add(
-            "ram_used_bytes",
+            MetricKey::RamUsedBytes.as_str(),
             (sample.memory.total_bytes > 0 || sample.memory.used_bytes > 0)
                 .then_some(sample.memory.used_bytes as f64),
         );
-        add("page_reads_sec", sample.memory.page_reads_sec);
-        add("dpc_pct", sample.dpc.time_pct);
-        add("isr_pct", sample.dpc.interrupt_pct);
+        add(
+            MetricKey::PageReadsSec.as_str(),
+            sample.memory.page_reads_sec,
+        );
+        add(MetricKey::DpcPct.as_str(), sample.dpc.time_pct);
+        add(MetricKey::IsrPct.as_str(), sample.dpc.interrupt_pct);
         add(
             "dpc_events_lost",
             (sample.dpc.events_lost > 0).then_some(sample.dpc.events_lost as f64),
         );
-        add("collection_ms", Some(sample.collection_ms));
-        add("sample_interval_ms", Some(sample.interval_ms as f64));
-        add("reported_fps", sample.frames.fps);
-        add("sampled_frame_time_ms", sample.frames.frame_time_ms);
-        add("sampled_max_frame_time_ms", sample.frames.max_frame_time_ms);
+        add(MetricKey::CollectionMs.as_str(), Some(sample.collection_ms));
+        add(
+            MetricKey::SampleIntervalMs.as_str(),
+            Some(sample.interval_ms as f64),
+        );
+        add(MetricKey::ReportedFps.as_str(), sample.frames.fps);
+        add(
+            MetricKey::SampledFrameTimeMs.as_str(),
+            sample.frames.frame_time_ms,
+        );
+        add(
+            MetricKey::SampledMaxFrameTimeMs.as_str(),
+            sample.frames.max_frame_time_ms,
+        );
         add(
             "cpu_frequency_mhz",
             maximum(sample.cpu.cores.iter().filter_map(|c| c.frequency_mhz)),
@@ -937,8 +1005,8 @@ impl<'a> Builder<'a> {
         }
         if let Some(android) = &sample.android {
             for (key, value) in [
-                ("reported_fps", android.fps),
-                ("sampled_frame_time_ms", android.frame_ms),
+                (MetricKey::ReportedFps.as_str(), android.fps),
+                (MetricKey::SampledFrameTimeMs.as_str(), android.frame_ms),
                 ("cpu_frequency_mhz", android.cpu_frequency_mhz),
                 ("gpu_frequency_mhz", android.gpu_frequency_mhz),
                 ("cpu_temperature_c", android.cpu_temperature_c),
@@ -1229,7 +1297,7 @@ impl<'a> Builder<'a> {
             }
             let expected = point
                 .metrics
-                .get("sample_interval_ms")
+                .get(MetricKey::SampleIntervalMs.as_str())
                 .copied()
                 .unwrap_or(0.0)
                 .max(1.0);
@@ -1264,9 +1332,14 @@ impl<'a> Builder<'a> {
             .retain(|f| self.options.contains(f.timestamp_ms));
         for point in &self.timeline {
             for (metric, threshold, category, summary) in [
-                ("cpu_pct", 90.0, "cpu", "High CPU utilization was observed."),
                 (
-                    "ram_used_pct",
+                    MetricKey::CpuPct.as_str(),
+                    90.0,
+                    "cpu",
+                    "High CPU utilization was observed.",
+                ),
+                (
+                    MetricKey::RamUsedPct.as_str(),
                     90.0,
                     "memory",
                     "High RAM use was observed; use alone does not establish memory pressure.",
@@ -1283,9 +1356,14 @@ impl<'a> Builder<'a> {
                     "disk",
                     "Elevated disk write latency was observed.",
                 ),
-                ("dpc_pct", 5.0, "dpc", "Elevated DPC CPU time was observed."),
                 (
-                    "isr_pct",
+                    MetricKey::DpcPct.as_str(),
+                    5.0,
+                    "dpc",
+                    "Elevated DPC CPU time was observed.",
+                ),
+                (
+                    MetricKey::IsrPct.as_str(),
                     5.0,
                     "isr",
                     "Elevated interrupt CPU time was observed.",
@@ -1314,7 +1392,7 @@ impl<'a> Builder<'a> {
                     ));
                     let window = point
                         .metrics
-                        .get("sample_interval_ms")
+                        .get(MetricKey::SampleIntervalMs.as_str())
                         .copied()
                         .unwrap_or(1000.0)
                         .max(1.0);
@@ -1723,10 +1801,10 @@ fn comparison_metrics(result: &AnalysisResult) -> BTreeMap<String, f64> {
         }
     }
     for (key, metric) in [
-        ("peak_cpu_pct", "cpu_pct"),
-        ("peak_ram_used_pct", "ram_used_pct"),
+        ("peak_cpu_pct", MetricKey::CpuPct.as_str()),
+        ("peak_ram_used_pct", MetricKey::RamUsedPct.as_str()),
         ("peak_gpu_pct", "gpu_pct"),
-        ("peak_collection_ms", "collection_ms"),
+        ("peak_collection_ms", MetricKey::CollectionMs.as_str()),
     ] {
         if let Some(v) = maximum(
             result
@@ -2196,7 +2274,10 @@ pub fn render_localized_markdown(result: &AnalysisResult, language: &str) -> Str
         (!vals.is_empty()).then(|| vals.iter().sum::<f64>() / vals.len() as f64)
     };
     let mut sys_rows = Vec::new();
-    if let (Some(avg), Some(mx)) = (mean("cpu_pct"), peak("cpu_pct")) {
+    if let (Some(avg), Some(mx)) = (
+        mean(MetricKey::CpuPct.as_str()),
+        peak(MetricKey::CpuPct.as_str()),
+    ) {
         let lbl = if uk {
             "CPU (середнє / пік, %)"
         } else if ru {
@@ -2206,7 +2287,7 @@ pub fn render_localized_markdown(result: &AnalysisResult, language: &str) -> Str
         };
         sys_rows.push((lbl, format!("{avg:.1} / {mx:.1}")));
     }
-    if let Some(mx) = peak("ram_used_pct") {
+    if let Some(mx) = peak(MetricKey::RamUsedPct.as_str()) {
         let lbl = if uk {
             "Пам’ять RAM (пік, %)"
         } else if ru {
@@ -2971,5 +3052,230 @@ Source loss: 0. Completeness: Complete.
         assert!(en["hud_show_1pct"].as_str().unwrap().contains("(2s)"));
         assert!(ru["hud_show_1pct"].as_str().unwrap().contains("(2 с)"));
         assert!(uk["hud_show_1pct"].as_str().unwrap().contains("(2 с)"));
+    }
+
+    #[test]
+    fn summary_and_lossless_agree_on_timeline_extrema_for_shared_metrics() {
+        let samples = [
+            Sample {
+                ts_ms: 10_000,
+                elapsed_ms: 0,
+                interval_ms: 500,
+                collection_ms: 1.5,
+                cpu: Cpu {
+                    usage_pct: Some(25.0),
+                    ..Default::default()
+                },
+                memory: Memory {
+                    total_bytes: 1_000,
+                    used_bytes: 400,
+                    available_bytes: 600,
+                    ..Default::default()
+                },
+                dpc: Dpc {
+                    interrupt_pct: Some(1.0),
+                    ..Default::default()
+                },
+                frames: Frames {
+                    fps: Some(120.0),
+                    frame_time_ms: Some(8.3),
+                    max_frame_time_ms: Some(12.0),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            Sample {
+                ts_ms: 10_500,
+                elapsed_ms: 500,
+                interval_ms: 500,
+                collection_ms: 3.0,
+                cpu: Cpu {
+                    usage_pct: Some(85.0),
+                    ..Default::default()
+                },
+                memory: Memory {
+                    total_bytes: 1_000,
+                    used_bytes: 700,
+                    available_bytes: 300,
+                    ..Default::default()
+                },
+                dpc: Dpc {
+                    interrupt_pct: Some(6.0),
+                    ..Default::default()
+                },
+                frames: Frames {
+                    fps: Some(60.0),
+                    frame_time_ms: Some(16.6),
+                    max_frame_time_ms: Some(33.0),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            Sample {
+                ts_ms: 11_000,
+                elapsed_ms: 1000,
+                interval_ms: 500,
+                collection_ms: 2.0,
+                cpu: Cpu {
+                    usage_pct: Some(50.0),
+                    ..Default::default()
+                },
+                memory: Memory {
+                    total_bytes: 1_000,
+                    used_bytes: 550,
+                    available_bytes: 450,
+                    ..Default::default()
+                },
+                dpc: Dpc {
+                    interrupt_pct: Some(2.5),
+                    ..Default::default()
+                },
+                frames: Frames {
+                    fps: Some(90.0),
+                    frame_time_ms: Some(11.1),
+                    max_frame_time_ms: Some(18.0),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        ];
+
+        let lossless_records: Vec<Record> = samples
+            .iter()
+            .cloned()
+            .map(|s| Record::Sample(Box::new(s)))
+            .collect();
+        let lossless = analyze_records(&lossless_records, &AnalysisOptions::default()).unwrap();
+
+        let sample_refs: Vec<&Sample> = samples.iter().collect();
+        let summary = crate::storage::summarize(&sample_refs).unwrap();
+        let summarized = analyze_records(
+            &[Record::Summary(Box::new(summary))],
+            &AnalysisOptions::default(),
+        )
+        .unwrap();
+
+        let extrema = |timeline: &[TimelinePoint], key: &str| -> (f64, f64) {
+            let mut min = f64::INFINITY;
+            let mut max = f64::NEG_INFINITY;
+            for pt in timeline {
+                if let Some(&v) = pt.metrics.get(key) {
+                    min = min.min(v);
+                    max = max.max(v);
+                }
+            }
+            (min, max)
+        };
+
+        for key in [
+            MetricKey::CpuPct,
+            MetricKey::RamUsedPct,
+            MetricKey::SampledFrameTimeMs,
+            MetricKey::SampledMaxFrameTimeMs,
+            MetricKey::ReportedFps,
+            MetricKey::IsrPct,
+        ] {
+            let (l_min, l_max) = extrema(&lossless.timeline, key.as_str());
+            let (s_min, s_max) = extrema(&summarized.timeline, key.as_str());
+            assert_eq!(
+                (l_min, l_max),
+                (s_min, s_max),
+                "mismatch for {}",
+                key.as_str()
+            );
+        }
+    }
+
+    #[test]
+    fn summary_reads_legacy_metric_aliases() {
+        let mut metrics = BTreeMap::new();
+        metrics.insert(
+            "frame_time_ms".into(),
+            Stats {
+                count: 2,
+                min_value_ts_ms: 1000,
+                max_value_ts_ms: 2000,
+                min: 10.0,
+                avg: 15.0,
+                p95: 20.0,
+                max: 20.0,
+            },
+        );
+        metrics.insert(
+            "interrupt_pct".into(),
+            Stats {
+                count: 2,
+                min_value_ts_ms: 1000,
+                max_value_ts_ms: 2000,
+                min: 1.0,
+                avg: 2.0,
+                p95: 3.0,
+                max: 3.0,
+            },
+        );
+        metrics.insert(
+            "fps".into(),
+            Stats {
+                count: 2,
+                min_value_ts_ms: 2000,
+                max_value_ts_ms: 1000,
+                min: 50.0,
+                avg: 75.0,
+                p95: 100.0,
+                max: 100.0,
+            },
+        );
+        let summary = Summary {
+            start_ms: 1000,
+            end_ms: 2000,
+            samples: 2,
+            metrics,
+            top_cpu: Vec::new(),
+            top_memory: Vec::new(),
+            top_io: Vec::new(),
+            gpu_transitions: Vec::new(),
+            boot: Boot::default(),
+            capabilities: Vec::new(),
+        };
+        let result = analyze_records(
+            &[Record::Summary(Box::new(summary))],
+            &AnalysisOptions::default(),
+        )
+        .unwrap();
+        assert!(
+            result
+                .limitations
+                .iter()
+                .any(|l| l.contains("Summary records contain aggregate samples"))
+        );
+        assert!(result.series.is_empty());
+        assert_eq!(
+            result.timeline[0]
+                .metrics
+                .get(MetricKey::SampledMaxFrameTimeMs.as_str())
+                .copied(),
+            Some(10.0)
+        );
+        assert_eq!(
+            result.timeline[1]
+                .metrics
+                .get(MetricKey::SampledMaxFrameTimeMs.as_str())
+                .copied(),
+            Some(20.0)
+        );
+        assert_eq!(
+            result.timeline[1]
+                .metrics
+                .get(MetricKey::IsrPct.as_str())
+                .copied(),
+            Some(3.0)
+        );
+        assert_eq!(
+            result.timeline[0]
+                .metrics
+                .get(MetricKey::ReportedFps.as_str())
+                .copied(),
+            Some(100.0)
+        );
     }
 }

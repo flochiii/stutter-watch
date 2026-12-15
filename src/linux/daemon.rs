@@ -345,9 +345,9 @@ pub fn restore(c: &Config) -> Result<Vec<Point>> {
 fn summary_points(s: &Summary, c: &Config) -> Vec<Point> {
     let mut points = Vec::new();
     for (key, stats) in &s.metrics {
-        let index = match key.as_str() {
-            "cpu_pct" => 0,
-            "ram_used_pct" => 1,
+        let index = match stutter_watch::model::MetricKey::canonical_summary_key(key) {
+            k if k == stutter_watch::model::MetricKey::CpuPct.as_str() => 0,
+            k if k == stutter_watch::model::MetricKey::RamUsedPct.as_str() => 1,
             "pressure.cpu.some_pct" => 4,
             "pressure.memory.full_pct" => 5,
             "pressure.io.full_pct" => 6,
@@ -357,7 +357,10 @@ fn summary_points(s: &Summary, c: &Config) -> Vec<Point> {
             k if k.starts_with("gpu.") && k.ends_with(".vram_pct") => 8,
             _ => continue,
         };
-        for (ts, value) in [(stats.min_ts_ms, stats.min), (stats.max_ts_ms, stats.max)] {
+        for (ts, value) in [
+            (stats.min_value_ts_ms, stats.min),
+            (stats.max_value_ts_ms, stats.max),
+        ] {
             let mut values = [None; 9];
             values[index] = Some(value);
             let alerts = match index {

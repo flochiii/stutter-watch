@@ -802,22 +802,22 @@ pub fn summarize(samples: &[&Sample]) -> Option<Summary> {
     };
     for s in samples {
         for (key, value) in [
-            ("cpu_pct", s.cpu.usage_pct),
+            (MetricKey::CpuPct.as_str(), s.cpu.usage_pct),
             (
-                "ram_used_pct",
+                MetricKey::RamUsedPct.as_str(),
                 (s.memory.total_bytes > 0)
                     .then(|| s.memory.used_bytes as f64 / s.memory.total_bytes as f64 * 100.0),
             ),
             (
-                "window_response_ms",
+                MetricKey::WindowResponseMs.as_str(),
                 s.foreground.response_peak_ms.map(|v| v as f64),
             ),
             (
-                "ram_used_bytes",
+                MetricKey::RamUsedBytes.as_str(),
                 (s.memory.total_bytes > 0).then_some(s.memory.used_bytes as f64),
             ),
             (
-                "ram_available_bytes",
+                MetricKey::RamAvailableBytes.as_str(),
                 (s.memory.total_bytes > 0).then_some(s.memory.available_bytes as f64),
             ),
             ("standby_bytes", s.memory.standby_bytes),
@@ -828,18 +828,28 @@ pub fn summarize(samples: &[&Sample]) -> Option<Summary> {
                 "pagefile_used_bytes",
                 s.memory.pagefile_used_bytes.map(|v| v as f64),
             ),
-            ("page_reads_sec", s.memory.page_reads_sec),
+            (MetricKey::PageReadsSec.as_str(), s.memory.page_reads_sec),
             ("pages_input_sec", s.memory.pages_input_sec),
-            ("dpc_pct", s.dpc.time_pct),
-            ("interrupt_pct", s.dpc.interrupt_pct),
+            (MetricKey::DpcPct.as_str(), s.dpc.time_pct),
+            (MetricKey::IsrPct.as_str(), s.dpc.interrupt_pct),
             ("dpcs_queued_sec", s.dpc.queued_sec),
-            ("fps", s.frames.fps),
-            ("frame_time_ms", s.frames.max_frame_time_ms),
-            ("present_work_ms", s.frames.present_work_ms),
-            ("dwm_gap_ms", s.frames.dwm_max_gap_ms),
-            ("dwm_work_ms", s.frames.dwm_work_ms),
-            ("collection_ms", Some(s.collection_ms)),
-            ("sample_interval_ms", Some(s.interval_ms as f64)),
+            (MetricKey::ReportedFps.as_str(), s.frames.fps),
+            (
+                MetricKey::SampledFrameTimeMs.as_str(),
+                s.frames.frame_time_ms,
+            ),
+            (
+                MetricKey::SampledMaxFrameTimeMs.as_str(),
+                s.frames.max_frame_time_ms,
+            ),
+            (MetricKey::PresentWorkMs.as_str(), s.frames.present_work_ms),
+            (MetricKey::DwmGapMs.as_str(), s.frames.dwm_max_gap_ms),
+            (MetricKey::DwmWorkMs.as_str(), s.frames.dwm_work_ms),
+            (MetricKey::CollectionMs.as_str(), Some(s.collection_ms)),
+            (
+                MetricKey::SampleIntervalMs.as_str(),
+                Some(s.interval_ms as f64),
+            ),
         ] {
             add(s.ts_ms, key.into(), value);
         }
@@ -928,8 +938,8 @@ pub fn summarize(samples: &[&Sample]) -> Option<Summary> {
             let count = values.len();
             let stats = Stats {
                 count,
-                min_ts_ms: values[0].0,
-                max_ts_ms: values[count - 1].0,
+                min_value_ts_ms: values[0].0,
+                max_value_ts_ms: values[count - 1].0,
                 min: values[0].1,
                 avg: values.iter().map(|v| v.1).sum::<f64>() / count as f64,
                 p95: values[((count as f64 * 0.95).ceil() as usize).saturating_sub(1)].1,
@@ -1148,13 +1158,13 @@ mod tests {
         let mut peak_ts = 0;
         for row in rows {
             let Record::Summary(s) = row else { panic!() };
-            let cpu = &s.metrics["cpu_pct"];
+            let cpu = &s.metrics[MetricKey::CpuPct.as_str()];
             counts += cpu.count;
             if cpu.max > peak {
                 peak = cpu.max;
-                peak_ts = cpu.max_ts_ms;
+                peak_ts = cpu.max_value_ts_ms;
             }
-            assert!(!s.metrics.contains_key("ram_used_bytes"));
+            assert!(!s.metrics.contains_key(MetricKey::RamUsedBytes.as_str()));
         }
         assert_eq!(counts, 120);
         assert_eq!(peak, 250.1234567890123);
@@ -1351,5 +1361,72 @@ mod tests {
         let map_after = read_segment_index_map(tmp.path());
         assert!(!map_after.contains_key(&summary_rel));
         assert!(map_after.contains_key(&inc_rel));
+    }
+
+    #[test]
+    fn summarize_uses_canonical_metric_keys_and_value_timestamps() {
+        let s1 = Sample {
+            ts_ms: 10_000,
+            dpc: Dpc {
+                interrupt_pct: Some(1.5),
+                ..Default::default()
+            },
+            frames: Frames {
+                fps: Some(120.0),
+                frame_time_ms: Some(8.3),
+                max_frame_time_ms: Some(12.0),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let s2 = Sample {
+            ts_ms: 11_000,
+            dpc: Dpc {
+                interrupt_pct: Some(4.5),
+                ..Default::default()
+            },
+            frames: Frames {
+                fps: Some(60.0),
+                frame_time_ms: Some(16.6),
+                max_frame_time_ms: Some(25.0),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let summary = summarize(&[&s1, &s2]).unwrap();
+        assert!(!summary.metrics.contains_key("frame_time_ms"));
+        assert!(!summary.metrics.contains_key("fps"));
+        assert!(!summary.metrics.contains_key("interrupt_pct"));
+
+        let max_ft = &summary.metrics[MetricKey::SampledMaxFrameTimeMs.as_str()];
+        assert_eq!(max_ft.min, 12.0);
+        assert_eq!(max_ft.max, 25.0);
+        assert_eq!(max_ft.min_value_ts_ms, 10_000);
+        assert_eq!(max_ft.max_value_ts_ms, 11_000);
+
+        let avg_ft = &summary.metrics[MetricKey::SampledFrameTimeMs.as_str()];
+        assert_eq!(avg_ft.min, 8.3);
+        assert_eq!(avg_ft.max, 16.6);
+
+        let fps = &summary.metrics[MetricKey::ReportedFps.as_str()];
+        assert_eq!(fps.min, 60.0);
+        assert_eq!(fps.max, 120.0);
+        assert_eq!(fps.min_value_ts_ms, 11_000);
+        assert_eq!(fps.max_value_ts_ms, 10_000);
+
+        let isr = &summary.metrics[MetricKey::IsrPct.as_str()];
+        assert_eq!(isr.min, 1.5);
+        assert_eq!(isr.max, 4.5);
+    }
+
+    #[test]
+    fn stats_deserializes_legacy_min_and_max_ts_ms() {
+        let legacy_json = r#"{"count":3,"min_ts_ms":1100,"max_ts_ms":1500,"min":1.0,"avg":2.0,"p95":3.0,"max":3.0}"#;
+        let stats: Stats = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(stats.count, 3);
+        assert_eq!(stats.min_value_ts_ms, 1100);
+        assert_eq!(stats.max_value_ts_ms, 1500);
+        assert_eq!(stats.min, 1.0);
+        assert_eq!(stats.max, 3.0);
     }
 }

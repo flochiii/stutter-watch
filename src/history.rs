@@ -2,7 +2,7 @@
 use crate::{
     config::Config,
     dashboard::Point,
-    model::{Record, Summary},
+    model::{MetricKey, Record, Summary},
 };
 use anyhow::Result;
 use std::{
@@ -62,19 +62,22 @@ pub fn restore(config: &Config, end: u64) -> Result<Vec<Point>> {
 fn summary_points(summary: &Summary, config: &Config) -> Vec<Point> {
     let mut points = Vec::new();
     for (key, stats) in &summary.metrics {
-        let metric = match key.as_str() {
-            "cpu_pct" => Some(0),
-            "ram_used_pct" => Some(1),
-            "present_work_ms" => Some(3),
-            "window_response_ms" => Some(4),
-            "dpc_pct" => Some(5),
-            "interrupt_pct" => Some(6),
+        let metric = match MetricKey::canonical_summary_key(key) {
+            k if k == MetricKey::CpuPct.as_str() => Some(0),
+            k if k == MetricKey::RamUsedPct.as_str() => Some(1),
+            k if k == MetricKey::PresentWorkMs.as_str() => Some(3),
+            k if k == MetricKey::WindowResponseMs.as_str() => Some(4),
+            k if k == MetricKey::DpcPct.as_str() => Some(5),
+            k if k == MetricKey::IsrPct.as_str() => Some(6),
             _ if key.starts_with("disk.") && key.ends_with("read_latency_ms") => Some(2),
             _ if key.starts_with("disk.") && key.ends_with("write_latency_ms") => Some(7),
             _ => None,
         };
         if let Some(metric) = metric {
-            for (ts, value) in [(stats.min_ts_ms, stats.min), (stats.max_ts_ms, stats.max)] {
+            for (ts, value) in [
+                (stats.min_value_ts_ms, stats.min),
+                (stats.max_value_ts_ms, stats.max),
+            ] {
                 let mut values = [None; 8];
                 values[metric] = Some(value);
                 points.push(Point {
@@ -193,8 +196,8 @@ mod tests {
                 Stats {
                     min: 1.0,
                     max,
-                    min_ts_ms: 1000,
-                    max_ts_ms: 2000,
+                    min_value_ts_ms: 1000,
+                    max_value_ts_ms: 2000,
                     count: 2,
                     avg: max / 2.0,
                     p95: max,
@@ -212,6 +215,59 @@ mod tests {
                 .iter()
                 .any(|p| p.values[7] == Some(80.0)
                     && crate::assessment::severity(p.alerts, &[7]) == 2)
+        );
+    }
+    #[test]
+    fn summary_points_reads_both_canonical_and_legacy_keys() {
+        let mut summary = Summary {
+            start_ms: 1000,
+            end_ms: 2000,
+            samples: 2,
+            metrics: BTreeMap::new(),
+            top_cpu: Vec::new(),
+            top_memory: Vec::new(),
+            top_io: Vec::new(),
+            gpu_transitions: Vec::new(),
+            boot: Boot::default(),
+            capabilities: Vec::new(),
+        };
+        summary.metrics.insert(
+            "interrupt_pct".into(),
+            Stats {
+                count: 2,
+                min_value_ts_ms: 1100,
+                max_value_ts_ms: 1900,
+                min: 1.0,
+                avg: 4.5,
+                p95: 8.0,
+                max: 8.0,
+            },
+        );
+        let legacy_points = summary_points(&summary, &Config::default());
+        assert!(
+            legacy_points
+                .iter()
+                .any(|p| p.ts == 1900 && p.values[6] == Some(8.0))
+        );
+
+        summary.metrics.clear();
+        summary.metrics.insert(
+            MetricKey::IsrPct.as_str().into(),
+            Stats {
+                count: 2,
+                min_value_ts_ms: 1200,
+                max_value_ts_ms: 1800,
+                min: 2.0,
+                avg: 5.5,
+                p95: 9.0,
+                max: 9.0,
+            },
+        );
+        let canonical_points = summary_points(&summary, &Config::default());
+        assert!(
+            canonical_points
+                .iter()
+                .any(|p| p.ts == 1800 && p.values[6] == Some(9.0))
         );
     }
 }

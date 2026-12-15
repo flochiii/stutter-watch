@@ -407,14 +407,83 @@ pub struct PressureResource {
     pub avg10: Option<f64>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MetricKey {
+    CpuPct,
+    RamUsedPct,
+    RamUsedBytes,
+    RamAvailableBytes,
+    PageReadsSec,
+    DpcPct,
+    IsrPct,
+    ReportedFps,
+    SampledFrameTimeMs,
+    SampledMaxFrameTimeMs,
+    PresentWorkMs,
+    DwmGapMs,
+    DwmWorkMs,
+    CollectionMs,
+    SampleIntervalMs,
+    WindowResponseMs,
+}
+
+impl MetricKey {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::CpuPct => "cpu_pct",
+            Self::RamUsedPct => "ram_used_pct",
+            Self::RamUsedBytes => "ram_used_bytes",
+            Self::RamAvailableBytes => "ram_available_bytes",
+            Self::PageReadsSec => "page_reads_sec",
+            Self::DpcPct => "dpc_pct",
+            Self::IsrPct => "isr_pct",
+            Self::ReportedFps => "reported_fps",
+            Self::SampledFrameTimeMs => "sampled_frame_time_ms",
+            Self::SampledMaxFrameTimeMs => "sampled_max_frame_time_ms",
+            Self::PresentWorkMs => "present_work_ms",
+            Self::DwmGapMs => "dwm_gap_ms",
+            Self::DwmWorkMs => "dwm_work_ms",
+            Self::CollectionMs => "collection_ms",
+            Self::SampleIntervalMs => "sample_interval_ms",
+            Self::WindowResponseMs => "window_response_ms",
+        }
+    }
+
+    pub fn from_summary_key(key: &str) -> Option<Self> {
+        match key {
+            "cpu_pct" => Some(Self::CpuPct),
+            "ram_used_pct" => Some(Self::RamUsedPct),
+            "ram_used_bytes" => Some(Self::RamUsedBytes),
+            "ram_available_bytes" => Some(Self::RamAvailableBytes),
+            "page_reads_sec" => Some(Self::PageReadsSec),
+            "dpc_pct" => Some(Self::DpcPct),
+            "isr_pct" | "interrupt_pct" => Some(Self::IsrPct),
+            "reported_fps" | "fps" => Some(Self::ReportedFps),
+            "sampled_frame_time_ms" => Some(Self::SampledFrameTimeMs),
+            "sampled_max_frame_time_ms" | "frame_time_ms" => Some(Self::SampledMaxFrameTimeMs),
+            "present_work_ms" => Some(Self::PresentWorkMs),
+            "dwm_gap_ms" => Some(Self::DwmGapMs),
+            "dwm_work_ms" => Some(Self::DwmWorkMs),
+            "collection_ms" => Some(Self::CollectionMs),
+            "sample_interval_ms" => Some(Self::SampleIntervalMs),
+            "window_response_ms" => Some(Self::WindowResponseMs),
+            _ => None,
+        }
+    }
+
+    pub fn canonical_summary_key(key: &str) -> &str {
+        Self::from_summary_key(key).map(Self::as_str).unwrap_or(key)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Stats {
     #[serde(default)]
     pub count: usize,
-    #[serde(default)]
-    pub min_ts_ms: u64,
-    #[serde(default)]
-    pub max_ts_ms: u64,
+    #[serde(default, alias = "min_ts_ms")]
+    pub min_value_ts_ms: u64,
+    #[serde(default, alias = "max_ts_ms")]
+    pub max_value_ts_ms: u64,
     pub min: f64,
     pub avg: f64,
     pub p95: f64,
