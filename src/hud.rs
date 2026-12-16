@@ -107,7 +107,7 @@ impl Hud {
     pub fn update(&mut self, dash: &Dashboard) {
         let cfg = &dash.config.hud;
         let should_show =
-            !dash.paused && (cfg.enabled || (cfg.auto_show_in_game && dash.game_active));
+            !dash.paused && (cfg.enabled || (cfg.auto_show_in_game && dash.game_target));
         if !should_show {
             if self.visible {
                 unsafe {

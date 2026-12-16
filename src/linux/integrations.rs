@@ -22,12 +22,18 @@ fn status(shared: &Shared, key: &str, value: &str) {
         .insert(key.into(), value.into());
 }
 
-pub fn start(config: PathBuf, shared: Shared, running: Arc<AtomicBool>) {
+pub fn start(
+    config: PathBuf,
+    shared: Shared,
+    running: Arc<AtomicBool>,
+    tray_allowed: bool,
+    shortcuts_allowed: bool,
+) {
     let desktop = std::env::var_os("WAYLAND_DISPLAY").is_some();
     let xconfig = config.clone();
     let xshared = shared.clone();
     let xrunning = running.clone();
-    if !desktop {
+    if !desktop && shortcuts_allowed {
         std::thread::spawn(move || {
             while xrunning.load(Ordering::Relaxed) {
                 let enabled = xshared
@@ -56,10 +62,31 @@ pub fn start(config: PathBuf, shared: Shared, running: Arc<AtomicBool>) {
         };
         runtime.block_on(async move {
             let session_state = shared.clone();
+            let session_running = running.clone();
             tokio::spawn(async move {
-                let _ = session(session_state).await;
+                let mut delay = 1;
+                while session_running.load(Ordering::Relaxed) {
+                    SESSION_KNOWN.store(false, Ordering::Relaxed);
+                    if let Err(error) = session(session_state.clone(), &session_running).await {
+                        SESSION_KNOWN.store(false, Ordering::Relaxed);
+                        status(&session_state, "session", "linux_session_unavailable");
+                        stutter_watch::diag_log::warn(
+                            "session",
+                            &format!("Sleep/lock tracking disconnected; retrying: {error:#}"),
+                        );
+                    } else {
+                        delay = 1;
+                    }
+                    for _ in 0..delay {
+                        if !session_running.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                    }
+                    delay = (delay * 2).min(30);
+                }
             });
-            if desktop {
+            if desktop && shortcuts_allowed {
                 let path = config.clone();
                 let state = shared.clone();
                 let active = running.clone();
@@ -83,7 +110,8 @@ pub fn start(config: PathBuf, shared: Shared, running: Arc<AtomicBool>) {
                 });
             }
             while running.load(Ordering::Relaxed) {
-                let enabled = shared.lock().unwrap_or_else(|p| p.into_inner()).config.tray;
+                let enabled =
+                    tray_allowed && shared.lock().unwrap_or_else(|p| p.into_inner()).config.tray;
                 if !enabled {
                     status(&shared, "tray", "disabled");
                     tokio::time::sleep(Duration::from_secs(1)).await;
@@ -308,7 +336,7 @@ async fn portal_hotkey(path: &Path, shared: &Shared, running: &AtomicBool) -> Re
     let _ = session.close().await;
     Ok(())
 }
-async fn session(shared: Shared) -> Result<()> {
+async fn session(shared: Shared, running: &AtomicBool) -> Result<()> {
     let connection = zbus::Connection::system().await?;
     let manager = zbus::Proxy::new(
         &connection,
@@ -328,13 +356,26 @@ async fn session(shared: Shared) -> Result<()> {
     )
     .await?;
     let mut sleep = manager.receive_signal("PrepareForSleep").await?;
+    SLEEPING.store(
+        manager.get_property::<bool>("PreparingForSleep").await?,
+        Ordering::Relaxed,
+    );
     status(&shared, "session", "active");
-    loop {
-        if let Ok(locked) = proxy.get_property::<bool>("LockedHint").await {
-            LOCKED.store(locked, Ordering::Relaxed);
-            SESSION_KNOWN.store(true, Ordering::Relaxed);
+    while running.load(Ordering::Relaxed) {
+        let locked = tokio::time::timeout(
+            Duration::from_secs(3),
+            proxy.get_property::<bool>("LockedHint"),
+        )
+        .await??;
+        LOCKED.store(locked, Ordering::Relaxed);
+        SESSION_KNOWN.store(true, Ordering::Relaxed);
+        tokio::select! {
+            message = sleep.next() => match message {
+                Some(message) => { let (sleeping,) = message.body().deserialize::<(bool,)>()?; SLEEPING.store(sleeping, Ordering::Relaxed); }
+                None => anyhow::bail!("Sleep tracking signal stream ended"),
+            },
+            _ = tokio::time::sleep(Duration::from_secs(1)) => {}
         }
-        tokio::select! {message=sleep.next()=>{if let Some(message)=message {if let Ok((sleeping,))=message.body().deserialize::<(bool,)>(){SLEEPING.store(sleeping,Ordering::Relaxed);}}else{break;}},_=tokio::time::sleep(Duration::from_secs(1))=>{}}
     }
     Ok(())
 }

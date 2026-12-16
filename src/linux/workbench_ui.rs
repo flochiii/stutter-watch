@@ -35,6 +35,7 @@ impl App {
                                     .as_str()
                                     .filter(|v| !v.is_empty())
                                     .unwrap_or(id);
+                                let indexing = capture["indexing"].as_bool().unwrap_or(false);
                                 let title = format!(
                                     "{}{}",
                                     if self.work.baseline.as_deref() == Some(id) {
@@ -45,9 +46,12 @@ impl App {
                                     name
                                 );
                                 if ui
-                                    .selectable_label(
-                                        self.work.selected.as_deref() == Some(id),
-                                        title,
+                                    .add_enabled(
+                                        !indexing,
+                                        egui::Button::selectable(
+                                            self.work.selected.as_deref() == Some(id),
+                                            title,
+                                        ),
                                     )
                                     .clicked()
                                 {
@@ -56,6 +60,22 @@ impl App {
                             }
                             if let Some(id) = selected {
                                 self.work.select(root.clone(), id);
+                            }
+                            if self.work.indexing_count > 0 {
+                                ui.label(
+                                    text.get("analysis_indexing")
+                                        .replace("{count}", &self.work.indexing_count.to_string()),
+                                );
+                            }
+                            if self.work.next_offset.is_some()
+                                && ui
+                                    .add_enabled(
+                                        !self.work.busy(),
+                                        egui::Button::new(text.get("analysis_load_more")),
+                                    )
+                                    .clicked()
+                            {
+                                self.work.action(root.clone(), "list_more");
                             }
                         });
                     egui::Grid::new("analysis_metadata").num_columns(2).show(

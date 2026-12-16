@@ -6,7 +6,7 @@ import re
 import subprocess
 import sys
 
-PLACEHOLDER_SIGNING_PUBLIC_KEY = "RWQrIOEcucfGV7Ho9BpFFuY1bt0DvTo438nUM93u92YQUT+IMprRfiyo"
+PINNED_RELEASE_SIGNING_PUBLIC_KEY = "RWSvZ5NQYEO85tMh+CMU8dexpMQCiDxWm9Wcb2dSbNKzxU6GT6ovZ7h3"
 
 root=Path(__file__).resolve().parents[1]
 versions=json.loads(subprocess.check_output([sys.executable,str(root/"scripts/check-versions.py")],cwd=root,text=True))
@@ -26,12 +26,16 @@ if os.environ.get("GITHUB_EVENT_NAME")=="push" and os.environ.get("GITHUB_REF_NA
     raise RuntimeError("Tag must match the Cargo package version")
 if not candidate:
     subprocess.run(["git","merge-base","--is-ancestor","HEAD","origin/main"],cwd=root,check=True)
+    published=tuple(int(part) for part in versions["published_version"].split("."))
+    source=tuple(int(part) for part in version.split("."))
+    if source<=published:
+        raise RuntimeError("A tagged release must be newer than the published website version")
 if not (root/f"docs/releases/v{version}.md").is_file():
     raise RuntimeError("Release notes are missing")
-updater_text=(root/"src/updater/mod.rs").read_text("utf-8")
+updater_text=(root/"src/update_manifest.rs").read_text("utf-8")
 key_match=re.search(r'pub\s+const\s+RELEASE_SIGNING_PUBLIC_KEY\s*:\s*&str\s*=\s*"([^"]+)"',updater_text)
 if not key_match:
-    raise RuntimeError("RELEASE_SIGNING_PUBLIC_KEY not found in src/updater.rs")
-if key_match.group(1)==PLACEHOLDER_SIGNING_PUBLIC_KEY:
-    raise RuntimeError("RELEASE_SIGNING_PUBLIC_KEY in src/updater.rs is still set to the placeholder key; release updates would fail closed")
+    raise RuntimeError("RELEASE_SIGNING_PUBLIC_KEY not found in src/update_manifest.rs")
+if key_match.group(1)!=PINNED_RELEASE_SIGNING_PUBLIC_KEY:
+    raise RuntimeError("RELEASE_SIGNING_PUBLIC_KEY differs from the reviewed publisher key")
 print(json.dumps({"version":version,"candidate":candidate,"commit":subprocess.check_output(["git","rev-parse","HEAD"],cwd=root,text=True).strip()}))

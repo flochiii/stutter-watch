@@ -1,5 +1,5 @@
 use crate::collectors::pdh::wide;
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use std::{
     mem::size_of,
     path::Path,
@@ -25,6 +25,7 @@ const UPDATE: u32 = WM_APP + 2;
 const OPEN_PANEL: u32 = WM_APP + 3;
 const STOP_RECORDER: u32 = WM_APP + 4;
 const HUD_TICK: u32 = WM_APP + 5;
+const CONFIGURE_HOTKEYS: u32 = WM_APP + 6;
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Endpoint {
     pid: u32,
@@ -60,9 +61,40 @@ pub fn signal(config: &Path, shutdown: bool) -> Result<()> {
             if shutdown { STOP_RECORDER } else { OPEN_PANEL },
             WPARAM(0),
             LPARAM(0),
-        )?;
+        ).with_context(|| if shutdown {
+            "Cannot stop recorder. An elevated recorder requires a shutdown command running with the same privileges."
+        } else { "Cannot activate recorder panel" })?;
     }
     Ok(())
+}
+
+/// Read-only recorder endpoint probe for `doctor`; it never posts a message.
+pub fn probe_status(config: &Path) -> Result<serde_json::Value> {
+    let path = endpoint_path(config);
+    let metadata = std::fs::symlink_metadata(&path)?;
+    anyhow::ensure!(
+        metadata.is_file() && !metadata.file_type().is_symlink(),
+        "Recorder endpoint is not a regular file"
+    );
+    anyhow::ensure!(
+        metadata.len() <= 4096,
+        "Recorder endpoint exceeds its read limit"
+    );
+    let endpoint: Endpoint = serde_json::from_slice(&std::fs::read(path)?)?;
+    let hwnd = HWND(endpoint.hwnd as *mut _);
+    anyhow::ensure!(
+        unsafe { IsWindow(Some(hwnd)).as_bool() },
+        "Recorder window is not reachable"
+    );
+    let mut pid = 0;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    }
+    anyhow::ensure!(
+        pid == endpoint.pid,
+        "Recorder endpoint PID does not match its window"
+    );
+    Ok(serde_json::json!({"recorder":{"pid":pid,"reachable":true,"error":""}}))
 }
 pub fn post_hud_tick(hwnd: usize) {
     if hwnd == 0 {
@@ -74,9 +106,11 @@ pub fn post_hud_tick(hwnd: usize) {
 }
 #[derive(Debug)]
 pub enum Command {
-    Apply(Box<crate::config::Config>),
-    ApplyTray(crate::config::TrayDisplay),
-    SaveUpdates(crate::config::Updates),
+    Apply(Box<crate::config::Config>, Box<crate::config::Config>),
+    SaveUpdates(UpdateSetting),
+    ToggleHud,
+    SetGameProfile(String, Option<stutter_watch::game_profile::GameProfile>),
+    EditGraph(crate::config::HudGraphEdit),
     Pause,
     Mark,
     Report,
@@ -84,6 +118,118 @@ pub enum Command {
     Autostart,
     Quit,
     Warning(String),
+}
+
+#[derive(Debug)]
+pub enum UpdateSetting {
+    AutoCheck(bool),
+    Checked(u64),
+    Dismiss(String),
+}
+
+type Binding = (u32, u32);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct HotkeyState {
+    bindings: [Binding; 2],
+    active: [bool; 2],
+}
+enum HotkeyCompletion {
+    Pending,
+    Cancelled,
+    Complete(std::result::Result<(), String>),
+}
+struct HotkeyRequest {
+    bindings: [Binding; 2],
+    completion: Arc<Mutex<HotkeyCompletion>>,
+    reply: SyncSender<()>,
+}
+
+fn rebind_hotkeys_with(
+    state: &mut HotkeyState,
+    desired: [Binding; 2],
+    mut register: impl FnMut(i32, Binding) -> std::result::Result<(), String>,
+    mut unregister: impl FnMut(i32) -> std::result::Result<(), String>,
+) -> std::result::Result<(), String> {
+    if desired[0] == desired[1] {
+        return Err("Recording and HUD hotkeys must be different".into());
+    }
+    if state.bindings == desired && state.active == [true, true] {
+        return Ok(());
+    }
+    let previous = *state;
+    let mut errors = Vec::new();
+    for index in 0..2 {
+        if state.active[index] {
+            match unregister(index as i32 + 1) {
+                Ok(()) => state.active[index] = false,
+                Err(error) => errors.push(error),
+            }
+        }
+    }
+    if errors.is_empty() {
+        for (index, binding) in desired.into_iter().enumerate() {
+            match register(index as i32 + 1, binding) {
+                Ok(()) => {
+                    state.bindings[index] = binding;
+                    state.active[index] = true;
+                }
+                Err(error) => {
+                    errors.push(error);
+                    break;
+                }
+            }
+        }
+    }
+    if errors.is_empty() {
+        return Ok(());
+    }
+    // Release new registrations before restoring both old bindings (including swaps).
+    for index in 0..2 {
+        if state.active[index]
+            && (!previous.active[index] || state.bindings[index] != previous.bindings[index])
+        {
+            match unregister(index as i32 + 1) {
+                Ok(()) => state.active[index] = false,
+                Err(error) => errors.push(format!("Hotkey rollback: {error}")),
+            }
+        }
+    }
+    for index in 0..2 {
+        if previous.active[index] && !state.active[index] {
+            match register(index as i32 + 1, previous.bindings[index]) {
+                Ok(()) => {
+                    state.bindings[index] = previous.bindings[index];
+                    state.active[index] = true;
+                }
+                Err(error) => errors.push(format!("Hotkey rollback: {error}")),
+            }
+        }
+    }
+    Err(errors.join("; "))
+}
+
+fn rebind_hotkeys(
+    hwnd: HWND,
+    state: &mut HotkeyState,
+    desired: [Binding; 2],
+) -> std::result::Result<(), String> {
+    rebind_hotkeys_with(
+        state,
+        desired,
+        |id, (modifiers, key)| unsafe {
+            RegisterHotKey(
+                Some(hwnd),
+                id,
+                HOT_KEY_MODIFIERS(modifiers) | MOD_NOREPEAT,
+                key,
+            )
+            .map_err(|error| format!("Global hotkey {id} unavailable: {error}"))
+        },
+        |id| unsafe {
+            UnregisterHotKey(Some(hwnd), id)
+                .map_err(|error| format!("Could not release global hotkey {id}: {error}"))
+        },
+    )
 }
 
 struct Context {
@@ -101,8 +247,8 @@ struct Context {
     popup: Option<crate::tray_popup::Popup>,
     hud: Option<crate::hud::Hud>,
     visible: bool,
-    hotkey: bool,
-    hud_hotkey: bool,
+    hotkeys: HotkeyState,
+    hotkey_requests: Receiver<HotkeyRequest>,
     icon_error_reported: bool,
     registered: bool,
     taskbar_created: u32,
@@ -114,6 +260,7 @@ pub struct Ui {
     thread: Option<JoinHandle<()>>,
     notification: Arc<Mutex<String>>,
     warning: Arc<AtomicBool>,
+    hotkey_sender: SyncSender<HotkeyRequest>,
     pub paused: Arc<AtomicBool>,
     pub autostart: Arc<AtomicBool>,
 }
@@ -135,6 +282,7 @@ impl Ui {
             .clone();
         let (hud_mods, hud_key) = parse_hotkey(&hud_hotkey_str).unwrap_or((mods, key));
         let (sender, receiver) = mpsc::sync_channel(64);
+        let (hotkey_sender, hotkey_requests) = mpsc::sync_channel(1);
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let paused = Arc::new(AtomicBool::new(false));
         let autostart = Arc::new(AtomicBool::new(autostart));
@@ -175,8 +323,11 @@ impl Ui {
                             popup: None,
                             hud: crate::hud::Hud::new("en").ok(),
                             visible,
-                            hotkey: false,
-                            hud_hotkey: false,
+                            hotkeys: HotkeyState {
+                                bindings: [(mods, key), (hud_mods, hud_key)],
+                                active: [false, false],
+                            },
+                            hotkey_requests,
                             icon_error_reported: false,
                             registered: false,
                             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
@@ -212,8 +363,6 @@ impl Ui {
                             None,
                         );
                         let _ = ChangeWindowMessageFilterEx(hwnd, OPEN_PANEL, MSGFLT_ALLOW, None);
-                        let _ =
-                            ChangeWindowMessageFilterEx(hwnd, STOP_RECORDER, MSGFLT_ALLOW, None);
                         context.icon = NOTIFYICONDATAW {
                             cbSize: size_of::<NOTIFYICONDATAW>() as u32,
                             hWnd: hwnd,
@@ -241,7 +390,7 @@ impl Ui {
                             HOT_KEY_MODIFIERS(mods) | MOD_NOREPEAT,
                             key,
                         ) {
-                            Ok(()) => context.hotkey = true,
+                            Ok(()) => context.hotkeys.active[0] = true,
                             Err(e) => {
                                 let _ = context.sender.try_send(Command::Warning(format!(
                                     "Global hotkey unavailable: {e}"
@@ -256,7 +405,11 @@ impl Ui {
                         )
                         .is_ok()
                         {
-                            context.hud_hotkey = true;
+                            context.hotkeys.active[1] = true;
+                        } else {
+                            let _ = context
+                                .sender
+                                .try_send(Command::Warning("HUD global hotkey unavailable".into()));
                         }
                         let _ = ready_tx.send(Ok(hwnd.0 as usize));
                         let mut message = MSG::default();
@@ -286,6 +439,7 @@ impl Ui {
                 thread: Some(thread),
                 notification,
                 warning,
+                hotkey_sender,
                 paused,
                 autostart,
             },
@@ -302,6 +456,42 @@ impl Ui {
                 LPARAM(0),
             );
         }
+    }
+    pub fn configure_hotkeys(&self, mark: &str, hud: &str) -> Result<()> {
+        let bindings = [parse_hotkey(mark)?, parse_hotkey(hud)?];
+        ensure!(
+            bindings[0] != bindings[1],
+            "Recording and HUD hotkeys must be different"
+        );
+        let (reply, receiver) = mpsc::sync_channel(1);
+        let completion = Arc::new(Mutex::new(HotkeyCompletion::Pending));
+        self.hotkey_sender
+            .try_send(HotkeyRequest {
+                bindings,
+                completion: Arc::clone(&completion),
+                reply,
+            })
+            .context("Hotkey registration request is busy")?;
+        if let Err(error) = unsafe {
+            PostMessageW(
+                Some(HWND(self.hwnd as *mut _)),
+                CONFIGURE_HOTKEYS,
+                WPARAM(0),
+                LPARAM(0),
+            )
+        } {
+            *completion.lock().unwrap_or_else(|p| p.into_inner()) = HotkeyCompletion::Cancelled;
+            return Err(error).context("Tray is unavailable for hotkey registration");
+        }
+        let received = receiver.recv_timeout(std::time::Duration::from_secs(5));
+        let mut completion = completion.lock().unwrap_or_else(|p| p.into_inner());
+        if let HotkeyCompletion::Complete(result) = &*completion {
+            return result.clone().map_err(anyhow::Error::msg);
+        }
+        *completion = HotkeyCompletion::Cancelled;
+        Err(anyhow::anyhow!(
+            "Tray did not acknowledge hotkey registration: {received:?}"
+        ))
     }
     pub fn publish_endpoint(&mut self, config: &Path) -> Result<()> {
         let path = endpoint_path(config);
@@ -463,6 +653,14 @@ fn menu(hwnd: HWND, context: &Context) {
             .config
             .language
             .clone();
+        let program = context
+            .dashboard
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .latest
+            .as_ref()
+            .map(|sample| sample.foreground.program.clone())
+            .unwrap_or_default();
         let text = crate::i18n::Text::new(&language);
         let Ok(menu) = CreatePopupMenu() else {
             return;
@@ -488,6 +686,24 @@ fn menu(hwnd: HWND, context: &Context) {
             let text = wide(label);
             let _ = AppendMenuW(menu, flags, id, PCWSTR(text.as_ptr()));
         }
+        if let Some(program_key) = stutter_watch::game_profile::canonical_program_key(&program) {
+            let display = std::path::Path::new(&program)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or(&program);
+            let heading = wide(&format!("{}: {display}", text.get("game_profile_current")));
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            let _ = AppendMenuW(menu, MF_STRING | MF_DISABLED, 0, PCWSTR(heading.as_ptr()));
+            for (id, key) in [
+                (9, "game_profile_game"),
+                (10, "game_profile_not_game"),
+                (11, "game_profile_automatic"),
+            ] {
+                let label = wide(text.get(key));
+                let _ = AppendMenuW(menu, MF_STRING, id, PCWSTR(label.as_ptr()));
+            }
+            let _ = program_key;
+        }
         let mut point = POINT::default();
         let _ = GetCursorPos(&mut point);
         let _ = SetForegroundWindow(hwnd);
@@ -508,6 +724,20 @@ fn menu(hwnd: HWND, context: &Context) {
             }
             1 => Some(Command::Pause),
             2 => Some(Command::Mark),
+            9 => stutter_watch::game_profile::canonical_program_key(&program).map(|_| {
+                Command::SetGameProfile(
+                    program.clone(),
+                    Some(stutter_watch::game_profile::GameProfile::Game),
+                )
+            }),
+            10 => stutter_watch::game_profile::canonical_program_key(&program).map(|_| {
+                Command::SetGameProfile(
+                    program.clone(),
+                    Some(stutter_watch::game_profile::GameProfile::NotGame),
+                )
+            }),
+            11 => stutter_watch::game_profile::canonical_program_key(&program)
+                .map(|_| Command::SetGameProfile(program.clone(), None)),
             3 => Some(Command::Report),
             4 => Some(Command::OpenLogs),
             5 => Some(Command::Autostart),
@@ -542,6 +772,32 @@ unsafe extern "system" fn window_proc(
                 return LRESULT(0);
             }
             match message {
+                CONFIGURE_HOTKEYS => {
+                    while let Ok(request) = context.hotkey_requests.try_recv() {
+                        if matches!(
+                            *request.completion.lock().unwrap_or_else(|p| p.into_inner()),
+                            HotkeyCompletion::Cancelled
+                        ) {
+                            continue;
+                        }
+                        let previous = context.hotkeys;
+                        let result = rebind_hotkeys(hwnd, &mut context.hotkeys, request.bindings);
+                        let mut completion =
+                            request.completion.lock().unwrap_or_else(|p| p.into_inner());
+                        if matches!(*completion, HotkeyCompletion::Cancelled) {
+                            if result.is_ok()
+                                && let Err(error) =
+                                    rebind_hotkeys(hwnd, &mut context.hotkeys, previous.bindings)
+                            {
+                                let _ = context.sender.try_send(Command::Warning(error));
+                            }
+                        } else {
+                            *completion = HotkeyCompletion::Complete(result);
+                            let _ = request.reply.try_send(());
+                        }
+                    }
+                    return LRESULT(0);
+                }
                 WM_TIMER => {
                     if wparam.0 == 2 {
                         let d = context.dashboard.lock().unwrap_or_else(|p| p.into_inner());
@@ -596,13 +852,13 @@ unsafe extern "system" fn window_proc(
                 }
                 WM_HOTKEY => {
                     if wparam.0 == 2 {
-                        let mut d = context.dashboard.lock().unwrap_or_else(|p| p.into_inner());
-                        d.config.hud.enabled = !d.config.hud.enabled;
-                        if !d.config_path.as_os_str().is_empty() {
-                            let _ = d.config.save(&d.config_path);
-                        }
-                        if let Some(hud) = context.hud.as_mut() {
-                            hud.update(&d);
+                        if let Err(error) = context.sender.try_send(Command::ToggleHud) {
+                            let message = format!("HUD change could not be queued: {error}");
+                            *context
+                                .notification
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner()) = message;
+                            let _ = PostMessageW(Some(hwnd), UPDATE, WPARAM(1), LPARAM(0));
                         }
                         return LRESULT(0);
                     }
@@ -657,6 +913,22 @@ unsafe extern "system" fn window_proc(
                     return LRESULT(0);
                 }
                 UPDATE => {
+                    let visible = context
+                        .dashboard
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .config
+                        .tray;
+                    if context.visible != visible {
+                        if context.visible {
+                            let _ = Shell_NotifyIconW(NIM_DELETE, &context.icon);
+                            context.registered = false;
+                        }
+                        context.visible = visible;
+                        if visible {
+                            update_icon(context, NIM_ADD);
+                        }
+                    }
                     let message = context
                         .notification
                         .lock()
@@ -733,8 +1005,11 @@ unsafe extern "system" fn window_proc(
                     if context.visible {
                         let _ = Shell_NotifyIconW(NIM_DELETE, &context.icon);
                     }
-                    if context.hotkey {
+                    if context.hotkeys.active[0] {
                         let _ = UnregisterHotKey(Some(hwnd), 1);
+                    }
+                    if context.hotkeys.active[1] {
+                        let _ = UnregisterHotKey(Some(hwnd), 2);
                     }
                     PostQuitMessage(0);
                     return LRESULT(0);
@@ -849,3 +1124,71 @@ pub fn open(path: &Path) -> Result<()> {
 }
 
 pub use stutter_watch::hotkey::parse_hotkey;
+
+#[cfg(test)]
+mod hotkey_tests {
+    use super::*;
+    use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+
+    fn run_change(
+        state: &mut HotkeyState,
+        desired: [Binding; 2],
+        external: bool,
+    ) -> (std::result::Result<(), String>, BTreeMap<i32, Binding>) {
+        let mut map = BTreeMap::from([(1, state.bindings[0]), (2, state.bindings[1])]);
+        if external {
+            map.insert(99, desired[1]);
+        }
+        let map = Rc::new(RefCell::new(map));
+        let register_map = Rc::clone(&map);
+        let unregister_map = Rc::clone(&map);
+        let result = rebind_hotkeys_with(
+            state,
+            desired,
+            |id, binding| {
+                let mut map = register_map.borrow_mut();
+                if map.values().any(|value| value == &binding) {
+                    return Err("synthetic conflict".into());
+                }
+                map.insert(id, binding);
+                Ok(())
+            },
+            |id| {
+                unregister_map.borrow_mut().remove(&id);
+                Ok(())
+            },
+        );
+        let snapshot = map.borrow().clone();
+        (result, snapshot)
+    }
+
+    #[test]
+    fn hotkey_swap_releases_both_old_bindings_before_registering() {
+        let mut state = HotkeyState {
+            bindings: [(2, 123), (2, 122)],
+            active: [true, true],
+        };
+        let desired = [state.bindings[1], state.bindings[0]];
+        let (result, map) = run_change(&mut state, desired, false);
+        assert!(result.is_ok());
+        assert_eq!(state.bindings, desired);
+        assert_eq!(map[&1], desired[0]);
+        assert_eq!(map[&2], desired[1]);
+    }
+
+    #[test]
+    fn hotkey_conflict_restores_previous_bindings_and_preserves_external_owner() {
+        let previous = HotkeyState {
+            bindings: [(2, 123), (2, 122)],
+            active: [true, true],
+        };
+        let mut state = previous;
+        let desired = [(2, 121), (2, 120)];
+        let (result, map) = run_change(&mut state, desired, true);
+        assert!(result.unwrap_err().contains("conflict"));
+        assert_eq!(state, previous);
+        assert_eq!(map[&1], previous.bindings[0]);
+        assert_eq!(map[&2], previous.bindings[1]);
+        assert_eq!(map[&99], desired[1]);
+    }
+}

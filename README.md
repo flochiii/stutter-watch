@@ -1,6 +1,6 @@
 <p align="center"><img src="assets/app.svg" width="72" alt="Stutter Watch"></p>
 <h1 align="center">Stutter Watch</h1>
-<p align="center">24/7 stutter flight recorder, hook-free FPS HUD, and frame-time analyzer for Windows, Linux, and Android. Native Rust, zero telemetry.</p>
+<p align="center">24/7 stutter flight recorder, FPS HUD, and frame-time analyzer for Windows, Linux, and Android. Native Rust; recordings stay on your device.</p>
 
 <p align="center">
   <a href="https://github.com/flochiii/stutter-watch/actions/workflows/ci.yml"><img src="https://github.com/flochiii/stutter-watch/actions/workflows/ci.yml/badge.svg?branch=main" alt="Windows CI"></a>
@@ -68,12 +68,12 @@ Privacy: window titles, usernames & local paths omitted.
 ## Trust, Compatibility &amp; Verification
 
 > [!IMPORTANT]
-> **Read-only OS APIs — no DLL injection:** Stutter Watch uses strictly standard OS telemetry and windowing APIs (Windows ETW / PDH / Win32 layered overlay, Linux `procfs` / PSI / `sysfs`, Android FrameTimeline / Perfetto). It never injects DLLs into games, hooks DirectX/Vulkan/OpenGL, reads game memory, or installs third-party kernel drivers.
+> **No game injection:** Stutter Watch collects through OS APIs (Windows ETW / PDH / Win32 overlay, Linux `procfs` / PSI / `sysfs`, Android FrameTimeline / Perfetto). It does not inject DLLs into games, hook rendering APIs, read game memory, or install third-party kernel drivers. Anti-cheat products and game policies vary; this design does not certify compatibility with every game.
 
 - **No Electron or WebView2:** Native binaries with minimal background footprint. Closing the window keeps recording in the tray; **Quit** stops the application.
 - **Privileges explained:** General telemetry runs as a standard user. Run as Administrator (or join `Performance Log Users`) on Windows only when you want kernel-level ETW providers (DPC/ISR `.sys` attribution and cross-process frame pacing). On Android, **Shizuku** unlocks deeper FrameTimeline/Perfetto telemetry without root.
-- **Zero telemetry:** Recordings, profiles, and configs stay strictly on your device. Optional update checks only query public GitHub Releases metadata when enabled.
-- **Windows SmartScreen:** Community builds are not EV code-signed, so Windows may show *"Windows protected your PC"* on first launch. Click **More info → Run anyway**, or verify every release against `SHA256SUMS.txt` and GitHub build provenance:
+- **Local data:** Recordings, profiles, and configs stay on your device. There are no analytics or automatic recording uploads. When enabled, update checks contact GitHub for public release metadata.
+- **Windows SmartScreen:** Windows builds are currently unsigned with Authenticode, so SmartScreen may warn on first launch. GitHub provenance and checksums are available only where listed on the release page; a checksum by itself does not authenticate its publisher. Review the release's verification instructions before running a download.
 
 ```sh
 gh attestation verify PACKAGE --repo flochiii/stutter-watch
@@ -120,8 +120,8 @@ cargo build --locked --release
 <details>
 <summary><strong>FAQ</strong></summary>
 
-- **Why does the HUD update at ~60 Hz when my game runs at 240 FPS?** The overlay *repaints* at ~60 Hz to keep compositor overhead near zero, while the ETW collector still records individual frame timestamps accurately at 240+ FPS.
-- **Does the HUD work in Exclusive Fullscreen?** Legacy Exclusive Fullscreen may hide external OS layered windows; use Borderless Windowed mode for HUD visibility. Background flight recording works in all display modes.
+- **Why does the HUD update at ~60 Hz when my game runs at 240 FPS?** The overlay redraws on its own display schedule; recorded frame events use their source timestamps. HUD refresh and collection cadence are separate. CPU and compositor cost depend on the system and have not been assigned a universal budget.
+- **Why is the HUD not visible in a game?** Visibility depends on the window mode, operating system, and compositor. Borderless Windowed mode can help when an overlay is hidden. HUD visibility alone does not identify the cause; recording can continue while the HUD is hidden.
 - **Can I import existing captures?** Yes — import **PresentMon** and **MangoHud** CSV logs directly into **Analysis** for side-by-side before/after comparisons.
 
 </details>

@@ -4,6 +4,7 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.OutputStream
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -13,6 +14,7 @@ import java.util.zip.GZIPOutputStream
 
 /** One bounded, app-UID analysis process at a time. Recording never waits for analysis. */
 object TraceArchive {
+    const val PAGE_SIZE = 128
     private class DeferredAnalysis : Exception()
     private fun canAnalyze(context: Context): Boolean {
         val memory=android.app.ActivityManager.MemoryInfo()
@@ -31,7 +33,7 @@ object TraceArchive {
     data class Usage(val ordinary: Long, val protected: Long)
     fun usage(context: Context): Usage {
         var ordinary=0L;var protected=0L
-        context.filesDir.resolve("traces").listFiles().orEmpty().filter { it.isFile }.forEach { file ->
+        context.filesDir.resolve("traces").listFiles().orEmpty().filter { regular(it) }.forEach { file ->
             if(isProtected(file)) protected+=file.length()
             else ordinary+=file.length()
         }
@@ -40,7 +42,49 @@ object TraceArchive {
     private val worker = Executors.newSingleThreadExecutor()
     private val pending = ConcurrentHashMap.newKeySet<String>()
     fun busy(file: File) = pending.contains(file.absolutePath.removeSuffix(".gz"))
-    fun isProtected(file: File) = file.name.contains("-protected") || File(base(file)+".protected").exists()
+    fun isProtected(file: File) = File(base(file)+".protected").exists() ||
+        (file.name.contains("-protected") && !File(base(file)+".unprotected").exists())
+    private fun regular(file: File) = file.isFile && !java.nio.file.Files.isSymbolicLink(file.toPath())
+    @Synchronized internal fun markProtection(file: File, protected: Boolean) {
+        val marker = File(base(file) + if (protected) ".protected" else ".unprotected")
+        check(marker.createNewFile() || regular(marker)) { "Cannot save trace protection" }
+        val opposite = File(base(file) + if (protected) ".unprotected" else ".protected")
+        check(!opposite.exists() || opposite.delete()) { "Cannot change trace protection" }
+    }
+    @Synchronized fun traceFile(context: Context, id: String): File {
+        require(id.matches(Regex("trace-[0-9]+(-protected)?\\.perfetto-trace\\.meta\\.json"))) { "Invalid trace ID" }
+        val root = context.filesDir.resolve("traces")
+        check(!java.nio.file.Files.isSymbolicLink(root.toPath())) { "Trace directory cannot be a link" }
+        val meta = root.resolve(id)
+        check(regular(meta) && meta.length() <= 256 * 1024) { "Trace metadata unavailable" }
+        val raw = File(meta.path.removeSuffix(".meta.json"))
+        check(!busy(raw) && raw.absolutePath !in active) { "Trace is still being processed" }
+        return listOf(File(raw.path + ".gz"), raw).firstOrNull { regular(it) }
+            ?: error("Trace file unavailable")
+    }
+    /** Serialize the full read with deletion and rotation, which also use this monitor. */
+    @Synchronized fun copyTrace(context: Context, id: String, output: OutputStream) {
+        traceFile(context, id).inputStream().use { it.copyTo(output) }
+    }
+    @Synchronized fun setProtection(context: Context, id: String, protected: Boolean) {
+        val file = traceFile(context, id)
+        markProtection(file, protected)
+        val meta = context.filesDir.resolve("traces").resolve(id)
+        val value = JSONObject(meta.readText()).put("protected", protected)
+        write(meta, value)
+        if (protected) protectDerived(context, value)
+        // Derived captures have their own library protection and deletion controls.
+        refresh(context)
+    }
+    @Synchronized fun deleteTrace(context: Context, id: String) {
+        val file = traceFile(context, id)
+        val path = base(file)
+        val files = listOf(File(path), File(path + ".gz"), File(path + ".meta.json"),
+            File(path + ".protected"), File(path + ".unprotected"), File(path + ".gzip.tmp"), File(path + ".meta.json.tmp"))
+        check(files.none { java.nio.file.Files.isSymbolicLink(it.toPath()) }) { "Trace was replaced by a link" }
+        files.forEach { check(!it.exists() || it.delete()) { "Cannot remove trace file ${it.name}" } }
+        refresh(context)
+    }
     fun bootCount(context: Context)=runCatching { android.provider.Settings.Global.getInt(context.contentResolver,android.provider.Settings.Global.BOOT_COUNT,-1) }.getOrDefault(-1)
     @Synchronized fun protectRecent(context: Context, fromMs: Long, untilMs: Long) {
         val root=context.filesDir.resolve("traces")
@@ -61,7 +105,7 @@ object TraceArchive {
         refresh(context)
     }
     @Synchronized fun enqueue(context: Context, file: File) {
-        if(!file.isFile) return
+        if(!regular(file)) return
         val key = file.absolutePath.removeSuffix(".gz")
         if (!pending.add(key)) return
         worker.execute {
@@ -106,15 +150,18 @@ object TraceArchive {
         return bytes to hash.digest()
     }
     internal fun compress(file: File): File {
+        check(regular(file)) { "Trace cannot be a link" }
         check(file.length() in 1..17L * 1024 * 1024) { "Invalid trace size" }
         val destination = File(file.path + ".gz")
         val temporary = File(file.path + ".gzip.tmp")
         val original = digest(file, false)
+        check(temporary.createNewFile()) { "Compression temporary already exists" }
         try {
             GZIPOutputStream(temporary.outputStream()).use { output -> file.inputStream().use { it.copyTo(output) } }
             val restored = digest(temporary, true)
             check(original.first == restored.first && original.second.contentEquals(restored.second)) { "Trace verification failed" }
             if (destination.exists()) {
+                check(regular(destination)) { "Archive cannot be a link" }
                 val existing = digest(destination, true)
                 check(original.first == existing.first && original.second.contentEquals(existing.second)) { "Archive collision" }
             } else check(temporary.renameTo(destination)) { "Cannot save compressed trace" }
@@ -169,11 +216,14 @@ object TraceArchive {
                 .put("duration_ms",ms).put("completeness",if(complete) "complete" else "partial").put("sampling","per_frame"))
         }
         // A separate derived file carries observations; the archived source is never rewritten.
-        val derived=context.filesDir.resolve("recordings").apply {mkdirs()}.resolve(file.name.removeSuffix(".gz")+".frames.json")
-        derived.writeText(JSONObject().put("observations",observations).put("source_file",file.name).put("complete",complete).toString())
-        val imported=try {NativeCore.workbench(context,"import_frames",JSONObject().put("path",derived.name).put("target",selections.first().packageName)
+        val imported=OwnedImport.create(context.filesDir.resolve("recordings"), "frames.json").use { owned ->
+            val derived = owned.file
+            check(derived.parentFile!!.usableSpace > OwnedImport.RESERVE + 32L * 1024 * 1024) { "Analysis would consume the recording disk reserve" }
+            derived.writeText(JSONObject().put("observations",observations).put("source_file",file.name).put("complete",complete).toString())
+            NativeCore.workbench(context,"import_frames",JSONObject().put("path",derived.name).put("name",file.name.removeSuffix(".gz")).put("target",selections.first().packageName)
             .put("start_ms",meta.optLong("start_ms")).put("complete",complete).put("hardware",meta.optString("hardware"))
-            .put("os",meta.optString("os")).put("power_mode",meta.optString("power_mode")).put("protected",meta.optBoolean("protected")))} finally {derived.delete()}
+            .put("os",meta.optString("os")).put("power_mode",meta.optString("power_mode")).put("protected",meta.optBoolean("protected")))
+        }
         return output.put("frames",bounded.length()).put("available",true).put("complete",complete)
             .put("app_jank",app).put("surfaceflinger_jank",sf).put("unknown_jank",unknown).put("late",janky)
             .put("max_frame_ms",maximum ?: JSONObject.NULL).put("source","android_frametimeline").put("kind","work_duration")
@@ -182,10 +232,10 @@ object TraceArchive {
     }
     private fun protectDerived(context:Context,meta:JSONObject) {
         val name=meta.optJSONObject("analysis")?.optString("derived_file").orEmpty()
-        if(!name.matches(Regex("stutter-trace-[A-Za-z0-9._-]+\\.jsonl\\.lz4"))) return
+        if(!name.matches(Regex("stutter-(trace-[A-Za-z0-9._-]+|sw-import-[0-9a-f-]{36})\\.jsonl\\.lz4"))) return
         val root=context.filesDir.resolve("recordings")
         val source=root.resolve(name)
-        if(source.isFile) {
+        if(regular(source)) {
             val destination=root.resolve("protected").apply {mkdirs()}.resolve(name)
             if(!destination.exists()) source.renameTo(destination)
         }
@@ -218,21 +268,25 @@ object TraceArchive {
             stdout.cancel(true); stderr.cancel(true); readers.shutdownNow()
         }
     }
-    fun refresh(context: Context) {
+    @Synchronized fun refresh(context: Context, requestedOffset: Int = MonitorRuntime.view.value.traceOffset) {
         val root = context.filesDir.resolve("traces")
-        val rows = root.listFiles().orEmpty().filter { it.name.endsWith(".meta.json") }
-            .sortedByDescending { it.name }.take(256).mapNotNull { file ->
+        val files = root.listFiles().orEmpty().filter { regular(it) && it.name.endsWith(".meta.json") && it.length() <= 256 * 1024 }
+            .sortedByDescending { it.name }
+        val offset = requestedOffset.coerceIn(0, ((files.size - 1).coerceAtLeast(0) / PAGE_SIZE) * PAGE_SIZE)
+        val rows = files.drop(offset).take(PAGE_SIZE).mapNotNull { file ->
                 runCatching {
                     JSONObject(file.readText()).put("id", file.name)
-                        .also { if(File(file.path.removeSuffix(".meta.json")+".protected").exists()) it.put("protected",true) }
+                        .put("protected",isProtected(File(file.path.removeSuffix(".meta.json"))))
                         .also { row ->row.optJSONObject("analysis")?.let {analysis ->if(!analysis.has("selection")) analysis.put("available",false).put("reason","trace_target_unavailable")} }
                         .put("timestamp", file.name.removePrefix("trace-").substringBefore('-').substringBefore('.').toLongOrNull() ?: 0)
                 }.getOrNull()
             }
         val usage=usage(context)
-        MonitorRuntime.update { it.copy(traces = JSONArray(rows),traceOrdinaryBytes=usage.ordinary,traceProtectedBytes=usage.protected) }
+        MonitorRuntime.update { it.copy(traces = JSONArray(rows),traceOrdinaryBytes=usage.ordinary,traceProtectedBytes=usage.protected,traceOffset=offset,traceTotal=files.size) }
     }
     fun recover(context: Context) {
+        OwnedImport.recover(context.filesDir.resolve("recordings"))
+        recoverTemporaries(context.filesDir.resolve("traces"))
         recoverInterrupted(context)
         maintain(context)
         refresh(context)
@@ -252,12 +306,15 @@ object TraceArchive {
     }
     @Synchronized internal fun rotate(root: File, limit: Long, cutoff: Long) {
         var kept=0L
-        root.listFiles().orEmpty().filter { it.name.startsWith("trace-") && (it.name.endsWith(".perfetto-trace") || it.name.endsWith(".perfetto-trace.gz")) }
+        root.listFiles().orEmpty().filter { regular(it) && it.name.matches(Regex("trace-[0-9]+(-protected)?\\.perfetto-trace(\\.gz)?")) }
             .sortedByDescending {it.lastModified()}.forEach { file ->
                 if(isProtected(file) || busy(file)) return@forEach
                 val bytes=file.length()
                 if(file.lastModified()<cutoff || bytes>limit-kept) {
-                    if(file.delete()) File(file.path.removeSuffix(".gz")+".meta.json").delete()
+                    if(file.delete()) {
+                        File(file.path.removeSuffix(".gz")+".meta.json").delete()
+                        File(file.path.removeSuffix(".gz")+".unprotected").delete()
+                    }
                 } else kept+=bytes
             }
     }
@@ -273,18 +330,33 @@ object TraceArchive {
     }
     fun recoverInterrupted(context: Context) {
         val root=context.filesDir.resolve("traces")
-        root.listFiles().orEmpty().filter {it.name.matches(Regex("trace-[0-9]+\\.partial")) && it.absolutePath !in active && System.currentTimeMillis()-it.lastModified()>=10_000}.forEach { partial ->
-            if(partial.length()==0L) { partial.delete();return@forEach }
-            if(partial.length()>17L*1024*1024) return@forEach
+        root.listFiles().orEmpty().filter {regular(it) && it.name.matches(Regex("trace-[0-9]+\\.partial")) && it.absolutePath !in active && System.currentTimeMillis()-it.lastModified()>=10_000}.forEach { partial ->
+            if(partial.length()==0L && !isProtected(partial)) { partial.delete();return@forEach }
             val destination=File(base(partial))
             if(!destination.exists() && partial.renameTo(destination)) {
                 val meta=JSONObject().put("complete",false).put("protected",isProtected(destination))
                     .put("window_complete",false).put("bytes",destination.length()).put("source","interrupted")
                     .put("start_ms",partial.name.removePrefix("trace-").substringBefore('.').toLongOrNull() ?: 0)
                     .put("end_ms",destination.lastModified())
+                if(destination.length() !in 1..17L*1024*1024) meta.put("analysis_state","trace_error").put("analysis_error","Invalid trace size")
                 write(File(destination.path+".meta.json"),meta)
-                enqueue(context.applicationContext,destination)
+                if(destination.length() in 1..17L*1024*1024) enqueue(context.applicationContext,destination)
             }
         }
+    }
+    /** Only reserved temporary siblings of an established app-owned trace qualify. */
+    @Synchronized internal fun recoverTemporaries(root: File, now: Long = System.currentTimeMillis()) {
+        root.listFiles().orEmpty().filter { regular(it) && now - it.lastModified() >= 86_400_000 }
+            .forEach { temporary ->
+                val rawName = temporary.name.removeSuffix(".gzip.tmp").removeSuffix(".meta.json.tmp")
+                if (rawName == temporary.name || !rawName.matches(Regex("trace-[0-9]+(-protected)?\\.perfetto-trace"))) return@forEach
+                val raw = root.resolve(rawName)
+                if (busy(raw) || raw.absolutePath in active) return@forEach
+                val metadata = root.resolve("$rawName.meta.json")
+                if (!regular(metadata) || metadata.length() > 256 * 1024 || (!regular(raw) && !regular(root.resolve("$rawName.gz")))) return@forEach
+                val owner = runCatching { JSONObject(metadata.readText()) }.getOrNull() ?: return@forEach
+                if (owner.optInt("schema_version") < 2 && owner.optString("source") != "interrupted") return@forEach
+                check(temporary.delete()) { "Cannot remove abandoned trace temporary" }
+            }
     }
 }

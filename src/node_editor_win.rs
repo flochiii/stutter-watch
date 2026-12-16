@@ -1,21 +1,24 @@
 //! Interactive Win32 GDI Node Graph Builder for wiring HUD metrics to HUD graphs.
 use crate::{
     collectors::pdh::wide,
-    config::{HudGraphConfig, HudGraphStyle, HudMetric},
+    config::{HudGraphConfig, HudGraphEdit, HudGraphStyle, HudMetric},
     dashboard::Dashboard,
     i18n::Text,
     theme::{self, Theme},
 };
 use anyhow::Result;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc::SyncSender};
 use windows::{
     Win32::{
         Foundation::*,
         Graphics::Gdi::*,
         System::LibraryLoader::GetModuleHandleW,
         UI::{
+            Controls::SetScrollInfo,
             HiDpi::GetDpiForWindow,
-            Input::KeyboardAndMouse::{ReleaseCapture, SetCapture},
+            Input::KeyboardAndMouse::{
+                ReleaseCapture, SetCapture, VK_END, VK_HOME, VK_NEXT, VK_PRIOR,
+            },
             WindowsAndMessaging::*,
         },
     },
@@ -33,6 +36,12 @@ const SERIES_COLORS: [COLORREF; 6] = [
 
 struct NodeState {
     shared: Arc<Mutex<Dashboard>>,
+    sender: SyncSender<crate::tray::Command>,
+    graph_ids: Vec<String>,
+    last_graphs: Vec<HudGraphConfig>,
+    scroll: i32,
+    scroll_to_end: bool,
+    error: String,
     text: Text,
     theme: Theme,
     font: HFONT,
@@ -55,7 +64,11 @@ impl Drop for NodeState {
     }
 }
 
-pub fn open(owner: HWND, shared: Arc<Mutex<Dashboard>>) -> Result<HWND> {
+pub fn open(
+    owner: HWND,
+    shared: Arc<Mutex<Dashboard>>,
+    sender: SyncSender<crate::tray::Command>,
+) -> Result<HWND> {
     unsafe {
         let instance = HINSTANCE(GetModuleHandleW(None)?.0);
         let class = w!("stutter-watch-nodes");
@@ -79,6 +92,12 @@ pub fn open(owner: HWND, shared: Arc<Mutex<Dashboard>>) -> Result<HWND> {
         let title = wide(text.get("hud_node_editor"));
         let state = Box::new(NodeState {
             shared,
+            sender,
+            graph_ids: Vec::new(),
+            last_graphs: Vec::new(),
+            scroll: 0,
+            scroll_to_end: false,
+            error: String::new(),
             text,
             theme: Theme::new(),
             font,
@@ -97,7 +116,7 @@ pub fn open(owner: HWND, shared: Arc<Mutex<Dashboard>>) -> Result<HWND> {
             WINDOW_EX_STYLE::default(),
             class,
             PCWSTR(title.as_ptr()),
-            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_VSCROLL,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             760 * dpi / 96,
@@ -109,17 +128,57 @@ pub fn open(owner: HWND, shared: Arc<Mutex<Dashboard>>) -> Result<HWND> {
         )?;
         (*raw).theme.titlebar(hwnd);
         theme::window_icon(hwnd);
+        SetTimer(Some(hwnd), 1, 100, None);
         let _ = InvalidateRect(Some(hwnd), None, true);
         Ok(hwnd)
     }
 }
 
-fn save_graphs(shared: &Arc<Mutex<Dashboard>>, mut f: impl FnMut(&mut Vec<HudGraphConfig>)) {
-    let mut d = shared.lock().unwrap_or_else(|p| p.into_inner());
-    f(&mut d.config.hud.graphs);
-    if !d.config_path.as_os_str().is_empty() {
-        let _ = d.config.save(&d.config_path);
+fn submit_edit(s: &mut NodeState, edit: HudGraphEdit) {
+    s.error = s
+        .sender
+        .try_send(crate::tray::Command::EditGraph(edit))
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default();
+}
+
+fn scroll_bounds(dpi: i32, height: i32, graph_count: usize) -> (i32, i32, i32) {
+    let top = 48 * dpi / 96;
+    let extent = ((HudMetric::ALL.len() as i32 * 30).max(graph_count as i32 * 72) + 14) * dpi / 96;
+    let page = (height - top).max(1);
+    (top, extent, (extent - page).max(0))
+}
+
+unsafe fn update_scroll(hwnd: HWND, s: &mut NodeState, graph_count: usize) {
+    unsafe {
+        let mut client = RECT::default();
+        let _ = GetClientRect(hwnd, &mut client);
+        let (top, extent, maximum) = scroll_bounds(s.dpi, client.bottom, graph_count);
+        if s.scroll_to_end {
+            s.scroll = maximum;
+            s.scroll_to_end = false;
+        }
+        s.scroll = s.scroll.clamp(0, maximum);
+        let info = SCROLLINFO {
+            cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
+            fMask: SIF_RANGE | SIF_PAGE | SIF_POS | SIF_DISABLENOSCROLL,
+            nMin: 0,
+            nMax: extent - 1,
+            nPage: (client.bottom - top).max(1) as u32,
+            nPos: s.scroll,
+            ..Default::default()
+        };
+        SetScrollInfo(hwnd, SB_VERT, &info, true);
     }
+}
+
+unsafe fn content_hit(hwnd: HWND, dpi: i32, y: i32) -> bool {
+    let mut client = RECT::default();
+    unsafe {
+        let _ = GetClientRect(hwnd, &mut client);
+    }
+    y >= 48 * dpi / 96 && y < client.bottom
 }
 
 fn pt_in(r: RECT, x: i32, y: i32) -> bool {
@@ -168,7 +227,21 @@ unsafe fn paint_nodes(hwnd: HWND, s: &mut NodeState) {
 
         let k = s.dpi as f64 / 96.0;
         let pad = (14.0 * k) as i32;
-        draw_label(mem, pad, pad, s.text.get("hud_node_hint"), theme::MUTED);
+        draw_label(
+            mem,
+            pad,
+            pad,
+            if s.error.is_empty() {
+                s.text.get("hud_node_hint")
+            } else {
+                &s.error
+            },
+            if s.error.is_empty() {
+                theme::MUTED
+            } else {
+                theme::DANGER
+            },
+        );
 
         let add_w = (145.0 * k) as i32;
         let add_h = (28.0 * k) as i32;
@@ -196,6 +269,9 @@ unsafe fn paint_nodes(hwnd: HWND, s: &mut NodeState) {
             .graphs
             .clone();
 
+        update_scroll(hwnd, s, graphs.len());
+        s.graph_ids = graphs.iter().map(|graph| graph.id.clone()).collect();
+        s.last_graphs.clone_from(&graphs);
         s.metric_rects.clear();
         s.graph_rects.clear();
         s.chip_rects.clear();
@@ -204,12 +280,13 @@ unsafe fn paint_nodes(hwnd: HWND, s: &mut NodeState) {
         let left_w = (190.0 * k) as i32;
         let row_h = (26.0 * k) as i32;
         let top_y = (48.0 * k) as i32;
+        IntersectClipRect(mem, 0, top_y, w, h);
         for (i, &m) in HudMetric::ALL.iter().enumerate() {
             let r = RECT {
                 left: left_x,
-                top: top_y + i as i32 * (row_h + (4.0 * k) as i32),
+                top: top_y + i as i32 * (row_h + (4.0 * k) as i32) - s.scroll,
                 right: left_x + left_w,
-                bottom: top_y + i as i32 * (row_h + (4.0 * k) as i32) + row_h,
+                bottom: top_y + i as i32 * (row_h + (4.0 * k) as i32) + row_h - s.scroll,
             };
             let selected = s.selected_metric == Some(m) || s.dragging_metric == Some(m);
             draw_box(
@@ -238,7 +315,7 @@ unsafe fn paint_nodes(hwnd: HWND, s: &mut NodeState) {
 
         let right_x = (w - pad - (260.0 * k) as i32).max(left_x + left_w + (80.0 * k) as i32);
         let right_w = (w - pad - right_x).max(160);
-        let mut gy = top_y;
+        let mut gy = top_y - s.scroll;
         for (gi, g) in graphs.iter().enumerate() {
             let card_h = (64.0 * k) as i32;
             let card = RECT {
@@ -387,6 +464,74 @@ unsafe extern "system" fn node_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: LP
         let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut NodeState;
         if let Some(s) = ptr.as_mut() {
             match message {
+                WM_GETMINMAXINFO => {
+                    let limits = &mut *(lp.0 as *mut MINMAXINFO);
+                    limits.ptMinTrackSize = POINT {
+                        x: 520 * s.dpi / 96,
+                        y: 260 * s.dpi / 96,
+                    };
+                    return LRESULT(0);
+                }
+                WM_TIMER => {
+                    let count = {
+                        let d = s.shared.lock().unwrap_or_else(|p| p.into_inner());
+                        (d.config.hud.graphs != s.last_graphs).then_some(d.config.hud.graphs.len())
+                    };
+                    if let Some(count) = count {
+                        update_scroll(hwnd, s, count);
+                        let _ = InvalidateRect(Some(hwnd), None, false);
+                    }
+                    return LRESULT(0);
+                }
+                WM_SIZE => {
+                    update_scroll(hwnd, s, s.graph_ids.len());
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                    return LRESULT(0);
+                }
+                WM_VSCROLL | WM_MOUSEWHEEL | WM_KEYDOWN => {
+                    let mut client = RECT::default();
+                    let _ = GetClientRect(hwnd, &mut client);
+                    let (_, _, maximum) = scroll_bounds(s.dpi, client.bottom, s.graph_ids.len());
+                    let line = 30 * s.dpi / 96;
+                    let page = (client.bottom - 48 * s.dpi / 96).max(line);
+                    if message == WM_MOUSEWHEEL {
+                        s.scroll -= ((wp.0 >> 16) as u16 as i16 as i32) * line * 3 / 120;
+                    } else if message == WM_KEYDOWN {
+                        match wp.0 as u16 {
+                            key if key == VK_HOME.0 => s.scroll = 0,
+                            key if key == VK_END.0 => s.scroll = maximum,
+                            key if key == VK_PRIOR.0 => s.scroll -= page,
+                            key if key == VK_NEXT.0 => s.scroll += page,
+                            _ => return DefWindowProcW(hwnd, message, wp, lp),
+                        }
+                    } else {
+                        match wp.0 as u32 & 0xffff {
+                            value if value == SB_LINEUP.0 as u32 => s.scroll -= line,
+                            value if value == SB_LINEDOWN.0 as u32 => s.scroll += line,
+                            value if value == SB_PAGEUP.0 as u32 => s.scroll -= page,
+                            value if value == SB_PAGEDOWN.0 as u32 => s.scroll += page,
+                            value if value == SB_TOP.0 as u32 => s.scroll = 0,
+                            value if value == SB_BOTTOM.0 as u32 => s.scroll = maximum,
+                            value
+                                if value == SB_THUMBTRACK.0 as u32
+                                    || value == SB_THUMBPOSITION.0 as u32 =>
+                            {
+                                let mut info = SCROLLINFO {
+                                    cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
+                                    fMask: SIF_TRACKPOS,
+                                    ..Default::default()
+                                };
+                                let _ = GetScrollInfo(hwnd, SB_VERT, &mut info);
+                                s.scroll = info.nTrackPos;
+                            }
+                            _ => (),
+                        }
+                    }
+                    s.scroll = s.scroll.clamp(0, maximum);
+                    update_scroll(hwnd, s, s.graph_ids.len());
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                    return LRESULT(0);
+                }
                 WM_PAINT => {
                     paint_nodes(hwnd, s);
                     return LRESULT(0);
@@ -395,62 +540,44 @@ unsafe extern "system" fn node_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: LP
                     let x = (lp.0 & 0xffff) as i16 as i32;
                     let y = ((lp.0 >> 16) & 0xffff) as i16 as i32;
                     if pt_in(s.add_rect, x, y) {
-                        save_graphs(&s.shared, |gs| {
-                            if gs.len() < 16 {
-                                gs.push(HudGraphConfig {
-                                    id: format!("g{}", gs.len() + 1),
-                                    style: HudGraphStyle::Line,
-                                    metrics: Vec::new(),
-                                });
-                            }
-                        });
+                        s.scroll_to_end = true;
+                        submit_edit(s, HudGraphEdit::Add);
                         let _ = InvalidateRect(Some(hwnd), None, false);
                         return LRESULT(0);
                     }
-                    for &(gi, m, r) in &s.chip_rects {
+                    if !content_hit(hwnd, s.dpi, y) {
+                        return LRESULT(0);
+                    }
+                    for (gi, m, r) in s.chip_rects.clone() {
                         if pt_in(r, x, y) {
-                            save_graphs(&s.shared, |gs| {
-                                if let Some(g) = gs.get_mut(gi) {
-                                    g.metrics.retain(|x| *x != m);
-                                }
-                            });
+                            if let Some(id) = s.graph_ids.get(gi).cloned() {
+                                submit_edit(s, HudGraphEdit::RemoveMetric(id, m));
+                            }
                             let _ = InvalidateRect(Some(hwnd), None, false);
                             return LRESULT(0);
                         }
                     }
-                    for &(gi, card, style_r, del_r) in &s.graph_rects {
+                    for (gi, card, style_r, del_r) in s.graph_rects.clone() {
                         if pt_in(del_r, x, y) {
-                            save_graphs(&s.shared, |gs| {
-                                if gi < gs.len() {
-                                    gs.remove(gi);
-                                }
-                            });
+                            if let Some(id) = s.graph_ids.get(gi).cloned() {
+                                submit_edit(s, HudGraphEdit::Remove(id));
+                            }
                             let _ = InvalidateRect(Some(hwnd), None, false);
                             return LRESULT(0);
                         }
                         if pt_in(style_r, x, y) {
-                            save_graphs(&s.shared, |gs| {
-                                if let Some(g) = gs.get_mut(gi) {
-                                    g.style = match g.style {
-                                        HudGraphStyle::Line => HudGraphStyle::Area,
-                                        HudGraphStyle::Area => HudGraphStyle::Bars,
-                                        HudGraphStyle::Bars => HudGraphStyle::Line,
-                                    };
-                                }
-                            });
+                            if let Some(id) = s.graph_ids.get(gi).cloned() {
+                                submit_edit(s, HudGraphEdit::CycleStyle(id));
+                            }
                             let _ = InvalidateRect(Some(hwnd), None, false);
                             return LRESULT(0);
                         }
                         if pt_in(card, x, y)
                             && let Some(m) = s.selected_metric.take()
                         {
-                            save_graphs(&s.shared, |gs| {
-                                if let Some(g) = gs.get_mut(gi)
-                                    && !g.metrics.contains(&m)
-                                {
-                                    g.metrics.push(m);
-                                }
-                            });
+                            if let Some(id) = s.graph_ids.get(gi).cloned() {
+                                submit_edit(s, HudGraphEdit::AddMetric(id, m));
+                            }
                             let _ = InvalidateRect(Some(hwnd), None, false);
                             return LRESULT(0);
                         }
@@ -482,15 +609,11 @@ unsafe extern "system" fn node_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: LP
                     let y = ((lp.0 >> 16) & 0xffff) as i16 as i32;
                     let _ = ReleaseCapture();
                     if let Some(m) = s.dragging_metric.take() {
-                        for &(gi, card, _, _) in &s.graph_rects {
-                            if pt_in(card, x, y) {
-                                save_graphs(&s.shared, |gs| {
-                                    if let Some(g) = gs.get_mut(gi)
-                                        && !g.metrics.contains(&m)
-                                    {
-                                        g.metrics.push(m);
-                                    }
-                                });
+                        for (gi, card, _, _) in s.graph_rects.clone() {
+                            if content_hit(hwnd, s.dpi, y) && pt_in(card, x, y) {
+                                if let Some(id) = s.graph_ids.get(gi).cloned() {
+                                    submit_edit(s, HudGraphEdit::AddMetric(id, m));
+                                }
                                 s.selected_metric = None;
                                 break;
                             }
@@ -500,6 +623,7 @@ unsafe extern "system" fn node_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: LP
                     return LRESULT(0);
                 }
                 WM_NCDESTROY => {
+                    let _ = KillTimer(Some(hwnd), 1);
                     drop(Box::from_raw(ptr));
                     SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                     return LRESULT(0);
@@ -508,5 +632,62 @@ unsafe extern "system" fn node_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: LP
             }
         }
         DefWindowProcW(hwnd, message, wp, lp)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Graphics::Gdi::UpdateWindow;
+
+    #[test]
+    fn sixteen_graphs_are_reachable_with_native_scrollbar_and_keyboard() {
+        let mut config = crate::config::Config::default();
+        config.hud.graphs = (0..16)
+            .map(|index| HudGraphConfig {
+                id: format!("g{index}"),
+                style: HudGraphStyle::Line,
+                metrics: vec![HudMetric::Fps],
+            })
+            .collect();
+        let shared = Arc::new(Mutex::new(Dashboard::new(&config)));
+        let (sender, _receiver) = std::sync::mpsc::sync_channel(64);
+        let hwnd = open(HWND::default(), shared, sender).unwrap();
+        struct Guard(HWND);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                unsafe {
+                    let _ = DestroyWindow(self.0);
+                }
+            }
+        }
+        let _guard = Guard(hwnd);
+        unsafe {
+            let _ = UpdateWindow(hwnd);
+            SendMessageW(
+                hwnd,
+                WM_VSCROLL,
+                Some(WPARAM(SB_BOTTOM.0 as usize)),
+                Some(LPARAM(0)),
+            );
+            let _ = UpdateWindow(hwnd);
+            let state = &*(GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const NodeState);
+            let mut client = RECT::default();
+            GetClientRect(hwnd, &mut client).unwrap();
+            let (top, _, maximum) = scroll_bounds(state.dpi, client.bottom, 16);
+            assert_eq!(state.scroll, maximum);
+            let last = state.graph_rects.last().unwrap().1;
+            assert!(last.bottom <= client.bottom && last.bottom > top);
+            SendMessageW(
+                hwnd,
+                WM_KEYDOWN,
+                Some(WPARAM(VK_HOME.0 as usize)),
+                Some(LPARAM(0)),
+            );
+            let _ = UpdateWindow(hwnd);
+            let state = &*(GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const NodeState);
+            assert_eq!(state.scroll, 0);
+            assert_eq!(state.graph_rects[0].1.top, top);
+        }
     }
 }

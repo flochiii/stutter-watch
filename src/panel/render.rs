@@ -4,6 +4,7 @@ pub(super) fn save_incident_png(
     owner: usize,
     default_name: String,
     png_bytes: Vec<u8>,
+    export_root: PathBuf,
 ) -> Result<Option<PathBuf>> {
     use windows::Win32::{System::Com::*, UI::Shell::*};
     unsafe {
@@ -37,6 +38,7 @@ pub(super) fn save_incident_png(
         let path = raw.to_string();
         CoTaskMemFree(Some(raw.0.cast()));
         let path = PathBuf::from(path?);
+        stutter_watch::workflow::preserve_destination(&export_root, &path)?;
         std::fs::write(&path, png_bytes)?;
         Ok(Some(path))
     }

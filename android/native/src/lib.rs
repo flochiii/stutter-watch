@@ -8,9 +8,30 @@ use std::sync::{Mutex, OnceLock};
 use stutter_watch::mobile::Session;
 
 static SESSION: OnceLock<Mutex<Option<Session>>> = OnceLock::new();
+static WORKBENCH: OnceLock<Mutex<()>> = OnceLock::new();
 
 fn dispatch(command: &str, input: &str) -> Result<String, String> {
+    if command == "verify_release_manifest" {
+        #[derive(serde::Deserialize)]
+        struct Request {
+            manifest_hex: String,
+            signature_hex: String,
+        }
+        let request: Request = serde_json::from_str(input).map_err(|error| error.to_string())?;
+        let manifest = decode_hex(&request.manifest_hex)?;
+        let signature = decode_hex(&request.signature_hex)?;
+        if manifest.len() > 64 * 1024 || signature.len() > 16 * 1024 {
+            return Err("Release manifest exceeds its size limit".into());
+        }
+        stutter_watch::update_manifest::verify(&manifest, &signature)
+            .map_err(|error| error.to_string())?;
+        return Ok(r#"{"verified":true}"#.into());
+    }
     if command == "workbench" {
+        let _guard = WORKBENCH
+            .get_or_init(|| Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         return stutter_watch::mobile::offline_command(input).map_err(|e| e.to_string());
     }
     let mut slot = SESSION
@@ -45,6 +66,20 @@ fn dispatch(command: &str, input: &str) -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
+fn decode_hex(input: &str) -> Result<Vec<u8>, String> {
+    if input.len() % 2 != 0 || input.len() > 160 * 1024 || !input.is_ascii() {
+        return Err("Invalid hexadecimal update payload".into());
+    }
+    input
+        .as_bytes()
+        .chunks_exact(2)
+        .map(|chunk| {
+            let pair = std::str::from_utf8(chunk).map_err(|error| error.to_string())?;
+            u8::from_str_radix(pair, 16).map_err(|error| error.to_string())
+        })
+        .collect()
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_flochiii_stutterwatch_NativeCore_exchange(
     mut env: JNIEnv,
@@ -64,4 +99,26 @@ pub extern "system" fn Java_io_github_flochiii_stutterwatch_NativeCore_exchange(
     env.new_string(output)
         .map(|s| s.into_raw())
         .unwrap_or(std::ptr::null_mut())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn native_signature_bridge_is_bounded_and_rejects_nonproduction_signatures() {
+        let manifest = b"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  stutter-watch-0.7.0-windows-x64-setup.exe\n";
+        let signature = b"untrusted comment: signature from rsign secret key\nRUQrIOEcucfGVyiPpG2IqxJ+qTxDzw2M7WDEwZGO/pSOAUm459OnPKw2PwDSh0K3B6+FkvrBFIQATvf93UXFipk+UaLePDWa9QA=\ntrusted comment: SHA256SUMS.txt\nUALK+Dnl/6y8jBH0VRxhtz9QsaUVKt19jOpxmGLAwsTZJK16doctmje7ZefQKfJFr7Ib9M+HLWCHn3jU+NihAQ==\n";
+        let encoded = |bytes: &[u8]| {
+            bytes
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        };
+        let request = serde_json::json!({"manifest_hex":encoded(manifest),"signature_hex":encoded(signature)});
+        assert!(dispatch("verify_release_manifest", &request.to_string()).is_err());
+        let tampered = serde_json::json!({"manifest_hex":encoded(b"tampered"),"signature_hex":encoded(signature)});
+        assert!(dispatch("verify_release_manifest", &tampered.to_string()).is_err());
+        assert!(decode_hex("0g").is_err());
+        assert!(decode_hex("0").is_err());
+    }
 }

@@ -241,6 +241,36 @@ fn format_marker_is_first_line_of_each_segment() {
         ));
     }
 }
+
+#[test]
+fn prepared_storage_does_not_rotate_existing_captures() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut config = test_config(temp.path().into());
+    config.ordinary_budget_bytes = 1;
+    let capture = temp.path().join("stutter-existing.jsonl.lz4");
+    fs::write(&capture, b"existing capture survives prepare").unwrap();
+    let modified = fs::metadata(&capture).unwrap().modified().unwrap();
+    let prepared = Storage::open_prepared(&config).unwrap();
+    assert_eq!(
+        fs::read(&capture).unwrap(),
+        b"existing capture survives prepare"
+    );
+    assert_eq!(
+        fs::metadata(&capture).unwrap().modified().unwrap(),
+        modified
+    );
+    assert!(
+        managed_files(temp.path())
+            .unwrap()
+            .iter()
+            .any(|(path, _, _)| path == &capture)
+    );
+    drop(prepared);
+    assert!(
+        capture.exists(),
+        "dropping an uncommitted preparation cannot rotate captures"
+    );
+}
 #[test]
 fn independent_segments_rotate_and_keep_unrelated_files() {
     let tmp = tempfile::tempdir().unwrap();

@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/flochiii/stutter-watch/schema/run-summary.schema.json",
+  "title": "Analysis Run Summary",
+  "description": "Per-metric spread across independent analysis runs; values are not pooled frame statistics.",
+  "$ref": "#/$defs/RunSummary",
+  "$defs": {
+    "RunSpread": {
+      "type": "object",
+      "required": ["runs", "min", "median", "max"],
+      "properties": {
+        "runs": { "type": "integer", "minimum": 0, "maximum": 18446744073709551615 },
+        "min": { "type": "number" },
+        "median": { "type": "number" },
+        "max": { "type": "number" }
+      }
+    },
+    "RunSummary": {
+      "type": "object",
+      "required": ["schema_version", "runs", "metrics", "warnings"],
+      "properties": {
+        "schema_version": { "type": "integer", "minimum": 1, "maximum": 4294967295, "default": 1 },
+        "runs": { "type": "integer", "minimum": 0, "maximum": 18446744073709551615 },
+        "metrics": { "type": "object", "additionalProperties": { "$ref": "#/$defs/RunSpread" } },
+        "warnings": { "type": "array", "items": { "type": "string" } }
+      }
+    }
+  }
+}

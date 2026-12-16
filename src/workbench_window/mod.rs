@@ -230,6 +230,15 @@ unsafe fn setup(hwnd: HWND, s: &mut Window, c: &Config) {
             "",
             WS_BORDER | WS_VSCROLL | WINDOW_STYLE((LBS_NOTIFY | LBS_NOINTEGRALHEIGHT) as u32),
         );
+        add(
+            hwnd,
+            theme,
+            font,
+            145,
+            w!("BUTTON"),
+            text.get("analysis_load_more"),
+            WINDOW_STYLE(0),
+        );
 
         // Primary action bar
         let base_label = format!("1. {}", text.get("analysis_baseline"));

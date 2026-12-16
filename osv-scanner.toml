@@ -1,0 +1,24 @@
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0192"
+effectiveUntil = 2027-03-16
+reason = "No fixed release is published. ttf-parser is currently used transitively by ab_glyph for packaged font rendering; review the parser replacement before expiry."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0370"
+effectiveUntil = 2027-03-16
+reason = "No fixed release is published. zvariant is transitively used by the Linux D-Bus integration; the upstream successor is part of zbus 6 and needs a separate compatibility migration."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0371"
+effectiveUntil = 2027-03-16
+reason = "No fixed release is published. zbus_names is transitively used by the Linux D-Bus integration; the upstream successor is part of zbus 6 and needs a separate compatibility migration."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0372"
+effectiveUntil = 2027-03-16
+reason = "No fixed release is published. zvariant_derive is transitively used by the Linux D-Bus integration; the upstream successor is part of zbus 6 and needs a separate compatibility migration."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0543"
+effectiveUntil = 2027-03-16
+reason = "No fixed release is published. chrono is used for timestamp conversion and local display; migrating to a maintained date/time library requires a separate compatibility change."

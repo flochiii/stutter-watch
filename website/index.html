@@ -4,10 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Stutter Watch — 24/7 PC &amp; Android Micro-Stutter, FPS HUD &amp; DPC Latency Recorder</title>
-  <meta name="description" content="Open-source 24/7 stutter flight recorder, hook-free ~60 Hz FPS HUD, and frame-time analyzer for Windows, Linux, and Android. Capture 30s before a freeze, pinpoint culprit drivers, and export privacy-safe reports.">
+  <meta name="description" content="Open-source stutter flight recorder, FPS HUD, and frame-time analyzer for Windows, Linux, and Android. Capture a marked time window, inspect measured system and frame evidence, and export privacy-safe reports.">
   <link rel="canonical" href="https://flochiii.github.io/stutter-watch/">
   <meta property="og:title" content="Stutter Watch — 24/7 PC &amp; Android Micro-Stutter &amp; DPC Latency Recorder">
-  <meta property="og:description" content="Press Ctrl+Shift+F12 after a freeze to lock -30s / +10s, correlate culprit .sys drivers and processes, run a read-only FPS HUD, and export Discord/Reddit cards. Native Rust, zero telemetry.">
+  <meta property="og:description" content="Press Ctrl+Shift+F12 after a freeze to lock a capture window, inspect measured driver and process evidence, use the FPS HUD, and export privacy-safe reports. Recordings stay local; optional update checks contact GitHub.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://flochiii.github.io/stutter-watch/">
   <meta property="og:image" content="https://flochiii.github.io/stutter-watch/images/og-image.png">
@@ -34,7 +34,7 @@
       "price": "0",
       "priceCurrency": "USD"
     },
-    "description": "Local 24/7 stutter flight recorder, hook-free ~60 Hz FPS HUD, node graph builder, and frame-time analyzer in native Rust with zero telemetry."
+    "description": "Local stutter flight recorder, FPS HUD, node graph builder, and frame-time analyzer in native Rust. Recordings stay on the device; optional update checks contact GitHub."
   }
   </script>
   <script type="application/ld+json">
@@ -44,10 +44,10 @@
     "mainEntity": [
       {
         "@type": "Question",
-        "name": "Does Stutter Watch inject DLLs or hook games?",
+        "name": "Is Stutter Watch compatible with every anti-cheat?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "No. Stutter Watch uses strictly standard read-only OS APIs (Windows ETW/PDH/Win32 layered window, Linux procfs/PSI/sysfs, Android FrameTimeline/Perfetto). It never injects DLLs, hooks DirectX/Vulkan, or installs third-party kernel drivers."
+          "text": "Stutter Watch uses OS telemetry and a standard Win32 overlay; it does not inject DLLs into games, hook rendering APIs, read game memory, or install third-party kernel drivers. Anti-cheat products and game policies vary, so this design does not certify compatibility with every game."
         }
       },
       {
@@ -55,7 +55,7 @@
         "name": "Why does Windows SmartScreen show a warning?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "Open-source community builds are not EV code-signed. Click More info -> Run anyway, or verify the SHA-256 checksum and GitHub Actions build provenance attestation."
+          "text": "Windows builds are currently unsigned with Authenticode. SmartScreen may warn on first launch. Check the release page for platform-specific verification instructions; a checksum alone does not authenticate its publisher."
         }
       }
     ]
@@ -274,8 +274,13 @@
       color: #0e1218;
       border-color: var(--blue);
     }
+    .tab-btn:focus-visible, .lightbox-close:focus-visible, .zoomable:focus-visible {
+      outline: 3px solid var(--blue);
+      outline-offset: 3px;
+    }
     .tab-panel { display: none; }
     .tab-panel.active { display: block; }
+    .tab-panel[hidden] { display: none !important; }
     .showcase-box {
       display: grid;
       grid-template-columns: 1.25fr 0.75fr;
@@ -401,6 +406,18 @@
       cursor: zoom-out;
     }
     .lightbox.open { display: flex; }
+    .lightbox-close {
+      position: absolute;
+      top: 16px;
+      right: 20px;
+      padding: 6px 12px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      color: var(--text);
+      background: var(--surface);
+      font-size: 1.5rem;
+      cursor: pointer;
+    }
     .lightbox img {
       max-width: 96vw;
       max-height: 92vh;
@@ -444,9 +461,9 @@
     <section class="hero">
       <div>
         <span class="pill" id="release-pill">v0.6.21 · Native Rust · GPL-3.0-only · Windows / Linux / Android</span>
-        <h1>Catch the root cause of PC &amp; Android stutters with one hotkey.</h1>
+        <h1>Investigate PC &amp; Android stutters with one hotkey.</h1>
         <p class="lead">
-          Stutter Watch runs quietly in a compressed rolling ring buffer and overlays a click-through ~60 Hz FPS HUD using standard read-only OS APIs. Press <strong>Ctrl+Shift+F12</strong> after a freeze to lock <strong>30s before + 10s after</strong>, correlate culprit drivers and processes, and export a privacy-safe report.
+          Stutter Watch records to a compressed rolling ring buffer and overlays an FPS HUD using OS APIs. Press <strong>Ctrl+Shift+F12</strong> after a freeze to lock <strong>30s before + 10s after</strong>, inspect driver, process and frame evidence, and export a privacy-safe report.
         </p>
         <div class="cta-row">
           <a class="btn primary" id="primary-dl" href="https://github.com/flochiii/stutter-watch/releases/download/v0.6.21/stutter-watch-0.6.21-windows-x64-setup.exe">Download for Windows x64 (.exe · 4.2 MB)</a>
@@ -457,7 +474,7 @@
         </div>
         <div class="trust-strip">
           <span>✓ Read-only OS APIs (no DLL hooks)</span>
-          <span>✓ Zero telemetry</span>
+          <span>✓ No analytics or recording uploads</span>
           <span>✓ No Electron or WebView2</span>
         </div>
       </div>
@@ -505,9 +522,9 @@
             <img src="images/windows-incidents.png" alt="Stutter Watch Incidents tab showing driver and process suspects" class="zoomable">
           </div>
           <div>
-            <h3>Automated suspect correlation</h3>
+            <h3>Correlated evidence</h3>
             <p style="color: var(--muted); font-size: 0.93rem;">
-              Instead of guessing why a frame spiked, <strong>Incidents</strong> aligns frame delays with kernel DPC/ISR driver spikes (such as <code>nvlddmkm.sys</code> or storage drivers), disk queue depth, page reads, GPU wake transitions, and top resource-consuming processes.
+              <strong>Incidents</strong> puts frame delays beside kernel DPC/ISR driver activity (such as <code>nvlddmkm.sys</code> or storage drivers), disk queue depth, page reads, GPU wake transitions, and resource-consuming processes. These are measured correlations to inspect, not proof of a single cause.
             </p>
             <p style="color: var(--muted); font-size: 0.93rem;">
               Also includes a click-through <strong>~60 Hz ETW FPS HUD</strong> with automatic game detection and a visual <strong>Node Graph Builder</strong> (up to 16 live charts) without DLL injection.
@@ -572,10 +589,10 @@ Privacy: window titles, usernames &amp; local paths omitted.</pre>
           <div>
             <h3>Native on Linux &amp; Android too</h3>
             <p style="color: var(--muted); font-size: 0.93rem;">
-              <strong>Linux:</strong> Background daemon + native <code>egui</code> desktop for X11 and Wayland with PSI pressure stalls, task delays, DRM GPU counters, and MangoHud CSV import.
+              <strong>Linux:</strong> Background daemon + native <code>egui</code> desktop for X11 and Wayland with PSI pressure stalls, task delays, DRM GPU counters, and MangoHud CSV import. Wayland controls overlay placement and foreground-window access; those features depend on compositor support.
             </p>
             <p style="color: var(--muted); font-size: 0.93rem;">
-              <strong>Android 10+:</strong> Works out of the box in Standard mode, or via <strong>Shizuku</strong> (no root) and optional Root for FrameTimeline / Perfetto trace analysis.
+              <strong>Android 10+:</strong> Start recording in Standard mode, or use <strong>Shizuku</strong> (no root) or optional Root for deeper FrameTimeline / Perfetto data. Source availability varies by Android release, device, and helper permissions.
             </p>
           </div>
         </div>
@@ -652,7 +669,7 @@ Privacy: window titles, usernames &amp; local paths omitted.</pre>
 
     <section class="section" id="downloads">
       <h2>Downloads</h2>
-      <p class="section-sub">Direct links to official GitHub Release binaries. All builds include <code>SHA256SUMS.txt</code> and GitHub provenance attestations.</p>
+      <p class="section-sub">Direct links to the published GitHub Release. Check its assets for the checksum manifest and platform-specific build provenance; a matching checksum alone does not establish publisher identity.</p>
 
       <div class="tabs" data-tab-group="dl">
         <button class="tab-btn active" data-tab="windows">Windows (x64 &amp; ARM64)</button>
@@ -670,7 +687,7 @@ Privacy: window titles, usernames &amp; local paths omitted.</pre>
             <li><a href="https://github.com/flochiii/stutter-watch/releases/download/v0.6.21/stutter-watch-0.6.21-windows-arm64-setup.exe" data-asset-suffix="-windows-arm64-setup.exe"><span>Windows ARM64 Installer (.exe)</span><span class="dl-tag">4.0 MB</span></a></li>
             <li><a href="https://github.com/flochiii/stutter-watch/releases/download/v0.6.21/stutter-watch-0.6.21-windows-arm64.zip" data-asset-suffix="-windows-arm64.zip"><span>Windows ARM64 Portable (.zip)</span><span class="dl-tag">3.6 MB</span></a></li>
           </ul>
-          <p style="margin-top: 12px; font-size: 0.85rem;"><strong>SmartScreen note:</strong> Community builds are not EV-signed. Click <em>More info → Run anyway</em> or verify checksums below.</p>
+          <p style="margin-top: 12px; font-size: 0.85rem;"><strong>SmartScreen note:</strong> Windows binaries are currently unsigned with Authenticode. Review the release page's verification details before running them.</p>
         </div>
       </div>
 
@@ -767,16 +784,16 @@ Select-String -Path .\SHA256SUMS.txt -Pattern "windows-x64-setup.exe"</pre>
     <section class="section" id="faq">
       <h2>Frequently asked questions</h2>
       <details>
-        <summary>Will the FPS HUD trigger anti-cheat in online games?</summary>
-        <p>No. Stutter Watch uses strictly standard read-only OS APIs (ETW, PDH, and a standard Win32 layered overlay window). It never injects DLLs, hooks DirectX/Vulkan, reads game memory, or installs third-party kernel drivers.</p>
+        <summary>Is Stutter Watch compatible with every anti-cheat?</summary>
+        <p>Compatibility is not certified for every anti-cheat or game policy. Stutter Watch does not inject DLLs into games, hook rendering APIs, read game memory, or install third-party kernel drivers, but each anti-cheat product makes its own decisions.</p>
       </details>
       <details>
         <summary>Why does Windows SmartScreen show a warning on first run?</summary>
-        <p>Open-source community builds are not EV code-signed. Click <strong>More info → Run anyway</strong>, verify the file against <code>SHA256SUMS.txt</code> or <code>gh attestation verify</code>, or compile from source.</p>
+        <p>Windows binaries are currently unsigned with Authenticode. SmartScreen may warn for unsigned or unfamiliar downloads. Check the release page for the verification steps available for that asset; a checksum by itself does not prove who published the file.</p>
       </details>
       <details>
         <summary>Why does the HUD update at ~60 Hz while my game runs at 240 FPS?</summary>
-        <p>The overlay repaints at ~60 Hz to keep compositor overhead near zero, while the ETW collector still records individual frame timestamps accurately at 240+ FPS.</p>
+        <p>The HUD redraw schedule and capture cadence are separate. Frame events retain their source timestamps. CPU and compositor cost depend on the system; there is no universal overhead guarantee.</p>
       </details>
       <details>
         <summary>What is removed when I click Copy summary?</summary>
@@ -795,7 +812,8 @@ Select-String -Path .\SHA256SUMS.txt -Pattern "windows-x64-setup.exe"</pre>
     </footer>
   </div>
 
-  <div class="lightbox" id="lightbox" aria-hidden="true">
+  <div class="lightbox" id="lightbox" aria-hidden="true" role="dialog" aria-modal="true" aria-label="Expanded screenshot" hidden>
+    <button class="lightbox-close" id="lightbox-close" type="button" aria-label="Close expanded screenshot">×</button>
     <img id="lightbox-img" alt="">
   </div>
 
@@ -803,16 +821,52 @@ Select-String -Path .\SHA256SUMS.txt -Pattern "windows-x64-setup.exe"</pre>
     // Tab groups
     document.querySelectorAll('.tabs').forEach((group) => {
       const gid = group.getAttribute('data-tab-group');
-      group.querySelectorAll('.tab-btn').forEach((btn) => {
-        btn.addEventListener('click', () => {
+      const buttons = Array.from(group.querySelectorAll('.tab-btn'));
+      const panels = Array.from(document.querySelectorAll(`.tab-panel[data-tab-group="${gid}"]`));
+      group.setAttribute('role', 'tablist');
+      group.setAttribute('aria-label', `${gid} options`);
+      const activate = (btn, moveFocus = false) => {
           const target = btn.getAttribute('data-tab');
-          group.querySelectorAll('.tab-btn').forEach((b) => b.classList.remove('active'));
-          btn.classList.add('active');
-          document.querySelectorAll(`.tab-panel[data-tab-group="${gid}"]`).forEach((p) => {
-            p.classList.toggle('active', p.getAttribute('data-panel') === target);
+          buttons.forEach((b) => {
+            const active = b === btn;
+            b.classList.toggle('active', active);
+            b.setAttribute('aria-selected', String(active));
+            b.tabIndex = active ? 0 : -1;
           });
+          panels.forEach((panel) => {
+            const active = panel.getAttribute('data-panel') === target;
+            panel.classList.toggle('active', active);
+            panel.setAttribute('aria-hidden', String(!active));
+            panel.hidden = !active;
+          });
+          if (moveFocus) btn.focus();
+      };
+      buttons.forEach((btn) => {
+        const target = btn.getAttribute('data-tab');
+        btn.type = 'button';
+        btn.setAttribute('role', 'tab');
+        btn.id = `${gid}-${target}-tab`;
+        btn.setAttribute('aria-controls', `${gid}-${target}-panel`);
+        btn.addEventListener('click', () => activate(btn));
+        btn.addEventListener('keydown', (event) => {
+          const index = buttons.indexOf(btn);
+          let next = null;
+          if (event.key === 'ArrowRight' || event.key === 'ArrowDown') next = (index + 1) % buttons.length;
+          if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') next = (index - 1 + buttons.length) % buttons.length;
+          if (event.key === 'Home') next = 0;
+          if (event.key === 'End') next = buttons.length - 1;
+          if (next !== null) { event.preventDefault(); activate(buttons[next], true); }
         });
+        const panel = panels.find((item) => item.getAttribute('data-panel') === target);
+        if (panel) {
+          panel.id = `${gid}-${target}-panel`;
+          panel.setAttribute('role', 'tabpanel');
+          panel.setAttribute('aria-labelledby', btn.id);
+          panel.tabIndex = 0;
+        }
       });
+      const initial = buttons.find((btn) => btn.classList.contains('active')) || buttons[0];
+      if (initial) activate(initial);
     });
 
     // Copy buttons
@@ -831,16 +885,39 @@ Select-String -Path .\SHA256SUMS.txt -Pattern "windows-x64-setup.exe"</pre>
     // Screenshot lightbox
     const lb = document.getElementById('lightbox');
     const lbImg = document.getElementById('lightbox-img');
+    const lbClose = document.getElementById('lightbox-close');
+    let lightboxTrigger = null;
+    const closeLightbox = () => {
+      lb.classList.remove('open');
+      lb.hidden = true;
+      lb.setAttribute('aria-hidden', 'true');
+      lbImg.removeAttribute('src');
+      if (lightboxTrigger) lightboxTrigger.focus();
+      lightboxTrigger = null;
+    };
     document.querySelectorAll('.zoomable').forEach((img) => {
-      img.addEventListener('click', () => {
+      img.tabIndex = 0;
+      img.setAttribute('role', 'button');
+      img.setAttribute('aria-label', `${img.alt}. View larger image`);
+      const openLightbox = () => {
+        lightboxTrigger = img;
         lbImg.src = img.src;
         lbImg.alt = img.alt;
+        lb.hidden = false;
+        lb.setAttribute('aria-hidden', 'false');
         lb.classList.add('open');
+        lbClose.focus();
+      };
+      img.addEventListener('click', openLightbox);
+      img.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openLightbox(); }
       });
     });
-    lb.addEventListener('click', () => lb.classList.remove('open'));
+    lbClose.addEventListener('click', closeLightbox);
+    lb.addEventListener('click', (event) => { if (event.target === lb) closeLightbox(); });
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') lb.classList.remove('open');
+      if (e.key === 'Escape' && !lb.hidden) closeLightbox();
+      if (e.key === 'Tab' && !lb.hidden) { e.preventDefault(); lbClose.focus(); }
     });
 
     // OS auto-detect for primary CTA and default Downloads tab

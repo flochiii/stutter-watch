@@ -3,8 +3,7 @@ use crate::{
     assessment,
     config::Config,
     i18n::Text,
-    model::{Incident, Record, Sample},
-    report::read_records,
+    model::{Incident, RECORD_SCHEMA_VERSION, Record, Sample},
 };
 use anyhow::Result;
 use chrono::{DateTime, Utc};
@@ -67,6 +66,11 @@ pub struct IncidentInsight {
     pub end_ms: u64,
     pub samples: usize,
     pub external_log: bool,
+    pub malformed_records: usize,
+    pub truncated: bool,
+    pub source_loss_unknown: bool,
+    pub source_loss_observed: bool,
+    pub partial_sources: bool,
 }
 
 #[derive(Default)]
@@ -92,8 +96,11 @@ impl WindowSignals {
 /// Analyzes a single incident archive or JSONL capture file.
 pub fn analyze_incident(path: &Path, config: &Config) -> Result<IncidentInsight> {
     let mut records = Vec::new();
-    let _malformed = read_records(path, |record| records.push(record))?;
-    Ok(analyze_records(&records, config))
+    let stats = crate::analysis::read_records_tolerant(path, |record| records.push(record))?;
+    let mut insight = analyze_records(&records, config);
+    insight.malformed_records = stats.corrupt_lines;
+    insight.truncated = stats.truncated;
+    Ok(insight)
 }
 
 /// Analyzes decoded records from a single incident capture.
@@ -105,10 +112,20 @@ pub fn analyze_records(records: &[Record], config: &Config) -> IncidentInsight {
     let mut start_ms = u64::MAX;
     let mut end_ms = 0u64;
     let mut external_log = false;
+    let mut source_loss_unknown = !matches!(records.first(), Some(Record::Format { schema_version, .. }) if *schema_version == RECORD_SCHEMA_VERSION);
+    let mut source_loss_observed = false;
+    let mut partial_sources = false;
 
     for record in records {
         match record {
+            Record::Format { schema_version, .. } => {
+                source_loss_unknown |= *schema_version != RECORD_SCHEMA_VERSION;
+            }
             Record::Incident(h) => header = Some(h.clone()),
+            Record::Event { name, detail, .. } if name == "android_trace_derivation" => {
+                source_loss_unknown |= detail.split(';').any(|field| field == "loss=unknown");
+                partial_sources |= detail.split(';').any(|field| field == "complete=false");
+            }
             Record::ExternalLog { .. } => external_log = true,
             Record::ExternalFrame {
                 elapsed_ns,
@@ -126,6 +143,19 @@ pub fn analyze_records(records: &[Record], config: &Config) -> IncidentInsight {
                 }
             }
             Record::Sample(sample) => {
+                source_loss_observed |= sample.frames.events_lost > 0
+                    || sample
+                        .frames
+                        .observations
+                        .iter()
+                        .any(|frame| frame.lost_events > 0)
+                    || sample.dpc.events_lost > 0
+                    || sample.dpc.discarded_events > 0
+                    || sample
+                        .diagnostics
+                        .as_ref()
+                        .is_some_and(|diagnostics| diagnostics.hard_faults.lost_events > 0);
+                partial_sources |= sample.source_status.values().any(|source| source.partial);
                 samples.push(sample);
                 start_ms = start_ms.min(sample.ts_ms);
                 end_ms = end_ms.max(sample.ts_ms);
@@ -267,6 +297,11 @@ pub fn analyze_records(records: &[Record], config: &Config) -> IncidentInsight {
         end_ms,
         samples: samples.len(),
         external_log,
+        malformed_records: 0,
+        truncated: false,
+        source_loss_unknown: source_loss_unknown || external_log,
+        source_loss_observed,
+        partial_sources,
     }
 }
 
@@ -377,6 +412,7 @@ fn collect_peaks(peaks: &mut IncidentPeaks, sample: &Sample) {
         update_max(&mut peaks.disk_latency_ms, dev.write_latency_ms);
     }
     update_max(&mut peaks.present_ms, sample.frames.present_work_ms);
+    update_min(&mut peaks.fps_min, sample.frames.fps);
     let ui_ms = sample
         .foreground
         .response_peak_ms
@@ -516,11 +552,20 @@ pub fn format_suspects(insight: &IncidentInsight, text: &Text, max_items: usize)
 
 /// Formats the multi-line summary shown above the incident charts on Windows and Linux.
 pub fn format_panel_summary(insight: &IncidentInsight, text: &Text, line_ending: &str) -> String {
+    let quality = format_quality_warning(insight, text);
     if insight.samples == 0 && !insight.external_log {
-        return text.get("incident_hint").into();
+        return [quality.as_str(), text.get("incident_hint")]
+            .into_iter()
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join(line_ending);
     }
     if insight.external_log {
-        return text.get("relative_time").into();
+        return [quality.as_str(), text.get("relative_time")]
+            .into_iter()
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join(line_ending);
     }
     let conclusion = text.get(assessment::conclusion_key(insight.flags));
     let events = format_events(insight, text, 3);
@@ -546,12 +591,83 @@ pub fn format_panel_summary(insight: &IncidentInsight, text: &Text, line_ending:
         suspects.join(" · ")
     };
     let peaks = format_peaks(&insight.peaks, text);
-    format!(
+    let summary = format!(
         "{conclusion}{line_ending}{}: {events}{fg_suffix}{line_ending}{}: {suspects_line}{line_ending}{}: {peaks}",
         text.get("analysis_events"),
         text.get("analysis_suspects"),
         text.get("analysis_peaks"),
+    );
+    if quality.is_empty() {
+        summary
+    } else {
+        format!("{quality}{line_ending}{summary}")
+    }
+}
+
+fn quality_text(text: &Text, key: &str, fallback: &str) -> String {
+    let translated = text.get(key);
+    if translated == key {
+        fallback.to_owned()
+    } else {
+        translated.to_owned()
+    }
+}
+
+fn format_quality_warning(insight: &IncidentInsight, text: &Text) -> String {
+    let mut issues = Vec::new();
+    if insight.malformed_records > 0 {
+        issues.push(
+            quality_text(
+                text,
+                "incident_quality_corrupt",
+                "{count} invalid records skipped",
+            )
+            .replace("{count}", &insight.malformed_records.to_string()),
+        );
+    }
+    for (present, key, fallback) in [
+        (
+            insight.truncated,
+            "incident_quality_truncated",
+            "capture stream was truncated",
+        ),
+        (
+            insight
+                .header
+                .as_ref()
+                .is_some_and(|header| !header.complete),
+            "incident_quality_incomplete",
+            "requested capture window is incomplete",
+        ),
+        (
+            insight.source_loss_observed,
+            "incident_quality_loss",
+            "source events were lost",
+        ),
+        (
+            insight.source_loss_unknown,
+            "incident_quality_loss_unknown",
+            "source loss is unknown",
+        ),
+        (
+            insight.partial_sources,
+            "incident_quality_partial",
+            "one or more data sources are partial",
+        ),
+    ] {
+        if present {
+            issues.push(quality_text(text, key, fallback));
+        }
+    }
+    if issues.is_empty() {
+        return String::new();
+    }
+    quality_text(
+        text,
+        "incident_quality_warning",
+        "Capture quality: {issues}. Conclusions describe available evidence only.",
     )
+    .replace("{issues}", &issues.join("; "))
 }
 
 /// Formats a privacy-safe Markdown summary guaranteed to stay within Discord's 2000-character limit.
@@ -592,15 +708,19 @@ pub fn format_share_summary(insight: &IncidentInsight, text: &Text) -> String {
         )
     };
 
-    let mut lines = vec![
-        format!(
-            "**{} — Incident Summary** ({timestamp}{protected_tag})",
-            crate::branding::NAME
-        ),
+    let mut lines = vec![format!(
+        "**{} — Incident Summary** ({timestamp}{protected_tag})",
+        crate::branding::NAME
+    )];
+    let quality = format_quality_warning(insight, text);
+    if !quality.is_empty() {
+        lines.push(format!("- **{quality}**"));
+    }
+    lines.extend([
         format!("- **{}:** {conclusion}", text.get("analysis_delay")),
         format!("- **{}:** {events}", text.get("analysis_events")),
         format!("- **{}:** {suspects_text}", text.get("analysis_suspects")),
-    ];
+    ]);
     if let Some(fg) = foreground {
         lines.push(format!("- **{}:** {fg}", text.get("analysis_foreground")));
     }
@@ -628,6 +748,157 @@ mod tests {
         Adapter, Cpu, Disk, DiskDevice, Dpc, DriverSpike, Foreground, Frames, Gpu, GpuProcess,
         Memory, Process, Trigger,
     };
+
+    #[test]
+    fn corrupt_incomplete_capture_warns_before_conclusions_in_every_summary() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("incident.jsonl");
+        let header = Incident {
+            complete: false,
+            ..Default::default()
+        };
+        let records = [
+            crate::model::format_marker(),
+            Record::Incident(header),
+            Record::Sample(Box::default()),
+        ];
+        let mut content = records
+            .iter()
+            .map(|record| serde_json::to_string(record).unwrap())
+            .collect::<Vec<_>>()
+            .join("\n");
+        content.push_str("\n{broken record\n");
+        std::fs::write(&path, content).unwrap();
+        let insight = analyze_incident(&path, &Config::default()).unwrap();
+        assert_eq!(insight.malformed_records, 1);
+        assert!(!insight.source_loss_unknown);
+        for summary in [
+            format_panel_summary(&insight, &Text::new("en"), "\n"),
+            format_share_summary(&insight, &Text::new("en")),
+        ] {
+            let text = Text::new("en");
+            assert!(
+                summary.contains(&text.get("incident_quality_corrupt").replace("{count}", "1"))
+            );
+            assert!(summary.contains(text.get("incident_quality_incomplete")));
+            let quality_label = text
+                .get("incident_quality_warning")
+                .split("{issues}")
+                .next()
+                .unwrap();
+            let evidence_caveat = text
+                .get("incident_quality_warning")
+                .split("{issues}")
+                .nth(1)
+                .unwrap();
+            assert!(summary.contains(evidence_caveat.trim_start_matches('.').trim()));
+            assert!(
+                summary.find(quality_label.trim()).unwrap()
+                    < summary
+                        .find(evidence_caveat.trim_start_matches('.').trim())
+                        .unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_and_imported_loss_stays_unknown_without_fabricating_zero() {
+        let legacy = [Record::Sample(Box::default())];
+        let insight = analyze_records(&legacy, &Config::default());
+        assert!(insight.source_loss_unknown);
+        let summary = format_share_summary(&insight, &Text::new("en"));
+        assert!(summary.contains(Text::new("en").get("incident_quality_loss_unknown")));
+        assert!(!summary.contains("Source loss: 0"));
+        let imported = [
+            crate::model::format_marker(),
+            Record::ExternalFrame {
+                elapsed_ns: 1,
+                fps: 60.0,
+                frametime_ms: 16.7,
+            },
+        ];
+        assert!(analyze_records(&imported, &Config::default()).source_loss_unknown);
+        let derived = [
+            crate::model::format_marker(),
+            Record::Event {
+                ts_ms: 0,
+                name: "android_trace_derivation".into(),
+                detail: "complete=false;loss=unknown".into(),
+            },
+            Record::Sample(Box::default()),
+        ];
+        let insight = analyze_records(&derived, &Config::default());
+        assert!(insight.source_loss_unknown);
+        assert!(insight.partial_sources);
+    }
+
+    #[test]
+    fn complete_supported_capture_has_no_quality_warning_but_partial_evidence_does() {
+        let mut sample = Sample::default();
+        let header = Incident {
+            complete: true,
+            ..Default::default()
+        };
+        let records = [
+            crate::model::format_marker(),
+            Record::Incident(header.clone()),
+            Record::Sample(Box::new(sample.clone())),
+        ];
+        let complete = analyze_records(&records, &Config::default());
+        assert!(format_quality_warning(&complete, &Text::new("en")).is_empty());
+        sample.frames.events_lost = 3;
+        sample.source_status.insert(
+            "frames".into(),
+            crate::model::SourceStatus {
+                partial: true,
+                ..Default::default()
+            },
+        );
+        let partial = analyze_records(
+            &[
+                crate::model::format_marker(),
+                Record::Incident(header),
+                Record::Sample(Box::new(sample)),
+            ],
+            &Config::default(),
+        );
+        let warning = format_quality_warning(&partial, &Text::new("en"));
+        let text = Text::new("en");
+        assert!(warning.contains(text.get("incident_quality_loss")));
+        assert!(warning.contains(text.get("incident_quality_partial")));
+        let truncated = IncidentInsight {
+            truncated: true,
+            ..partial
+        };
+        assert!(
+            format_quality_warning(&truncated, &Text::new("en"))
+                .contains(text.get("incident_quality_truncated"))
+        );
+    }
+
+    #[test]
+    fn desktop_fps_minimum_uses_recorded_sample_values() {
+        let records = [Some(60.0), None, Some(24.5), Some(90.0), Some(0.0)]
+            .into_iter()
+            .enumerate()
+            .map(|(index, fps)| {
+                Record::Sample(Box::new(Sample {
+                    ts_ms: index as u64 * 500,
+                    frames: Frames {
+                        fps,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }))
+            })
+            .collect::<Vec<_>>();
+
+        let insight = analyze_records(&records, &Config::default());
+        assert_eq!(insight.peaks.fps_min, Some(24.5));
+        let text = Text::new("en");
+        assert!(format_panel_summary(&insight, &text, "\n").contains("FPS min: 24.5"));
+        assert!(format_share_summary(&insight, &text).contains("FPS min: 24.5"));
+    }
 
     #[test]
     fn analyzes_suspects_without_leaking_window_titles_or_paths() {

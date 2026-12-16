@@ -1,17 +1,19 @@
 //! GitHub Releases update checker, minisign manifest verifier, SHA-256 verifier, and platform-safe installer.
+#[cfg(any(target_os = "linux", all(unix, test)))]
+mod appimage;
 mod install;
 mod recovery;
 #[cfg(test)]
 mod tests;
 mod verify;
 
-#[cfg(windows)]
-pub use recovery::recover_pending_update_at_startup;
+pub use crate::update_manifest::{RELEASE_SIGNING_PUBLIC_KEY, verify as verify_manifest};
 pub use recovery::{RecoveryLogEntry, RecoveryLogLevel, UpdateRecoveryReport};
-pub use verify::{
-    is_allowed_github_url, is_newer, parse_sha256sums, parse_version, verify_manifest,
-    verify_sha256,
+#[cfg(windows)]
+pub use recovery::{
+    confirm_update_startup, recover_pending_update_at_startup, spawn_pending_update_rollback_helper,
 };
+pub use verify::{is_allowed_github_url, is_newer, parse_sha256sums, parse_version, verify_sha256};
 
 use crate::config::Updates;
 use anyhow::{Context, Result, ensure};
@@ -33,8 +35,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 use verify::{
-    StageDirGuard, create_exclusive_stage_dir_in, http_get, open_read_locked_and_verify_sha256,
-    write_new_file,
+    StageDirGuard, create_exclusive_stage_dir_in, http_get, is_release_asset_url,
+    is_release_page_url, open_read_locked_and_verify_sha256, write_new_file,
 };
 
 pub const RELEASES_API_URL: &str =
@@ -43,10 +45,21 @@ pub const RELEASES_PAGE_URL: &str = "https://github.com/flochiii/stutter-watch/r
 const MAX_METADATA_BYTES: usize = 2 * 1024 * 1024;
 const MAX_ASSET_BYTES: usize = 256 * 1024 * 1024;
 
-/// Production Minisign public key embedded in the binary to verify `SHA256SUMS.txt.minisig`
-/// (Ed25519, key id `E6BC4360509367AF`). The private signing key is kept offline by the maintainer.
-pub const RELEASE_SIGNING_PUBLIC_KEY: &str =
-    "RWSvZ5NQYEO85tMh+CMU8dexpMQCiDxWm9Wcb2dSbNKzxU6GT6ovZ7h3";
+/// Recover an AppImage whose updated process exited before recorder startup.
+/// `true` means the caller must relaunch the restored AppImage and exit.
+#[cfg(target_os = "linux")]
+pub fn recover_pending_appimage_update_at_startup() -> Result<bool> {
+    let Some(appimage) = std::env::var_os("APPIMAGE") else {
+        return Ok(false);
+    };
+    appimage::recover_pending_at_startup(Path::new(&appimage))
+}
+
+/// Remove AppImage rollback material after the recorder is initialized.
+#[cfg(target_os = "linux")]
+pub fn confirm_appimage_update_startup() -> Result<()> {
+    appimage::confirm_startup()
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InstallKind {
@@ -331,7 +344,7 @@ pub fn release_from_json(current_version: &str, body: &[u8]) -> Result<Option<Re
     let version = format!("{}.{}.{}", parsed.0, parsed.1, parsed.2);
     let html_url = doc["html_url"]
         .as_str()
-        .filter(|u| is_allowed_github_url(u))
+        .filter(|u| is_release_page_url(u))
         .unwrap_or(RELEASES_PAGE_URL)
         .to_owned();
     let kind = detect_install_kind();
@@ -346,7 +359,7 @@ pub fn release_from_json(current_version: &str, body: &[u8]) -> Result<Option<Re
         };
         let Some(url) = asset["browser_download_url"]
             .as_str()
-            .filter(|u| is_allowed_github_url(u))
+            .filter(|u| is_release_asset_url(u, &tag, name))
         else {
             continue;
         };
@@ -376,7 +389,7 @@ pub fn check_latest(current_version: &str) -> Result<Option<ReleaseInfo>> {
 }
 
 pub fn open_url(url: &str) -> Result<()> {
-    ensure!(is_allowed_github_url(url), "Disallowed update URL");
+    ensure!(is_release_page_url(url), "Disallowed update URL");
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -437,6 +450,12 @@ where
         .signature_url
         .as_deref()
         .context("Update rejected: release is missing SHA256SUMS.txt.minisig signature")?;
+    ensure!(
+        is_release_asset_url(asset_url, &info.tag, asset_name)
+            && is_release_asset_url(sums_url, &info.tag, "SHA256SUMS.txt")
+            && is_release_asset_url(sig_url, &info.tag, "SHA256SUMS.txt.minisig"),
+        "Update assets must belong to the selected repository and release tag"
+    );
     progress(1);
     let sums_bytes = fetch(sums_url, MAX_METADATA_BYTES, &|_| {})?;
     let sig_bytes = fetch(sig_url, MAX_METADATA_BYTES, &|_| {})?;

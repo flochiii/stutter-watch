@@ -8,8 +8,13 @@ use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
+
+static SESSION_SERIAL: AtomicU64 = AtomicU64::new(0);
 
 pub(super) fn default_budget() -> u64 {
     500
@@ -24,6 +29,9 @@ pub struct Session {
     pub(super) recorder: Recorder,
     detector: Detector,
     pub(super) history: VecDeque<Arc<Sample>>,
+    generation: String,
+    history_first: u64,
+    history_next: u64,
     batch: Vec<Arc<Sample>>,
     frames: FrameTracker,
     frame_keys: BTreeSet<String>,
@@ -67,6 +75,13 @@ impl Session {
             detector: Detector::new(&config),
             config,
             history: VecDeque::new(),
+            generation: format!(
+                "{}-{}",
+                now_ms(),
+                SESSION_SERIAL.fetch_add(1, Ordering::Relaxed)
+            ),
+            history_first: 0,
+            history_next: 0,
             batch: Vec::new(),
             frames: FrameTracker::default(),
             frame_keys: BTreeSet::new(),
@@ -107,6 +122,7 @@ impl Session {
             })?;
         }
         self.history = points.into_values().collect();
+        self.history_next = self.history.len() as u64;
         Ok(())
     }
 
@@ -118,6 +134,10 @@ impl Session {
             }
             "snapshot" => self.snapshot(),
             "latest" => self.latest(),
+            "delta" => {
+                ensure!(payload.len() <= 512, "Chart cursor exceeds limit");
+                self.delta(&serde_json::from_str(payload)?)
+            }
             "mark" => {
                 let marked = self.detector.mark("manual_mark");
                 if let Some(pending) = &self.detector.pending {
@@ -141,10 +161,12 @@ impl Session {
                         && (1..=168).contains(&open.retention_hours),
                     "Invalid history limits"
                 );
-                self.config.history.ordinary_budget_bytes =
+                let mut replacement = self.config.clone();
+                replacement.history.ordinary_budget_bytes =
                     (open.budget_mb * 1_000_000).saturating_sub(open.external_ordinary_bytes);
-                self.config.history.retention_hours = open.retention_hours;
-                self.recorder.configure(&self.config);
+                replacement.history.retention_hours = open.retention_hours;
+                self.recorder.configure(&replacement)?;
+                self.config = replacement;
                 json!({})
             }
             "gap" => {
@@ -345,8 +367,10 @@ impl Session {
         let cutoff = sample.ts_ms.saturating_sub(600_000);
         while self.history.front().is_some_and(|p| p.ts_ms < cutoff) || self.history.len() >= 6002 {
             self.history.pop_front();
+            self.history_first += 1;
         }
         self.history.push_back(Arc::clone(&sample));
+        self.history_next += 1;
         self.batch.push(sample);
         if self.batch.len() >= 60 {
             self.flush();
@@ -406,6 +430,30 @@ impl Session {
             "writer": self.recorder.status(),
             "latest": self.history.back().map(|s| self.point(s)),
             "pending": self.detector.pending.as_ref().map(|p| &p.header)})
+    }
+
+    fn delta(&self, request: &Value) -> Value {
+        let cursor = request["cursor"].as_u64().unwrap_or(0);
+        let reset = request["generation"].as_str() != Some(self.generation.as_str())
+            || cursor < self.history_first
+            || cursor > self.history_next;
+        let start = if reset { self.history_first } else { cursor };
+        let end = start.saturating_add(1024).min(self.history_next);
+        let mut value = self.latest();
+        value["points"] = json!(
+            self.history
+                .iter()
+                .skip((start - self.history_first) as usize)
+                .take((end - start) as usize)
+                .map(|sample| self.point(sample))
+                .collect::<Vec<_>>()
+        );
+        value["generation"] = json!(self.generation);
+        value["reset"] = json!(reset);
+        value["cursor"] = json!(end);
+        value["oldest_cursor"] = json!(self.history_first);
+        value["has_more"] = json!(end < self.history_next);
+        value
     }
 
     fn incidents(&self) -> Result<Vec<Incident>> {
@@ -532,5 +580,39 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         let _ = self.finish();
+    }
+}
+
+#[cfg(test)]
+mod delta_tests {
+    use super::*;
+
+    #[test]
+    fn chart_cursor_is_bounded_and_survives_wall_clock_reversal() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut session =
+            Session::open(&json!({"directory":directory.path()}).to_string()).unwrap();
+        let start = now_ms();
+        for n in 0..1100 {
+            session
+                .command(
+                    "ingest",
+                    &json!({"ts_ms":start-n,"elapsed_ms":n+1,"uptime_ms":n+1}).to_string(),
+                )
+                .unwrap();
+        }
+        let first = session.delta(&json!({}));
+        assert_eq!(first["points"].as_array().unwrap().len(), 1024);
+        assert_eq!(first["has_more"], true);
+        let request = json!({"cursor":first["cursor"],"generation":first["generation"]});
+        let second = session.delta(&request);
+        assert_eq!(second["points"].as_array().unwrap().len(), 76);
+        assert_eq!(second["reset"], false);
+        assert!(session.delta(&json!({"cursor":second["cursor"],"generation":second["generation"]}))["points"].as_array().unwrap().is_empty());
+        let stale =
+            session.delta(&json!({"cursor":second["cursor"],"generation":"previous-session"}));
+        assert_eq!(stale["reset"], true);
+        // Cursor recovery depends on sequence, never wall-clock ordering.
+        assert_eq!(second["points"][0]["ts"], start - 1024);
     }
 }

@@ -14,7 +14,7 @@
 
 Opening the executable again shows the existing monitor. Closing the panel keeps recording in the tray; **Quit** stops it. Run normally first. Some ETW sources require administrator privileges; each unavailable source explains why in **Data**.
 
-This build is for **Windows x64** or **Windows ARM64** (matching the downloaded package). Windows 11 has been exercised; Windows 10 compatibility needs more testing. The C runtime is statically linked; no separate Visual C++ runtime installation is required. The app is not EV code-signed, so Windows SmartScreen may show *"Windows protected your PC"* on first launch. Click **More info → Run anyway**, or verify the checksum and provenance below before running.
+This build is for **Windows x64** or **Windows ARM64** (matching the downloaded package). Windows 11 has been exercised; Windows 10 compatibility needs more testing. The C runtime is statically linked; no separate Visual C++ runtime installation is required. The executable currently has no Authenticode publisher signature, so Windows SmartScreen may show *"Windows protected your PC"* on first launch. Check the release page for the verification evidence available for that asset. A checksum alone only detects a mismatch against the supplied manifest; it does not authenticate the publisher.
 
 English is the initial language. Ten interface languages are included. Ordinary history defaults to 500 MB / 24 hours; protected captures use additional space and are kept until you remove them. Window titles are off by default. No telemetry is uploaded.
 

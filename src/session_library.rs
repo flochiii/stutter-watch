@@ -8,14 +8,27 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     path::{Component, Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant, SystemTime},
 };
 
-const MAX_FILES: usize = 4096;
+const MAX_CATALOG_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_SIDECAR: u64 = 2 * 1024 * 1024;
 const MAX_CAPTURE: u64 = 512 * 1024 * 1024;
 const MAX_REFRESH_HASH_BYTES: u64 = 512 * 1024 * 1024;
 static SERIAL: AtomicU64 = AtomicU64::new(0);
+static REFRESH_CACHE: OnceLock<Mutex<Option<RefreshCache>>> = OnceLock::new();
+
+struct RefreshCache {
+    root: PathBuf,
+    stamp: Vec<Option<(SystemTime, u64)>>,
+    refreshed: Instant,
+    entries: Vec<IndexEntry>,
+    groups: Vec<GroupedEntry>,
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -84,12 +97,23 @@ pub struct CaptureEntry {
     pub summary: String,
     #[serde(default = "default_segments")]
     pub segments: usize,
+    /// A provisional row is visible while its content identity is being indexed.
+    #[serde(default)]
+    pub indexing: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LibraryPage {
+    pub captures: Vec<CaptureEntry>,
+    pub total: usize,
+    pub next_offset: Option<usize>,
+    pub indexing_count: usize,
 }
 fn default_segments() -> usize {
     1
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct IndexEntry {
     id: String,
     relative_path: PathBuf,
@@ -194,7 +218,7 @@ impl SessionLibrary {
     }
     pub fn profiles(&self) -> Result<Vec<CaptureProfile>> {
         let mut result = Vec::new();
-        for entry in fs::read_dir(&self.sidecars)?.take(MAX_FILES + 1) {
+        for entry in fs::read_dir(&self.sidecars)? {
             let entry = entry?;
             let name = entry.file_name().to_string_lossy().into_owned();
             if let Some(key) = name
@@ -238,15 +262,101 @@ impl SessionLibrary {
         anyhow::bail!("Capture is unavailable (rotated or removed; refresh list)")
     }
     pub fn list(&self, filter: &LibraryFilter) -> Result<Vec<CaptureEntry>> {
+        Ok(self.list_impl(filter, 0, usize::MAX)?.captures)
+    }
+
+    pub fn entry(&self, id: &str) -> Result<CaptureEntry> {
+        validate_id(id)?;
+        let (_, bytes, modified_ms, summary, segments, _) = self
+            .grouped()?
+            .into_iter()
+            .find(|entry| entry.0 == id)
+            .context("Capture is unavailable")?;
+        Ok(CaptureEntry {
+            id: id.into(),
+            bytes,
+            modified_ms,
+            summary,
+            segments,
+            indexing: false,
+            metadata: self.load_metadata(id)?,
+            regions: self.load_regions(id)?,
+        })
+    }
+
+    /// List a bounded page without loading annotations outside an unfiltered page.
+    pub fn list_page(
+        &self,
+        filter: &LibraryFilter,
+        offset: usize,
+        limit: usize,
+    ) -> Result<LibraryPage> {
+        ensure!((1..=500).contains(&limit), "Page size must be 1..500");
+        self.list_impl(filter, offset, limit)
+    }
+
+    fn list_impl(
+        &self,
+        filter: &LibraryFilter,
+        offset: usize,
+        limit: usize,
+    ) -> Result<LibraryPage> {
         ensure!(filter.query.len() <= 4096, "Search is too long");
         let query = filter.query.to_lowercase();
         let cache_path = self.sidecars.join("sidecar_cache.json");
         ensure_no_symlink(&cache_path)?;
         let mut sidecar_cache: BTreeMap<String, CachedSidecar> =
-            load_json(&cache_path).unwrap_or_default();
+            load_json_limited(&cache_path, MAX_CATALOG_BYTES).unwrap_or_default();
         let mut dirty = false;
         let mut result = Vec::new();
-        for (id, bytes, modified_ms, summary, segments, _) in group_entries(self.refresh()?) {
+        let groups = self.grouped()?;
+        let live: std::collections::BTreeSet<_> =
+            groups.iter().map(|entry| entry.0.as_str()).collect();
+        let old_cache_len = sidecar_cache.len();
+        sidecar_cache.retain(|id, _| live.contains(id.as_str()));
+        dirty |= old_cache_len != sidecar_cache.len();
+        let indexing_count = groups
+            .iter()
+            .filter(|g| g.0.starts_with("pending:"))
+            .count();
+        let unfiltered =
+            filter.query.is_empty() && filter.target.is_none() && filter.scene.is_none();
+        let mut total = 0usize;
+        for (id, bytes, modified_ms, summary, segments, _) in groups {
+            if unfiltered {
+                let position = total;
+                total += 1;
+                if position < offset || result.len() >= limit {
+                    continue;
+                }
+            }
+            let indexing = id.starts_with("pending:");
+            if indexing {
+                if !unfiltered {
+                    if filter.target.is_some()
+                        || filter.scene.is_some()
+                        || (!query.is_empty() && !summary.contains(&query))
+                    {
+                        continue;
+                    }
+                    let position = total;
+                    total += 1;
+                    if position < offset || result.len() >= limit {
+                        continue;
+                    }
+                }
+                result.push(CaptureEntry {
+                    id,
+                    metadata: CaptureMetadata::default(),
+                    regions: Vec::new(),
+                    bytes,
+                    modified_ms,
+                    summary,
+                    segments,
+                    indexing: true,
+                });
+                continue;
+            }
             let meta_path = self.annotation_path(&id, "metadata")?;
             let regions_path = self.annotation_path(&id, "regions")?;
             let meta_mtime = file_mtime_ms(&meta_path);
@@ -285,7 +395,7 @@ impl SessionLibrary {
             let when = chrono::DateTime::from_timestamp_millis(modified_ms as i64)
                 .map(|dt| {
                     dt.with_timezone(&chrono::Local)
-                        .format("%Y-%m-%d %m-%d %H:%M:%S")
+                        .format("%Y-%m-%d %H:%M:%S")
                         .to_string()
                 })
                 .unwrap_or_default();
@@ -304,6 +414,13 @@ impl SessionLibrary {
             )
             .to_lowercase();
             if matches && (query.is_empty() || searchable.contains(&query)) {
+                if !unfiltered {
+                    let position = total;
+                    total += 1;
+                    if position < offset || result.len() >= limit {
+                        continue;
+                    }
+                }
                 result.push(CaptureEntry {
                     regions,
                     id,
@@ -312,14 +429,22 @@ impl SessionLibrary {
                     modified_ms,
                     summary,
                     segments,
+                    indexing,
                 });
             }
         }
         if dirty {
-            let _ = atomic_json(&cache_path, &sidecar_cache);
+            let _ = atomic_json_limited(&cache_path, &sidecar_cache, MAX_CATALOG_BYTES);
         }
-        result.sort_by_key(|e| std::cmp::Reverse(e.modified_ms));
-        Ok(result)
+        let next_offset = offset
+            .checked_add(result.len())
+            .filter(|next| *next < total);
+        Ok(LibraryPage {
+            captures: result,
+            total,
+            next_offset,
+            indexing_count,
+        })
     }
     fn safe_capture_path(&self, relative: &Path) -> Result<PathBuf> {
         ensure!(
@@ -330,7 +455,9 @@ impl SessionLibrary {
             "Invalid capture path"
         );
         let path = self.root.join(relative);
-        ensure_no_symlink(&path)?;
+        for ancestor in path.ancestors().take_while(|p| p.starts_with(&self.root)) {
+            ensure_no_symlink(ancestor)?;
+        }
         let resolved = path.canonicalize()?;
         ensure!(
             resolved.starts_with(&self.root) && resolved.is_file(),
@@ -338,15 +465,76 @@ impl SessionLibrary {
         );
         Ok(resolved)
     }
+    fn catalog_stamp(&self) -> Vec<Option<(SystemTime, u64)>> {
+        [
+            &self.root,
+            &self.root.join("protected"),
+            &self.root.join("incidents"),
+            &self.sidecars.join("index.json"),
+        ]
+        .iter()
+        .map(|path| {
+            fs::symlink_metadata(path).ok().and_then(|metadata| {
+                metadata
+                    .modified()
+                    .ok()
+                    .map(|modified| (modified, metadata.len()))
+            })
+        })
+        .collect()
+    }
+
     fn refresh(&self) -> Result<Vec<IndexEntry>> {
+        let cache = REFRESH_CACHE.get_or_init(|| Mutex::new(None));
+        let stamp = self.catalog_stamp();
+        if let Some(cached) = cache.lock().unwrap_or_else(|p| p.into_inner()).as_ref()
+            && cached.root == self.root
+            && cached.stamp == stamp
+            && cached.refreshed.elapsed() < Duration::from_secs(2)
+        {
+            return Ok(cached.entries.clone());
+        }
+        let entries = self.refresh_with_hash_budget(MAX_REFRESH_HASH_BYTES)?;
+        let mut groups = group_entries(entries.clone());
+        groups.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+        *cache.lock().unwrap_or_else(|p| p.into_inner()) = Some(RefreshCache {
+            root: self.root.clone(),
+            stamp: self.catalog_stamp(),
+            refreshed: Instant::now(),
+            entries: entries.clone(),
+            groups,
+        });
+        Ok(entries)
+    }
+
+    fn grouped(&self) -> Result<Vec<GroupedEntry>> {
+        let entries = self.refresh()?;
+        if let Some(cached) = REFRESH_CACHE.get().and_then(|cache| {
+            cache.lock().ok().and_then(|guard| {
+                guard
+                    .as_ref()
+                    .filter(|value| value.root == self.root)
+                    .map(|value| value.groups.clone())
+            })
+        }) {
+            return Ok(cached);
+        }
+        let mut groups = group_entries(entries);
+        groups.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+        Ok(groups)
+    }
+
+    fn refresh_with_hash_budget(&self, hash_budget: u64) -> Result<Vec<IndexEntry>> {
         let index_path = self.sidecars.join("index.json");
         ensure_no_symlink(&index_path)?;
-        // The index is disposable; annotations are independent of its health.
-        let cached: Vec<IndexEntry> = load_json(&index_path).unwrap_or_default();
+        // Persist every discovered path, including pending work. A hash budget
+        // limits this pass rather than truncating the durable catalog.
+        let cached: Vec<IndexEntry> =
+            load_json_limited(&index_path, MAX_CATALOG_BYTES).unwrap_or_default();
         let cache: BTreeMap<_, _> = cached
-            .into_iter()
-            .take(MAX_FILES)
-            .filter(|e| validate_id(&e.id).is_ok())
+            .iter()
+            .filter(|e| validate_id(&e.id).is_ok() || e.id.starts_with("pending:"))
+            .cloned()
             .map(|e| (e.relative_path.clone(), e))
             .collect();
         let mut files = Vec::new();
@@ -368,10 +556,6 @@ impl SessionLibrary {
                 {
                     continue;
                 }
-                ensure!(
-                    files.len() < MAX_FILES,
-                    "Capture library exceeds 4096 files"
-                );
                 let path = entry.path();
                 let metadata = entry.metadata()?;
                 ensure!(
@@ -390,9 +574,10 @@ impl SessionLibrary {
                     e.bytes == metadata.len()
                         && e.modified_ms == modified_ms
                         && !e.summary.is_empty()
+                        && validate_id(&e.id).is_ok()
                 }) {
                     files.push(old.clone());
-                } else if hashed_bytes.saturating_add(metadata.len()) <= MAX_REFRESH_HASH_BYTES {
+                } else if hashed_bytes.saturating_add(metadata.len()) <= hash_budget {
                     hashed_bytes = hashed_bytes.saturating_add(metadata.len());
                     files.push(IndexEntry {
                         id: capture_id(&path)?,
@@ -401,14 +586,29 @@ impl SessionLibrary {
                         modified_ms,
                         summary: quick_capture_summary(&path),
                     });
+                } else {
+                    let pending_id = format!(
+                        "pending:{:x}",
+                        Sha256::digest(relative.as_os_str().as_encoded_bytes())
+                    );
+                    files.push(IndexEntry {
+                        id: pending_id,
+                        relative_path: relative,
+                        bytes: metadata.len(),
+                        modified_ms,
+                        summary: "indexing".into(),
+                    });
                 }
             }
         }
-        // Stable content identity collapses duplicate copies without changing annotations.
         files.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+        if files != cached {
+            atomic_json_limited(&index_path, &files, MAX_CATALOG_BYTES)?;
+        }
+        // Keep all paths in the index so duplicate copies are not rehashed.
+        // The public catalog retains the existing content-identity semantics.
         let mut seen = std::collections::BTreeSet::new();
         files.retain(|e| seen.insert(e.id.clone()));
-        atomic_json(&index_path, &files)?;
         Ok(files)
     }
 }
@@ -638,7 +838,7 @@ fn file_mtime_ms(path: &Path) -> u64 {
 fn ensure_no_symlink(path: &Path) -> Result<()> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => ensure!(
-            !metadata.file_type().is_symlink(),
+            !is_link_or_reparse(&metadata),
             "Library paths must not be symbolic links"
         ),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -646,19 +846,32 @@ fn ensure_no_symlink(path: &Path) -> Result<()> {
     }
     Ok(())
 }
+fn is_link_or_reparse(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        metadata.file_type().is_symlink() || metadata.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        metadata.file_type().is_symlink()
+    }
+}
+
 fn load_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
+    load_json_limited(path, MAX_SIDECAR)
+}
+fn load_json_limited<T: serde::de::DeserializeOwned>(path: &Path, limit: u64) -> Result<T> {
     ensure_no_symlink(path)?;
     ensure!(
-        path.metadata()?.len() <= MAX_SIDECAR,
-        "Sidecar exceeds 2 MiB"
+        path.metadata()?.len() <= limit,
+        "Catalog or sidecar exceeds its size bound"
     );
     let mut bytes = Vec::new();
-    File::open(path)?
-        .take(MAX_SIDECAR + 1)
-        .read_to_end(&mut bytes)?;
+    File::open(path)?.take(limit + 1).read_to_end(&mut bytes)?;
     ensure!(
-        bytes.len() as u64 <= MAX_SIDECAR,
-        "Sidecar grew beyond 2 MiB"
+        bytes.len() as u64 <= limit,
+        "Catalog or sidecar grew beyond its size bound"
     );
     Ok(serde_json::from_slice(&bytes)?)
 }
@@ -669,25 +882,34 @@ fn load_or_default<T: serde::de::DeserializeOwned + Default>(path: &Path) -> Res
     load_json(path)
 }
 fn atomic_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<()> {
+    atomic_json_limited(path, value, MAX_SIDECAR)
+}
+fn atomic_json_limited<T: Serialize + ?Sized>(path: &Path, value: &T, limit: u64) -> Result<()> {
+    ensure_no_symlink(path)?;
     let bytes = serde_json::to_vec_pretty(value)?;
-    ensure!(bytes.len() as u64 <= MAX_SIDECAR, "Sidecar exceeds 2 MiB");
+    ensure!(
+        bytes.len() as u64 <= limit,
+        "Catalog or sidecar exceeds its size bound"
+    );
     let temporary = path.with_extension(format!(
         "{}.{}.tmp",
         std::process::id(),
         SERIAL.fetch_add(1, Ordering::Relaxed)
     ));
+    let mut created = false;
     let result = (|| -> Result<()> {
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&temporary)?;
+        created = true;
         file.write_all(&bytes)?;
         file.sync_all()?;
         drop(file);
         fs::rename(&temporary, path)?;
         Ok(())
     })();
-    if result.is_err() {
+    if result.is_err() && created {
         let _ = fs::remove_file(&temporary);
     }
     result
@@ -829,5 +1051,84 @@ mod tests {
             CaptureMetadata::default()
         );
         assert!(library.load_regions(&id).unwrap().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod catalog_regressions {
+    use super::*;
+
+    #[test]
+    fn exhausted_hash_pass_preserves_completed_entries_and_visible_pending_work() {
+        let temporary = tempfile::tempdir().unwrap();
+        let library = SessionLibrary::new(temporary.path()).unwrap();
+        fs::write(temporary.path().join("a.jsonl"), b"aaaa").unwrap();
+        fs::write(temporary.path().join("b.jsonl"), b"bbbb").unwrap();
+        fs::write(temporary.path().join("c.jsonl"), b"cccc").unwrap();
+        let first = library.refresh_with_hash_budget(4).unwrap();
+        assert_eq!(first.len(), 3);
+        assert_eq!(
+            first.iter().filter(|e| validate_id(&e.id).is_ok()).count(),
+            1
+        );
+        let completed = first.iter().find(|e| validate_id(&e.id).is_ok()).unwrap();
+        let id = completed.id.clone();
+        library
+            .save_metadata(
+                &id,
+                &CaptureMetadata {
+                    name: "Preserved".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let second = library.refresh_with_hash_budget(4).unwrap();
+        assert_eq!(second.len(), 3);
+        assert_eq!(
+            second.iter().filter(|e| validate_id(&e.id).is_ok()).count(),
+            2
+        );
+        assert!(second.iter().any(|e| e.id == id));
+        assert_eq!(library.load_metadata(&id).unwrap().name, "Preserved");
+        let final_pass = library.refresh_with_hash_budget(4).unwrap();
+        assert_eq!(final_pass.len(), 3);
+        assert!(final_pass.iter().all(|e| validate_id(&e.id).is_ok()));
+        let persisted: Vec<IndexEntry> =
+            load_json_limited(&library.sidecars.join("index.json"), MAX_CATALOG_BYTES).unwrap();
+        assert_eq!(persisted.len(), 3);
+        for pending in first.iter().filter(|e| e.id.starts_with("pending:")) {
+            assert!(library.resolve(&pending.id).is_err());
+        }
+    }
+
+    #[test]
+    fn more_than_4096_captures_remain_accessible_in_bounded_pages() {
+        let temporary = tempfile::tempdir().unwrap();
+        for index in 0..4098 {
+            fs::write(
+                temporary.path().join(format!("capture-{index}.jsonl")),
+                format!("capture {index}"),
+            )
+            .unwrap();
+        }
+        let library = SessionLibrary::new(temporary.path()).unwrap();
+        let first = library
+            .list_page(&LibraryFilter::default(), 0, 200)
+            .unwrap();
+        assert_eq!(first.total, 4098);
+        assert_eq!(first.captures.len(), 200);
+        assert_eq!(first.next_offset, Some(200));
+        let last = library
+            .list_page(&LibraryFilter::default(), 4000, 200)
+            .unwrap();
+        assert_eq!(last.captures.len(), 98);
+        assert_eq!(last.next_offset, None);
+        assert!(last.captures.iter().all(|e| !e.indexing));
+        assert_eq!(library.list(&LibraryFilter::default()).unwrap().len(), 4098);
+        assert!(
+            library
+                .list_page(&LibraryFilter::default(), 0, 501)
+                .is_err()
+        );
     }
 }

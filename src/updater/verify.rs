@@ -1,8 +1,5 @@
 use anyhow::{Context, Result, ensure};
-use minisign_verify::{PublicKey, Signature};
 use sha2::{Digest, Sha256};
-#[cfg(target_os = "linux")]
-use std::process::Command;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -36,17 +33,7 @@ pub fn is_newer(current: &str, candidate: &str) -> bool {
 }
 
 pub fn is_allowed_github_url(url: &str) -> bool {
-    let Some(rest) = url.strip_prefix("https://") else {
-        return false;
-    };
-    let host = rest.split('/').next().unwrap_or("");
-    matches!(
-        host,
-        "api.github.com"
-            | "github.com"
-            | "objects.githubusercontent.com"
-            | "release-assets.githubusercontent.com"
-    )
+    http::allowed_host_url(url)
 }
 
 pub fn parse_sha256sums(text: &str, asset_name: &str) -> Option<String> {
@@ -73,34 +60,8 @@ pub fn parse_sha256sums(text: &str, asset_name: &str) -> Option<String> {
     None
 }
 
-pub fn verify_manifest(manifest: &[u8], signature: &[u8]) -> Result<()> {
-    verify_manifest_with_key(manifest, signature, super::RELEASE_SIGNING_PUBLIC_KEY)
-}
-
-pub(super) fn verify_manifest_with_key(
-    manifest: &[u8],
-    signature: &[u8],
-    public_key_b64: &str,
-) -> Result<()> {
-    ensure!(
-        !manifest.is_empty(),
-        "Release manifest SHA256SUMS.txt is empty"
-    );
-    ensure!(
-        !signature.is_empty(),
-        "Release manifest signature SHA256SUMS.txt.minisig is empty"
-    );
-    let public_key = PublicKey::from_base64(public_key_b64)
-        .map_err(|e| anyhow::anyhow!("Invalid embedded release signing public key: {e}"))?;
-    let sig_text =
-        std::str::from_utf8(signature).context("Invalid SHA256SUMS.txt.minisig UTF-8 encoding")?;
-    let sig = Signature::decode(sig_text)
-        .map_err(|e| anyhow::anyhow!("Invalid SHA256SUMS.txt.minisig signature format: {e}"))?;
-    public_key
-        .verify(manifest, &sig, false)
-        .map_err(|e| anyhow::anyhow!("Release manifest signature verification failed: {e}"))?;
-    Ok(())
-}
+#[cfg(test)]
+pub(super) use crate::update_manifest::verify_with_key as verify_manifest_with_key;
 
 pub(super) fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
@@ -293,202 +254,6 @@ impl Drop for StageDirGuard {
     }
 }
 
-pub(super) fn http_get<F>(url: &str, max_bytes: usize, progress: F) -> Result<Vec<u8>>
-where
-    F: Fn(u8),
-{
-    ensure!(is_allowed_github_url(url), "Disallowed GitHub URL");
-    #[cfg(windows)]
-    {
-        winhttp_get(url, max_bytes, progress)
-    }
-    #[cfg(target_os = "linux")]
-    {
-        linux_http_get(url, max_bytes, progress)
-    }
-}
-
-#[cfg(windows)]
-fn winhttp_get<F>(url: &str, max_bytes: usize, progress: F) -> Result<Vec<u8>>
-where
-    F: Fn(u8),
-{
-    use std::ffi::c_void;
-    use windows::{
-        Win32::Networking::WinHttp::{
-            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_QUERY_CONTENT_LENGTH,
-            WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle,
-            WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
-            WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
-        },
-        core::PCWSTR,
-    };
-
-    struct Handle(*mut c_void);
-    impl Drop for Handle {
-        fn drop(&mut self) {
-            if !self.0.is_null() {
-                unsafe {
-                    let _ = WinHttpCloseHandle(self.0);
-                }
-            }
-        }
-    }
-
-    let rest = url
-        .strip_prefix("https://")
-        .context("Only HTTPS URLs are supported")?;
-    let (host_port, path_part) = match rest.find('/') {
-        Some(idx) => (&rest[..idx], &rest[idx..]),
-        None => (rest, "/"),
-    };
-    let (host, port) = match host_port.split_once(':') {
-        Some((h, p)) => (h, p.parse::<u16>().context("Invalid HTTPS port")?),
-        None => (host_port, 443),
-    };
-    let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain([0]).collect() };
-
-    let agent_w = wide(USER_AGENT);
-    let host_w = wide(host);
-    let path_w = wide(path_part);
-    let method_w = wide("GET");
-    let headers_w =
-        wide("Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n");
-
-    unsafe {
-        let session = WinHttpOpen(
-            PCWSTR(agent_w.as_ptr()),
-            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-            None,
-            None,
-            0,
-        );
-        ensure!(!session.is_null(), "WinHttpOpen failed");
-        let session = Handle(session);
-
-        let connect = WinHttpConnect(session.0, PCWSTR(host_w.as_ptr()), port, 0);
-        ensure!(!connect.is_null(), "WinHttpConnect failed");
-        let connect = Handle(connect);
-
-        let request = WinHttpOpenRequest(
-            connect.0,
-            PCWSTR(method_w.as_ptr()),
-            PCWSTR(path_w.as_ptr()),
-            None,
-            None,
-            std::ptr::null(),
-            WINHTTP_FLAG_SECURE,
-        );
-        ensure!(!request.is_null(), "WinHttpOpenRequest failed");
-        let request = Handle(request);
-
-        WinHttpSendRequest(
-            request.0,
-            Some(&headers_w[..headers_w.len() - 1]),
-            None,
-            0,
-            0,
-            0,
-        )?;
-        WinHttpReceiveResponse(request.0, std::ptr::null_mut())?;
-
-        let mut status: u32 = 0;
-        let mut status_len = std::mem::size_of::<u32>() as u32;
-        WinHttpQueryHeaders(
-            request.0,
-            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-            None,
-            Some((&mut status as *mut u32).cast()),
-            &mut status_len,
-            std::ptr::null_mut(),
-        )?;
-        ensure!(status == 200, "Unexpected HTTP status {status}");
-
-        let mut content_length: u32 = 0;
-        let mut cl_len = std::mem::size_of::<u32>() as u32;
-        let total = if WinHttpQueryHeaders(
-            request.0,
-            WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
-            None,
-            Some((&mut content_length as *mut u32).cast()),
-            &mut cl_len,
-            std::ptr::null_mut(),
-        )
-        .is_ok()
-        {
-            content_length as usize
-        } else {
-            0
-        };
-        ensure!(total <= max_bytes, "Download exceeds size limit");
-
-        let mut data = Vec::with_capacity(total.min(1024 * 1024));
-        loop {
-            let mut avail: u32 = 0;
-            WinHttpQueryDataAvailable(request.0, &mut avail)?;
-            if avail == 0 {
-                break;
-            }
-            let chunk_len = avail as usize;
-            ensure!(
-                data.len().saturating_add(chunk_len) <= max_bytes,
-                "Download exceeds size limit"
-            );
-            let mut buf = vec![0u8; chunk_len];
-            let mut read: u32 = 0;
-            WinHttpReadData(request.0, buf.as_mut_ptr().cast(), avail, &mut read)?;
-            if read == 0 {
-                break;
-            }
-            data.extend_from_slice(&buf[..read as usize]);
-            if total > 0 {
-                let pct = ((data.len() as u64 * 99) / total as u64).min(99) as u8;
-                progress(pct);
-            }
-        }
-        Ok(data)
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn linux_http_get<F>(url: &str, max_bytes: usize, progress: F) -> Result<Vec<u8>>
-where
-    F: Fn(u8),
-{
-    progress(5);
-    let output = Command::new("curl")
-        .args([
-            "-fsSL",
-            "--proto",
-            "=https",
-            "--max-time",
-            "120",
-            "-A",
-            USER_AGENT,
-            "-H",
-            "Accept: application/vnd.github+json",
-            url,
-        ])
-        .output();
-    let bytes = match output {
-        Ok(res) if res.status.success() => res.stdout,
-        _ => {
-            let wget = Command::new("wget")
-                .args([
-                    "-qO-",
-                    "--https-only",
-                    "--timeout=120",
-                    "-U",
-                    USER_AGENT,
-                    url,
-                ])
-                .output()
-                .context("Neither curl nor wget succeeded")?;
-            ensure!(wget.status.success(), "Update download failed");
-            wget.stdout
-        }
-    };
-    ensure!(bytes.len() <= max_bytes, "Download exceeds size limit");
-    progress(99);
-    Ok(bytes)
-}
+#[path = "http.rs"]
+mod http;
+pub(super) use http::{http_get, is_release_asset_url, is_release_page_url};

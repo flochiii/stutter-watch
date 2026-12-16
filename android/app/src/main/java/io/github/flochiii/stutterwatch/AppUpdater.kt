@@ -10,30 +10,32 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
 import java.security.MessageDigest
+import java.nio.file.Files
 
 data class AndroidUpdateInfo(
     val version: String,
+    val tag: String,
     val apkName: String,
     val apkUrl: String,
     val sha256Url: String,
+    val signatureUrl: String,
     val releaseUrl: String,
 )
 
 object AppUpdater {
     private const val LATEST_API = "https://api.github.com/repos/flochiii/stutter-watch/releases/latest"
-    private val ALLOWED_HOSTS = setOf("github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com")
+    fun latestApiUrl() = LATEST_API
 
     fun parseSemVer(raw: String): Triple<Int, Int, Int>? {
         val cleaned = raw.trim().removePrefix("v").removePrefix("V")
-        if (cleaned.isEmpty() || cleaned.contains('-')) return null
+        if (cleaned.isEmpty() || cleaned.contains('-') || cleaned.contains('+')) return null
         val parts = cleaned.split('.')
         if (parts.size != 3) return null
         val major = parts[0].toIntOrNull() ?: return null
         val minor = parts[1].toIntOrNull() ?: return null
         val patch = parts[2].toIntOrNull() ?: return null
+        if (major < 0 || minor < 0 || patch < 0) return null
         return Triple(major, minor, patch)
     }
 
@@ -45,50 +47,41 @@ object AppUpdater {
         return c.third > cur.third
     }
 
-    fun isAllowedUrl(rawUrl: String): Boolean = runCatching {
-        val uri = Uri.parse(rawUrl)
-        uri.scheme.equals("https", ignoreCase = true) && uri.host?.lowercase() in ALLOWED_HOSTS
-    }.getOrDefault(false)
+    fun isAllowedUrl(rawUrl: String): Boolean = UpdateHttp.allowedUrl(rawUrl)
 
     suspend fun check(): Result<AndroidUpdateInfo?> = withContext(Dispatchers.IO) {
         runCatching {
-            val conn = (URL(LATEST_API).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 10_000
-                readTimeout = 15_000
-                setRequestProperty("Accept", "application/vnd.github+json")
-                setRequestProperty("User-Agent", "stutter-watch/${BuildConfig.VERSION_NAME}")
-            }
-            val code = conn.responseCode
-            require(code == 200) { "HTTP $code" }
-            val body = conn.inputStream.bufferedReader().use { it.readText() }
-            val json = JSONObject(body)
+            val json = JSONObject(UpdateHttp.request(LATEST_API, UpdateHttp.METADATA_LIMIT, apiRequest = true).toString(Charsets.UTF_8))
             if (json.optBoolean("draft") || json.optBoolean("prerelease")) return@runCatching null
             val tag = json.optString("tag_name")
-            if (!isNewer(tag, BuildConfig.VERSION_NAME)) return@runCatching null
-            val version = tag.trim().removePrefix("v").removePrefix("V")
+            if (!UpdateHttp.canonicalTag(tag) || !isNewer(tag, BuildConfig.VERSION_NAME)) return@runCatching null
+            val version = tag.removePrefix("v")
             val assets = json.optJSONArray("assets") ?: return@runCatching null
             val preferArm64 = Build.SUPPORTED_64_BIT_ABIS.any { it == "arm64-v8a" }
             val preferredName = "stutter-watch-android-v$version-arm64.apk"
             val universalName = "stutter-watch-android-v$version-universal.apk"
-            var apkName: String? = null
-            var apkUrl: String? = null
-            var shaUrl: String? = null
+            var apk: Pair<String, String>? = null
+            var sums: String? = null
+            var signature: String? = null
             for (i in 0 until assets.length()) {
                 val asset = assets.optJSONObject(i) ?: continue
                 val name = asset.optString("name")
                 val url = asset.optString("browser_download_url")
-                if (!isAllowedUrl(url)) continue
+                if (!UpdateHttp.releaseAssetUrl(url, tag, name)) continue
                 when (name) {
-                    "SHA256SUMS.txt" -> shaUrl = url
-                    preferredName -> if (preferArm64) { apkName = name; apkUrl = url }
-                    universalName -> if (apkUrl == null) { apkName = name; apkUrl = url }
+                    "SHA256SUMS.txt" -> sums = url
+                    "SHA256SUMS.txt.minisig" -> signature = url
+                    preferredName -> if (preferArm64) apk = name to url
+                    universalName -> if (apk == null) apk = name to url
                 }
             }
-            val finalApkName = apkName ?: return@runCatching null
-            val finalApkUrl = apkUrl ?: return@runCatching null
-            val finalShaUrl = shaUrl ?: return@runCatching null
-            val htmlUrl = json.optString("html_url").takeIf { isAllowedUrl(it) } ?: "https://github.com/flochiii/stutter-watch/releases/latest"
-            AndroidUpdateInfo(version, finalApkName, finalApkUrl, finalShaUrl, htmlUrl)
+            val (apkName, apkUrl) = apk ?: return@runCatching null
+            val manifestUrl = sums ?: return@runCatching null
+            val signatureUrl = signature ?: return@runCatching null
+            val releaseUrl = json.optString("html_url")
+                .takeIf(UpdateHttp::releasesPageUrl)
+                ?: "https://github.com/flochiii/stutter-watch/releases/latest"
+            AndroidUpdateInfo(version, tag, apkName, apkUrl, manifestUrl, signatureUrl, releaseUrl)
         }
     }
 
@@ -98,95 +91,89 @@ object AppUpdater {
         onProgress: (Int) -> Unit,
     ): Result<Boolean> = withContext(Dispatchers.IO) {
         runCatching {
-            val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
-            updatesDir.listFiles()?.forEach { it.delete() }
-
-            val sumsText = downloadText(info.sha256Url)
-            val expectedSha = sumsText.lineSequence()
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-                .firstNotNullOfOrNull { line ->
-                    val parts = line.split(Regex("\\s+"), limit = 2)
-                    if (parts.size == 2 && parts[1].removePrefix("*") == info.apkName) parts[0].lowercase() else null
-                } ?: error("Checksum missing for ${info.apkName}")
-
-            val apkFile = File(updatesDir, info.apkName)
-            val digest = MessageDigest.getInstance("SHA-256")
-            downloadFile(info.apkUrl, apkFile, digest, onProgress)
-            val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
-            require(actualSha == expectedSha) { "SHA-256 mismatch" }
-
-            withContext(Dispatchers.Main) {
-                if (!context.packageManager.canRequestPackageInstalls()) {
-                    val permIntent = Intent(
-                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                        Uri.parse("package:${context.packageName}"),
-                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    context.startActivity(permIntent)
-                    false
-                } else {
-                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
-                    val install = Intent(Intent.ACTION_VIEW).apply {
-                        setDataAndType(uri, "application/vnd.android.package-archive")
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    context.startActivity(install)
-                    true
-                }
+            require(UpdateHttp.releaseAssetUrl(info.apkUrl, info.tag, info.apkName)
+                && UpdateHttp.releaseAssetUrl(info.sha256Url, info.tag, "SHA256SUMS.txt")
+                && UpdateHttp.releaseAssetUrl(info.signatureUrl, info.tag, "SHA256SUMS.txt.minisig")) {
+                "Update assets do not belong to the selected release"
             }
-        }
-    }
-
-    private fun downloadText(rawUrl: String): String {
-        require(isAllowedUrl(rawUrl)) { "Disallowed URL" }
-        val conn = openFollowed(rawUrl)
-        return conn.inputStream.bufferedReader().use { it.readText() }
-    }
-
-    private fun downloadFile(rawUrl: String, dest: File, digest: MessageDigest, onProgress: (Int) -> Unit) {
-        require(isAllowedUrl(rawUrl)) { "Disallowed URL" }
-        val conn = openFollowed(rawUrl)
-        val total = conn.contentLengthLong
-        var downloaded = 0L
-        var lastPct = -1
-        conn.inputStream.use { input ->
-            dest.outputStream().use { output ->
-                val buf = ByteArray(16384)
-                while (true) {
-                    val n = input.read(buf)
-                    if (n < 0) break
-                    output.write(buf, 0, n)
-                    digest.update(buf, 0, n)
-                    downloaded += n
-                    if (total > 0) {
-                        val pct = ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
-                        if (pct != lastPct) { lastPct = pct; onProgress(pct) }
-                    }
-                }
-            }
-        }
-    }
-
-    private fun openFollowed(rawUrl: String): HttpURLConnection {
-        var url = rawUrl
-        repeat(5) {
-            require(isAllowedUrl(url)) { "Disallowed redirect" }
-            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = false
-                connectTimeout = 10_000
-                readTimeout = 30_000
-                setRequestProperty("User-Agent", "stutter-watch/${BuildConfig.VERSION_NAME}")
-            }
-            val code = conn.responseCode
-            if (code in 300..399) {
-                val loc = conn.getHeaderField("Location") ?: error("Redirect missing location")
-                conn.disconnect()
-                url = loc
+            val updatesDir = File(context.cacheDir, "updates")
+            ensureOwnedDirectory(updatesDir)
+            val manifest = UpdateHttp.request(info.sha256Url, UpdateHttp.METADATA_LIMIT)
+            val signature = UpdateHttp.request(info.signatureUrl, UpdateHttp.SIGNATURE_LIMIT)
+            // Verify authenticity before requesting or downloading the APK.
+            NativeCore.verifyReleaseManifest(manifest, signature)
+            val expected = UpdateHttp.expectedChecksum(manifest, info.apkName)
+            val finalApk = File(updatesDir, info.apkName)
+            if (finalApk.exists()) {
+                require(sha256(finalApk) == expected) { "Existing cached APK differs from the signed release" }
             } else {
-                require(code == 200) { "HTTP $code" }
-                return conn
+                val temporary = File.createTempFile("stutter-watch-android-", ".partial", updatesDir)
+                try {
+                    UpdateHttp.download(info.apkUrl, info.tag, info.apkName, expected, temporary, onProgress)
+                    require(temporary.isFile && temporary.length() > 0)
+                    require(temporary.renameTo(finalApk)) { "Could not publish verified update APK" }
+                } finally {
+                    temporary.delete()
+                }
+            }
+            installOrRequestPermission(context, finalApk)
+        }
+    }
+
+    private fun sha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(32 * 1024)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
             }
         }
-        error("Too many redirects")
+        return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
     }
+
+    private fun ensureOwnedDirectory(directory: File) {
+        val parentFile = directory.parentFile ?: error("Update cache has no parent")
+        val parent = parentFile.canonicalFile
+        require(parent == parentFile.absoluteFile.normalize()) { "Update cache parent changed unexpectedly" }
+        if (!directory.exists()) {
+            require(directory.mkdir()) { "Could not create update cache" }
+            val owner = File(directory, "OWNER")
+            owner.outputStream().use { it.write("stutter-watch-owned-android-updates-v1\n".toByteArray()) }
+        }
+        require(directory.isDirectory && !Files.isSymbolicLink(directory.toPath())) {
+            "Update cache is not a regular private directory"
+        }
+        val owner = File(directory, "OWNER")
+        require(owner.isFile && !Files.isSymbolicLink(owner.toPath())
+            && owner.readText() == "stutter-watch-owned-android-updates-v1\n") {
+            "Unrecognized update cache; preserving files"
+        }
+        directory.listFiles()?.filter { file ->
+            file != owner && file.isFile && !Files.isSymbolicLink(file.toPath())
+                && file.name.startsWith("stutter-watch-android-") && file.name.endsWith(".partial")
+                && System.currentTimeMillis() - file.lastModified() > 24 * 60 * 60 * 1000
+        }?.forEach { it.delete() }
+    }
+
+    private suspend fun installOrRequestPermission(context: Context, apkFile: File): Boolean =
+        withContext(Dispatchers.Main) {
+            if (!context.packageManager.canRequestPackageInstalls()) {
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${context.packageName}"),
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(intent)
+                false
+            } else {
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
+                val install = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, "application/vnd.android.package-archive")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(install)
+                true
+            }
+        }
 }

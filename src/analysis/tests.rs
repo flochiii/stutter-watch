@@ -1,6 +1,52 @@
 use super::render::localized_metric_name;
 use super::*;
 use std::path::Path;
+
+#[test]
+fn frame_observation_working_set_interns_series_labels_and_uses_compact_rows() {
+    let mut input = CompactObservationSeries::default();
+    let first = input.intern_jank_type("JankAppDeadlineMissed");
+    let second = input.intern_jank_type("JankAppDeadlineMissed");
+    assert_eq!(first, second);
+    assert_eq!(input.jank_types.len(), 1);
+    assert!(std::mem::size_of::<CompactObservation>() < std::mem::size_of::<FrameObservation>());
+
+    let observations = (1..=32).map(|index| FrameObservation {
+        timestamp_ms: index as f64 * 16.0,
+        duration_ms: 16.0,
+        source: "frame_timeline_shared_provenance".into(),
+        stream_id: Some("stream-shared".into()),
+        jank_type: Some("JankAppDeadlineMissed".into()),
+        completeness: FrameCompleteness::Complete,
+        ..Default::default()
+    });
+    let records = vec![Record::Sample(Box::new(Sample {
+        frames: Frames {
+            observations: observations.collect(),
+            ..Default::default()
+        },
+        ..Default::default()
+    }))];
+    let result = analyze_records(&records, &AnalysisOptions::default()).unwrap();
+    let series = &result.series[0];
+    assert_eq!(series.source, "frame_timeline_shared_provenance");
+    assert_eq!(series.stream_id.as_deref(), Some("stream-shared"));
+    assert!(
+        series
+            .points
+            .iter()
+            .all(|point| point.jank_type.as_deref() == Some("JankAppDeadlineMissed"))
+    );
+    assert_eq!(
+        result
+            .findings
+            .iter()
+            .filter(|finding| finding.category == "frame_classification")
+            .count(),
+        32
+    );
+}
+
 fn capture(durations: &[f64]) -> Vec<Record> {
     let mut timestamp = 0.0;
     let observations = durations

@@ -131,7 +131,8 @@ private val MutedInk = Color(0xff9ca7b7)
         }
     }
 
-    fun refresh() = run("list", JSONObject().put("query", query)) { library = it }
+    fun loadPage(offset: Int) = run("list", JSONObject().put("query", query).put("offset",offset).put("limit",200)) { library = it }
+    fun refresh() = loadPage(0)
     fun edit(key: String, value: String) { metadata = JSONObject(metadata.toString()).put(key, value) }
 
     val saveMarkdown = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/markdown")) { uri ->
@@ -151,9 +152,25 @@ private val MutedInk = Color(0xff9ca7b7)
             feedback = withContext(Dispatchers.IO) {
                 runCatching {
                     val exported = NativeCore.workbench(context, "export", selection).getString("filename")
-                    check(exported.matches(Regex("analysis-[0-9]+\\.png")))
+                    check(exported.matches(Regex("analysis-[0-9]+(?:-[0-9]+-[0-9]+)?\\.png")))
                     val file = context.filesDir.resolve("recordings/exports").resolve(exported)
-                    try { context.contentResolver.openOutputStream(uri)!!.use { output -> file.inputStream().use { it.copyTo(output) } } } finally { file.delete() }
+                    val lease = NativeCore.workbench(context, "lease_export", JSONObject().put("filename", exported))
+                        .getString("lease_id")
+                    try {
+                        check(file.isFile && !java.nio.file.Files.isSymbolicLink(file.toPath())) {
+                            "Internal export is unavailable"
+                        }
+                        val output = context.contentResolver.openOutputStream(uri)
+                            ?: error("Could not open the selected destination")
+                        output.use { stream -> file.inputStream().use { it.copyTo(stream) } }
+                    } finally {
+                        val released = NativeCore.workbench(
+                            context,
+                            "release_export_lease",
+                            JSONObject().put("lease_id", lease),
+                        )
+                        check(released.optBoolean("released")) { "Could not release internal export lease" }
+                    }
                     tr["saved_export"]
                 }.getOrElse { it.message.orEmpty() }
             }
@@ -173,8 +190,8 @@ private val MutedInk = Color(0xff9ca7b7)
                             name?.endsWith(".jsonl.lz4", true) == true -> "jsonl.lz4"
                             else -> "jsonl"
                         }
-                        val temporary = context.filesDir.resolve("recordings").apply { mkdirs() }.resolve("picker-${System.currentTimeMillis()}.$suffix")
-                        try {
+                        OwnedImport.create(context.filesDir.resolve("recordings"), suffix).use { owned ->
+                            val temporary = owned.file
                             context.contentResolver.openInputStream(uri)!!.use { input ->
                                 temporary.outputStream().use { output ->
                                     val buffer = ByteArray(32768)
@@ -184,13 +201,13 @@ private val MutedInk = Color(0xff9ca7b7)
                                         if (count < 0) break
                                         size += count
                                         check(size <= 128L * 1024 * 1024) { "Capture exceeds 128 MB" }
+                                        check(temporary.parentFile!!.usableSpace > OwnedImport.RESERVE + count) { "Import would consume the recording disk reserve" }
                                         output.write(buffer, 0, count)
                                     }
                                 }
                             }
+                            check(temporary.parentFile!!.usableSpace > OwnedImport.RESERVE + temporary.length()) { "Import would consume the recording disk reserve" }
                             NativeCore.workbench(context, "import", JSONObject().put("path", temporary.name))
-                        } finally {
-                            temporary.delete()
                         }
                     }
                 }
@@ -258,6 +275,15 @@ private val MutedInk = Color(0xff9ca7b7)
         }
         if (busy) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
         if (feedback.isNotBlank()) item { Text(feedback, fontSize = 12.sp, color = AccentBlue) }
+        if (library.optInt("offset")>0 || !library.isNull("next_offset")) item {
+            val offset = library.optInt("offset")
+            val next = library.optInt("next_offset",-1)
+            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                OutlinedButton({ loadPage((offset-200).coerceAtLeast(0)) },enabled=!busy && offset>0) { Text(tr["trace_previous_page"]) }
+                Text("${offset+1}–${offset+captureList.size} / ${library.optInt("total")}",fontSize=12.sp)
+                OutlinedButton({ loadPage(next) },enabled=!busy && next>=0) { Text(tr["trace_next_page"]) }
+            }
+        }
 
         if (before != null || after != null) {
             item {

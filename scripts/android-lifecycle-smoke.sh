@@ -8,7 +8,7 @@ if (( $# < 2 || $# > 3 )) || [[ ! "$1" =~ ^(4096|16384)$ ]] || [[ ! "$2" =~ ^[A-
 fi
 expected_page=$1
 avd_name=$2
-expected_tests=${3:-5}
+expected_tests=${3:-6}
 sdk_root=${ANDROID_SDK_ROOT:-${ANDROID_HOME:?ANDROID_HOME or ANDROID_SDK_ROOT is required}}
 adb=("$sdk_root/platform-tools/adb" -s emulator-5554)
 emulator="$sdk_root/emulator/emulator"

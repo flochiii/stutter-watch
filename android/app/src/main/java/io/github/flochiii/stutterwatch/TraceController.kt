@@ -59,7 +59,8 @@ class TraceController(private val context: Context) {
                 MonitorRuntime.update { state -> state.copy(detail="",helper=state.helper) }
             }.onFailure {
                 TraceArchive.stopped(current)
-                current.delete(); retryAt=SystemClock.elapsedRealtime()+30_000
+                if(!TraceArchive.isProtected(current)) current.delete()
+                retryAt=SystemClock.elapsedRealtime()+30_000
                 MonitorRuntime.update { state -> state.copy(detail=it.message.orEmpty()) }
             }
         }
@@ -82,10 +83,10 @@ class TraceController(private val context: Context) {
         val status=runCatching { JSONObject((backend ?: lastBackend)?.stopTrace() ?: "{}") }.getOrDefault(JSONObject())
         if(targets.length()>0 && !targetTruncated) targets.getJSONObject(targets.length()-1).put("end_ns",SystemClock.elapsedRealtimeNanos())
         val destination=root.resolve(current.name.removeSuffix(".partial")+if(protected) "-protected.perfetto-trace" else ".perfetto-trace")
-        if(current.length()>0 && current.length()<=17L*1024*1024) {
+        if(current.length()>0 || protected || TraceArchive.isProtected(current)) {
             if(current.renameTo(destination)) {
                 destination.resolveSibling(destination.name+".meta.json").writeText(
-                JSONObject().put("complete",status.optInt("exit",-1)==0).put("bytes",destination.length()).put("protected",protected)
+                JSONObject().put("complete",status.optInt("exit",-1)==0 && destination.length() in 1..17L*1024*1024).put("bytes",destination.length()).put("protected",protected)
                     .put("start_ms",startMs).put("end_ms",System.currentTimeMillis())
                     .put("boot_count",TraceArchive.bootCount(context)).put("start_elapsed_ms",startElapsed).put("end_elapsed_ms",SystemClock.elapsedRealtime())
                     .put("window_complete",!protected || SystemClock.elapsedRealtime()>=protectUntil)
@@ -93,11 +94,12 @@ class TraceController(private val context: Context) {
                     .put("target_selection_complete",!targetTruncated).put("timebase","boot_monotonic")
                     .put("granularity","per_frame").put("provenance","android.surfaceflinger.frametimeline")
                     .put("loss_status","unknown")
+                    .put("analysis_state",if(destination.length() in 1..17L*1024*1024) "trace_processing" else "trace_error")
                     .put("hardware","${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}")
                     .put("os","Android ${android.os.Build.VERSION.RELEASE}")
                     .put("power_mode",PreferenceStore(context).read().energy.name)
                     .put("source",status.optString("id")).put("detail",status.optString("detail")).toString())
-                TraceArchive.enqueue(context.applicationContext, destination)
+                if(destination.length() in 1..17L*1024*1024) TraceArchive.enqueue(context.applicationContext, destination)
             }
         } else current.delete()
         file=null; lastBackend=null; protected=false

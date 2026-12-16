@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/flochiii/stutter-watch/schema/comparison.schema.json",
+  "title": "Analysis Comparison Result",
+  "$ref": "#/$defs/ComparisonResult",
+  "$defs": {
+    "MetricChange": {
+      "type": "object",
+      "properties": {
+        "before": { "type": ["number", "null"], "default": null },
+        "after": { "type": ["number", "null"], "default": null },
+        "absolute_change": { "type": ["number", "null"], "default": null },
+        "relative_change_pct": { "type": ["number", "null"], "default": null }
+      }
+    },
+    "TimelinePoint": {
+      "type": "object",
+      "properties": {
+        "timestamp_ms": { "type": "number", "minimum": 0, "default": 0 },
+        "time_basis": { "type": "string", "enum": ["relative", "unix_epoch", "monotonic"], "default": "relative" },
+        "metrics": { "type": "object", "additionalProperties": { "type": "number" }, "default": {} },
+        "collection_ms": { "type": "number", "minimum": 0, "default": 0 },
+        "source_loss": { "type": "integer", "minimum": 0, "maximum": 18446744073709551615, "default": 0 },
+        "partial": { "type": "boolean", "default": false },
+        "gap_before_ms": { "type": ["number", "null"], "minimum": 0, "default": null }
+      }
+    },
+    "ComparisonResult": {
+      "type": "object",
+      "required": ["schema_version", "metrics", "before_timeline", "after_timeline", "warnings"],
+      "properties": {
+        "schema_version": { "type": "integer", "minimum": 1, "maximum": 4294967295, "default": 1 },
+        "metrics": { "type": "object", "additionalProperties": { "$ref": "#/$defs/MetricChange" } },
+        "before_timeline": { "type": "array", "items": { "$ref": "#/$defs/TimelinePoint" } },
+        "after_timeline": { "type": "array", "items": { "$ref": "#/$defs/TimelinePoint" } },
+        "warnings": { "type": "array", "items": { "type": "string" } }
+      }
+    }
+  }
+}

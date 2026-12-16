@@ -24,6 +24,9 @@ pub const SOURCE_KEYS: [&str; 14] = [
 pub struct Workbench {
     pub query: String,
     pub captures: Vec<Value>,
+    pub total_captures: usize,
+    pub next_offset: Option<usize>,
+    pub indexing_count: usize,
     pub selected: Option<String>,
     pub baseline: Option<String>,
     pub runs: Vec<String>,
@@ -56,6 +59,9 @@ impl Default for Workbench {
         Self {
             query: String::new(),
             captures: Vec::new(),
+            total_captures: 0,
+            next_offset: None,
+            indexing_count: 0,
             selected: None,
             baseline: None,
             runs: Vec::new(),
@@ -103,7 +109,12 @@ impl Workbench {
                 .or_insert_with(|| json!(self.language));
         }
         std::thread::spawn(move || {
-            let result = crate::workflow::command(&root, &operation, &body.to_string())
+            let request_operation = if operation == "list_more" {
+                "list"
+            } else {
+                &operation
+            };
+            let result = crate::workflow::command(&root, request_operation, &body.to_string())
                 .map_err(|e| e.to_string());
             let _ = tx.send((operation, result));
         });
@@ -126,7 +137,32 @@ impl Workbench {
             (_, Err(error)) => self.error = error,
             (operation, Ok(value)) => {
                 if let Some(captures) = value["captures"].as_array() {
-                    self.captures = captures.clone();
+                    if operation == "list_more" {
+                        for capture in captures {
+                            if let Some(existing) = self
+                                .captures
+                                .iter_mut()
+                                .find(|row| row["id"] == capture["id"])
+                            {
+                                *existing = capture.clone();
+                            } else {
+                                self.captures.push(capture.clone());
+                            }
+                        }
+                    } else {
+                        self.captures = captures.clone();
+                    }
+                    self.total_captures = value["total"]
+                        .as_u64()
+                        .and_then(|v| usize::try_from(v).ok())
+                        .unwrap_or(self.captures.len());
+                    self.next_offset = value["next_offset"]
+                        .as_u64()
+                        .and_then(|v| usize::try_from(v).ok());
+                    self.indexing_count = value["indexing_count"]
+                        .as_u64()
+                        .and_then(|v| usize::try_from(v).ok())
+                        .unwrap_or_default();
                 }
                 if operation == "delete" {
                     let deleted = value["id"].as_str();
@@ -278,6 +314,15 @@ impl Workbench {
         if self.busy() {
             return;
         }
+        if id.starts_with("pending:")
+            || self.captures.iter().any(|row| {
+                row["id"].as_str() == Some(&id) && row["indexing"].as_bool() == Some(true)
+            })
+        {
+            self.error =
+                "This capture is still being indexed. Refresh the library to retry.".into();
+            return;
+        }
         self.selected = Some(id.clone());
         self.report.clear();
         self.result = Value::Null;
@@ -295,7 +340,13 @@ impl Workbench {
             return;
         }
         let payload = match operation {
-            "list" => json!({"query":self.query}),
+            "list" => json!({"query":self.query,"offset":0,"limit":200}),
+            "list_more" => {
+                let Some(offset) = self.next_offset else {
+                    return;
+                };
+                json!({"query":self.query,"offset":offset,"limit":200})
+            }
             "load_profile" => json!({"name":self.profile}),
             "save_profile" => match self.options() {
                 Ok(options) => {

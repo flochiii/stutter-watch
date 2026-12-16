@@ -1,6 +1,7 @@
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
 use serde::{Deserialize, Serialize};
+use std::sync::{Mutex, OnceLock};
 use std::{
     io::{Read, Write},
     os::unix::{
@@ -14,6 +15,7 @@ use std::{
 use stutter_watch::{config::Config, model::*, recorder::Status};
 mod daemon;
 mod gpu;
+mod history_stream;
 mod hud;
 mod integrations;
 mod ui;
@@ -29,6 +31,8 @@ struct Cli {
     no_tray: bool,
     #[arg(long)]
     panel: bool,
+    #[arg(long, hide = true)]
+    hud_host: bool,
     #[command(subcommand)]
     command: Option<Action>,
 }
@@ -45,9 +49,43 @@ mod runtime_tests {
         assert!(socket.as_os_str().as_bytes().len() < 108);
         assert_eq!(root, Path::new("/tmp/stutter-watch-1000"));
     }
+    #[test]
+    fn status_probe_does_not_create_a_config_or_runtime_path() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = directory.path().join("missing/config.toml");
+        let identity = runtime_identity(&config);
+        let parent = identity.parent().unwrap();
+        let existed = parent.exists();
+        assert!(probe_status(&config).is_err());
+        assert!(!config.parent().unwrap().exists());
+        assert!(!identity.with_extension("sock").exists());
+        assert_eq!(parent.exists(), existed);
+    }
+
+    #[test]
+    fn existing_daemon_ping_does_not_authorize_appimage_confirmation() {
+        let mut confirmed = false;
+        confirm_appimage_if_recorder_started(false, || {
+            confirmed = true;
+            Ok(())
+        })
+        .unwrap();
+        assert!(!confirmed);
+
+        confirm_appimage_if_recorder_started(true, || {
+            confirmed = true;
+            Ok(())
+        })
+        .unwrap();
+        assert!(confirmed);
+    }
 }
 #[derive(Subcommand)]
 enum Action {
+    Doctor {
+        #[arg(long)]
+        json: bool,
+    },
     Analyze(stutter_watch::analysis_cli::AnalyzeArgs),
     Compare(stutter_watch::analysis_cli::CompareArgs),
     Summarize(stutter_watch::analysis_cli::SummarizeArgs),
@@ -147,6 +185,14 @@ pub struct Snapshot {
     pub error: String,
     #[serde(default)]
     pub game_active: bool,
+    #[serde(default)]
+    pub history_generation: u64,
+    #[serde(default)]
+    pub history_cursor: u64,
+    #[serde(default)]
+    pub history_reset: bool,
+    #[serde(default)]
+    pub history_more: bool,
 }
 
 pub fn launch_executable() -> Result<PathBuf> {
@@ -169,6 +215,18 @@ pub fn xdg(variable: &str, fallback: &str) -> Result<PathBuf> {
     Ok(home.join(fallback).join("stutter-watch"))
 }
 pub fn runtime(config: &Path) -> Result<PathBuf> {
+    let identity = runtime_identity(config);
+    let root = identity.parent().context("Missing runtime parent")?;
+    match std::fs::DirBuilder::new().mode(0o700).create(root) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e.into()),
+    }
+    validate_runtime_root(root)?;
+    Ok(identity)
+}
+
+fn runtime_identity(config: &Path) -> PathBuf {
     use sha2::{Digest, Sha256};
     use std::os::unix::ffi::OsStrExt;
     // IPC identity must survive compiler upgrades; DefaultHasher is unspecified.
@@ -178,17 +236,16 @@ pub fn runtime(config: &Path) -> Result<PathBuf> {
         .filter(|p| p.is_absolute())
         .unwrap_or_else(std::env::temp_dir);
     let root = runtime_root(&base, unsafe { libc::getuid() });
-    match std::fs::DirBuilder::new().mode(0o700).create(&root) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(e) => return Err(e.into()),
-    }
-    let meta = std::fs::symlink_metadata(&root)?;
+    root.join(&hash[..32])
+}
+
+fn validate_runtime_root(root: &Path) -> Result<()> {
+    let meta = std::fs::symlink_metadata(root)?;
     ensure!(
         meta.is_dir() && meta.uid() == unsafe { libc::getuid() } && meta.mode() & 0o077 == 0,
         "Runtime directory must be private and owned by this user"
     );
-    Ok(root.join(&hash[..32]))
+    Ok(())
 }
 fn runtime_root(base: &Path, uid: u32) -> PathBuf {
     use std::os::unix::ffi::OsStrExt;
@@ -206,13 +263,29 @@ pub fn socket(config: &Path, gui: bool) -> Result<PathBuf> {
     Ok(runtime(config)?.with_extension(if gui { "gui.sock" } else { "sock" }))
 }
 pub fn rpc(config: &Path, request: &str) -> Result<serde_json::Value> {
-    let mut stream = UnixStream::connect(socket(config, false)?)?;
+    rpc_at(&socket(config, false)?, request)
+}
+
+/// Observe the existing daemon without creating runtime paths or starting it.
+pub fn probe_status(config: &Path) -> Result<serde_json::Value> {
+    let config = config.canonicalize()?;
+    let identity = runtime_identity(&config);
+    validate_runtime_root(identity.parent().context("Missing runtime parent")?)?;
+    rpc_at(&identity.with_extension("sock"), "status")
+}
+
+fn rpc_at(endpoint: &Path, request: &str) -> Result<serde_json::Value> {
+    let mut stream = UnixStream::connect(endpoint)?;
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
     stream.write_all(request.as_bytes())?;
     stream.shutdown(std::net::Shutdown::Write)?;
     let mut bytes = Vec::new();
-    stream.take(4 * 1024 * 1024).read_to_end(&mut bytes)?;
+    stream.take(4 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() <= 4 * 1024 * 1024,
+        "Recorder response exceeds 4 MiB"
+    );
     let value: serde_json::Value = serde_json::from_slice(&bytes)?;
     if let Some(error) = value
         .get("error")
@@ -223,9 +296,12 @@ pub fn rpc(config: &Path, request: &str) -> Result<serde_json::Value> {
     }
     Ok(value)
 }
-pub fn ensure_recorder(config: &Path, no_tray: bool) -> Result<()> {
+/// Ensure a recorder is available and report whether this call started one.
+/// AppImage update confirmation must only rely on a daemon that this binary
+/// started and that answered ping after its Recorder was initialized.
+pub fn ensure_recorder(config: &Path, no_tray: bool) -> Result<bool> {
     if rpc(config, "ping").is_ok() {
-        return Ok(());
+        return Ok(false);
     }
     let mut cmd = Command::new(launch_executable()?);
     cmd.arg("--config")
@@ -241,7 +317,7 @@ pub fn ensure_recorder(config: &Path, no_tray: bool) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         if rpc(config, "ping").is_ok() {
-            return Ok(());
+            return Ok(true);
         }
         if let Some(code) = child.try_wait()? {
             ensure!(
@@ -253,9 +329,20 @@ pub fn ensure_recorder(config: &Path, no_tray: bool) -> Result<()> {
         std::thread::sleep(Duration::from_millis(50));
     }
 }
+
+fn confirm_appimage_if_recorder_started<F>(started_here: bool, confirm: F) -> Result<()>
+where
+    F: FnOnce() -> Result<()>,
+{
+    if started_here {
+        confirm()?;
+    }
+    Ok(())
+}
 pub fn open_panel(config: &Path) -> Result<()> {
     if let Ok(mut socket) = UnixStream::connect(socket(config, true)?) {
-        let _ = socket.write_all(b"show");
+        socket.write_all(b"show")?;
+        socket.shutdown(std::net::Shutdown::Write)?;
         return Ok(());
     }
     Command::new(launch_executable()?)
@@ -267,6 +354,35 @@ pub fn open_panel(config: &Path) -> Result<()> {
         .stderr(Stdio::null())
         .spawn()?;
     Ok(())
+}
+
+pub fn ensure_hud_host(config: &Path) -> Result<bool> {
+    static RETRY_AT: OnceLock<Mutex<Instant>> = OnceLock::new();
+    if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
+        anyhow::bail!("No desktop display is available for the HUD");
+    }
+    if let Ok(mut stream) = UnixStream::connect(socket(config, true)?) {
+        stream.write_all(b"ping")?;
+        stream.shutdown(std::net::Shutdown::Write)?;
+        return Ok(true);
+    }
+    let retry_at = RETRY_AT.get_or_init(|| Mutex::new(Instant::now() - Duration::from_secs(5)));
+    {
+        let mut last_attempt = retry_at.lock().unwrap_or_else(|p| p.into_inner());
+        if last_attempt.elapsed() < Duration::from_secs(5) {
+            return Ok(false);
+        }
+        *last_attempt = Instant::now();
+    }
+    Command::new(launch_executable()?)
+        .arg("--config")
+        .arg(config)
+        .arg("--hud-host")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    Ok(false)
 }
 pub fn open_report(config: &Path) -> Result<()> {
     let config = Config::load(config)?;
@@ -323,6 +439,17 @@ pub fn main() -> Result<()> {
     unsafe {
         libc::umask(0o077);
     }
+    if stutter_watch::updater::recover_pending_appimage_update_at_startup()? {
+        let appimage = std::env::var_os("APPIMAGE").context("APPIMAGE path unavailable")?;
+        let mut command = std::process::Command::new(appimage);
+        command
+            .args(std::env::args_os().skip(1))
+            .env_remove("STUTTER_WATCH_APPIMAGE_UPDATE_TOKEN")
+            .env_remove("STUTTER_WATCH_APPIMAGE_UPDATE_LOCK_FD")
+            .spawn()
+            .context("Restored AppImage could not be relaunched")?;
+        return Ok(());
+    }
     let cli = Cli::parse();
     if let Some(seconds) = cli.self_test {
         ensure!(
@@ -335,6 +462,44 @@ pub fn main() -> Result<()> {
         Some(path) => path,
         None => xdg("XDG_CONFIG_HOME", ".config")?.join("config.toml"),
     };
+    if let Some(Action::Doctor { json }) = &cli.command {
+        let path = std::path::absolute(&path)?;
+        let result = stutter_watch::doctor::inspect(&path)
+            .map(|report| report.with_live_status(probe_status(&path)));
+        let exit_code = match result {
+            Ok(report) => {
+                let exit = report.exit_code();
+                if *json {
+                    let result = serde_json::to_value(&report)?;
+                    if exit == 0 {
+                        stutter_watch::command_result::CommandResult::success(result)
+                    } else {
+                        stutter_watch::command_result::CommandResult::degraded(result)
+                    }
+                    .print()?;
+                } else {
+                    println!("Stutter Watch {}: {}", report.version, report.status);
+                    for check in &report.checks {
+                        println!("{} [{}]: {}", check.code, check.status, check.message);
+                    }
+                }
+                exit
+            }
+            Err(error) => {
+                if *json {
+                    stutter_watch::command_result::CommandResult::error(
+                        "configuration.invalid",
+                        format!("{error:#}"),
+                    )
+                    .print()?;
+                } else {
+                    eprintln!("doctor: {error:#}");
+                }
+                stutter_watch::command_result::ARGUMENT_ERROR
+            }
+        };
+        std::process::exit(exit_code.into());
+    }
     if let Some(Action::Verify(args)) = &cli.command {
         let logs_dir = if args.files.is_empty() {
             Some(Config::load(&path)?.logs_dir)
@@ -342,6 +507,9 @@ pub fn main() -> Result<()> {
             None
         };
         return stutter_watch::analysis_cli::verify(args, logs_dir.as_deref());
+    }
+    if cli.hud_host {
+        return ui::run_hidden(&path.canonicalize()?);
     }
     let fresh = !path.exists();
     let mut config = Config::load(&path)?;
@@ -351,6 +519,7 @@ pub fn main() -> Result<()> {
     }
     let path = path.canonicalize()?;
     match cli.command {
+        Some(Action::Doctor { .. }) => unreachable!(),
         Some(Action::Analyze(args)) => stutter_watch::analysis_cli::analyze(&args),
         Some(Action::Compare(args)) => stutter_watch::analysis_cli::compare(&args),
         Some(Action::Summarize(args)) => stutter_watch::analysis_cli::summarize(&args),
@@ -385,7 +554,11 @@ pub fn main() -> Result<()> {
         Some(Action::Run) => daemon::run(config, &path, cli.self_test, cli.no_tray),
         None if cli.self_test.is_some() => daemon::run(config, &path, cli.self_test, true),
         None | Some(Action::Show) => {
-            ensure_recorder(&path, cli.no_tray)?;
+            let started_here = ensure_recorder(&path, cli.no_tray)?;
+            confirm_appimage_if_recorder_started(started_here, || {
+                stutter_watch::updater::confirm_appimage_update_startup()
+                    .context("Could not confirm AppImage startup after recorder readiness")
+            })?;
             ui::run(&path)
         }
         Some(Action::Shutdown) => rpc(&path, "shutdown").map(|_| ()),

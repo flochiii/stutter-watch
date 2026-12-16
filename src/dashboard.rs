@@ -251,6 +251,8 @@ pub struct Dashboard {
     pub hud_frames: VecDeque<f32>,
     pub hud_live: Arc<Mutex<HudLiveBuffer>>,
     pub game_active: bool,
+    pub game_target: bool,
+    pub game_decision: Option<GameDecision>,
 }
 impl Dashboard {
     pub fn new(config: &Config) -> Self {
@@ -270,6 +272,8 @@ impl Dashboard {
             hud_frames: VecDeque::with_capacity(420),
             hud_live: Arc::new(Mutex::new(HudLiveBuffer::default())),
             game_active: false,
+            game_target: false,
+            game_decision: None,
         }
     }
     pub fn publish_with_live(&mut self, s: Arc<Sample>, has_live_frames: bool) {
@@ -364,7 +368,8 @@ pub fn envelope(
         .collect()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AppKind {
     NonGame,
     Unknown,
@@ -446,6 +451,38 @@ pub fn is_non_game_app(program: &str) -> bool {
     classify_app(program) == AppKind::NonGame
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct GameDecision {
+    pub score: i16,
+    pub app_kind: AppKind,
+    pub profile: Option<crate::game_profile::GameProfile>,
+    pub foreground_state: &'static str,
+    pub fullscreen: bool,
+    pub reasons: Vec<&'static str>,
+}
+
+impl GameDecision {
+    /// Decisions are exposed in status diagnostics and never include executable paths.
+    pub fn diagnostic_summary(&self) -> String {
+        format!(
+            "score={};kind={:?};profile={};foreground={};reasons={}",
+            self.score,
+            self.app_kind,
+            self.profile.map_or("automatic", |profile| match profile {
+                crate::game_profile::GameProfile::Game => "game",
+                crate::game_profile::GameProfile::NotGame => "not_game",
+            }),
+            self.foreground_state,
+            self.reasons.join(",")
+        )
+    }
+
+    /// HUD targeting is immediate. Sampling continues to use tracker hysteresis.
+    pub fn foreground_is_game_target(&self) -> bool {
+        self.score >= GAME_ENTER_SCORE
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Platform {
     Windows,
@@ -454,7 +491,9 @@ pub enum Platform {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Signals {
+    /// FPS attributed to the current foreground process.
     pub fps: Option<f64>,
+    /// GPU percentage attributed to the current foreground process, never a global adapter value.
     pub gpu_pct: Option<f64>,
     pub fullscreen: bool,
     pub listed: bool,
@@ -462,24 +501,135 @@ pub struct Signals {
 
 const MIN_RENDER_FPS: f64 = 20.0;
 const MIN_RENDER_GPU_PCT: f64 = 20.0;
+const GAME_ENTER_SCORE: i16 = 60;
+const GAME_EXIT_SCORE: i16 = 30;
+const GAME_ENTER_DELAY_MS: u64 = 800;
+const GAME_EXIT_DELAY_MS: u64 = 3_000;
 
-fn is_rendering(app_kind: AppKind, platform: Platform, s: &Signals) -> bool {
-    if s.listed {
-        return true;
-    }
-    let has_fps = s.fps.is_some_and(|v| v.is_finite() && v >= MIN_RENDER_FPS);
-    let has_gpu = s
-        .gpu_pct
-        .is_some_and(|g| g.is_finite() && g >= MIN_RENDER_GPU_PCT);
-    let (activity, other_positive) = match platform {
-        Platform::Windows => (has_fps, has_gpu),
-        Platform::Linux => (has_gpu, false),
+pub fn game_decision(
+    program: &str,
+    profile: Option<crate::game_profile::GameProfile>,
+    signals: &Signals,
+    foreground_status: Option<&SourceStatus>,
+) -> GameDecision {
+    let app_kind = classify_app(program);
+    let (foreground_state, foreground_reason) = match foreground_status {
+        None => ("unknown", Some("foreground_source_unavailable")),
+        Some(status) if !status.available => ("unavailable", Some("foreground_source_unavailable")),
+        Some(status) if status.partial => ("partial", Some("foreground_source_partial")),
+        Some(_) => ("available", None),
     };
-    match app_kind {
-        AppKind::NonGame => false,
-        AppKind::Candidate => activity && (s.fullscreen || other_positive),
-        AppKind::Unknown => activity && s.fullscreen,
+    let mut reasons = Vec::with_capacity(7);
+    let score = if let Some(profile) = profile {
+        reasons.push(match profile {
+            crate::game_profile::GameProfile::Game => "user_profile_game",
+            crate::game_profile::GameProfile::NotGame => "user_profile_not_game",
+        });
+        match profile {
+            crate::game_profile::GameProfile::Game => 100,
+            crate::game_profile::GameProfile::NotGame => -80,
+        }
+    } else if signals.listed {
+        reasons.push("user_profile_game");
+        100
+    } else {
+        let mut score = 0i16;
+        if app_kind == AppKind::NonGame {
+            score -= 80;
+            reasons.push("known_non_game_minus_80");
+        }
+        if signals
+            .fps
+            .is_some_and(|fps| fps.is_finite() && fps >= MIN_RENDER_FPS)
+        {
+            score += 40;
+            reasons.push("target_process_fps_plus_40");
+        } else if signals.fps.is_some() {
+            reasons.push("target_process_fps_below_20");
+        } else {
+            reasons.push("target_process_fps_unavailable");
+        }
+        if signals
+            .gpu_pct
+            .is_some_and(|gpu| gpu.is_finite() && gpu >= MIN_RENDER_GPU_PCT)
+        {
+            score += 30;
+            reasons.push("target_process_gpu_plus_30");
+        } else if signals.gpu_pct.is_some() {
+            reasons.push("target_process_gpu_below_20");
+        } else {
+            reasons.push("target_process_gpu_unavailable");
+        }
+        if signals.fullscreen {
+            score += 30;
+            reasons.push("fullscreen_plus_30");
+        } else {
+            reasons.push("windowed_no_fullscreen_signal");
+        }
+        score.clamp(-100, 100)
+    };
+    if let Some(reason) = foreground_reason {
+        reasons.push(reason);
     }
+    if app_kind == AppKind::Unknown {
+        reasons.push("program_identity_unknown");
+    }
+    GameDecision {
+        score,
+        app_kind,
+        profile,
+        foreground_state,
+        fullscreen: signals.fullscreen,
+        reasons,
+    }
+}
+
+/// Borderless advice is only valid when a provider explicitly reports this reason.
+/// Fullscreen state, obscuration, missing foreground data, or a low score are not proof.
+pub const EXCLUSIVE_FULLSCREEN_OVERLAY_BLOCKED: &str = "exclusive_fullscreen_overlay_blocked";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BorderlessHintSession {
+    shown: bool,
+}
+
+impl BorderlessHintSession {
+    pub fn observe(&mut self, limitation_reason: Option<&str>) -> bool {
+        if !self.shown && limitation_reason == Some(EXCLUSIVE_FULLSCREEN_OVERLAY_BLOCKED) {
+            self.shown = true;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+fn is_rendering(app_kind: AppKind, _platform: Platform, signals: &Signals) -> bool {
+    score_for_kind(app_kind, signals) >= GAME_ENTER_SCORE
+}
+
+fn score_for_kind(app_kind: AppKind, signals: &Signals) -> i16 {
+    let mut score = if app_kind == AppKind::NonGame { -80 } else { 0 };
+    if signals.listed {
+        return 100;
+    }
+    if signals
+        .fps
+        .is_some_and(|fps| fps.is_finite() && fps >= MIN_RENDER_FPS)
+    {
+        score += 40;
+    }
+    if signals
+        .gpu_pct
+        .is_some_and(|gpu| gpu.is_finite() && gpu >= MIN_RENDER_GPU_PCT)
+    {
+        score += 30;
+    }
+    if signals.fullscreen {
+        score += 30;
+    }
+    score.clamp(-100, 100)
 }
 
 /// Returns the user-facing `auto_show_limit` reason for the foreground source, if any.
@@ -506,7 +656,7 @@ pub fn auto_show_limit_reason(status: Option<&SourceStatus>) -> Option<String> {
     }
 }
 
-/// Hysteresis tracker that detects active 3D rendering so telemetry boosts to high-rate mode.
+/// Hysteresis tracker applies a shared decision to telemetry sample-rate selection.
 #[derive(Clone, Debug, Default)]
 pub struct GameActivityTracker {
     active_since_ms: Option<u64>,
@@ -515,21 +665,29 @@ pub struct GameActivityTracker {
 }
 
 impl GameActivityTracker {
-    fn apply_hysteresis(&mut self, now_ms: u64, rendering: bool) -> bool {
-        if rendering {
+    pub fn update_decision(&mut self, now_ms: u64, decision: &GameDecision) -> bool {
+        self.apply_score(now_ms, decision.score)
+    }
+
+    fn apply_score(&mut self, now_ms: u64, score: i16) -> bool {
+        if !self.game_active && score >= GAME_ENTER_SCORE {
             self.idle_since_ms = None;
             let start = *self.active_since_ms.get_or_insert(now_ms);
-            if now_ms.saturating_sub(start) >= 500 {
+            if now_ms.saturating_sub(start) >= GAME_ENTER_DELAY_MS {
                 self.game_active = true;
             }
-        } else {
+        } else if !self.game_active {
             self.active_since_ms = None;
-            if self.game_active {
-                let idle_start = *self.idle_since_ms.get_or_insert(now_ms);
-                if now_ms.saturating_sub(idle_start) >= 1_500 {
-                    self.game_active = false;
-                }
+            self.idle_since_ms = None;
+        } else if score <= GAME_EXIT_SCORE {
+            self.active_since_ms = None;
+            let idle_start = *self.idle_since_ms.get_or_insert(now_ms);
+            if now_ms.saturating_sub(idle_start) >= GAME_EXIT_DELAY_MS {
+                self.game_active = false;
+                self.idle_since_ms = None;
             }
+        } else {
+            self.idle_since_ms = None;
         }
         self.game_active
     }
@@ -541,8 +699,8 @@ impl GameActivityTracker {
         app_kind: AppKind,
         signals: &Signals,
     ) -> bool {
-        let rendering = is_rendering(app_kind, platform, signals);
-        self.apply_hysteresis(now_ms, rendering)
+        let _ = platform; // Scoring is shared; platform providers decide which per-process values exist.
+        self.apply_score(now_ms, score_for_kind(app_kind, signals))
     }
 
     pub fn effective_sample_ms(&self, config: &Config) -> u64 {
@@ -605,8 +763,19 @@ mod tests {
                 listed: false,
             },
         ));
-        assert!(tracker.update(
+        assert!(!tracker.update(
             750,
+            Platform::Windows,
+            AppKind::Candidate,
+            &Signals {
+                fps: Some(120.0),
+                gpu_pct: Some(45.0),
+                fullscreen: false,
+                listed: false,
+            },
+        ));
+        assert!(tracker.update(
+            1_000,
             Platform::Windows,
             AppKind::Candidate,
             &Signals {
@@ -628,8 +797,19 @@ mod tests {
                 listed: false,
             },
         ));
-        assert!(!tracker.update(
+        assert!(tracker.update(
             2_800,
+            Platform::Windows,
+            AppKind::Candidate,
+            &Signals {
+                fps: Some(0.0),
+                gpu_pct: Some(0.0),
+                fullscreen: false,
+                listed: false,
+            },
+        ));
+        assert!(!tracker.update(
+            4_200,
             Platform::Windows,
             AppKind::Candidate,
             &Signals {
@@ -653,6 +833,174 @@ mod tests {
     }
 
     #[test]
+    fn game_corpus_separates_twelve_common_positive_and_negative_programs() {
+        let games = [
+            "cs2.exe",
+            "eldenring.exe",
+            "Cyberpunk2077.exe",
+            "dota2.exe",
+            "wow.exe",
+            "Minecraft.exe",
+            "FortniteClient-Win64-Shipping.exe",
+            "GameClient.exe",
+            "witcher3.exe",
+            "r5apex.exe",
+            "Starfield.exe",
+            "BaldursGate3.exe",
+        ];
+        let applications = [
+            "chrome.exe",
+            "firefox",
+            "Code.exe",
+            "devenv.exe",
+            "explorer.exe",
+            "zoom.exe",
+            "obs64.exe",
+            "notepad.exe",
+            "spotify.exe",
+            "teams.exe",
+            "dwm.exe",
+            "vlc.exe",
+        ];
+        assert!(
+            games
+                .iter()
+                .all(|program| classify_app(program) == AppKind::Candidate)
+        );
+        assert!(
+            applications
+                .iter()
+                .all(|program| classify_app(program) == AppKind::NonGame)
+        );
+    }
+
+    #[test]
+    fn score_uses_the_agreed_weights_and_explains_missing_or_available_signals() {
+        let signals = Signals {
+            fps: Some(20.0),
+            gpu_pct: Some(20.0),
+            fullscreen: true,
+            listed: false,
+        };
+        let decision = game_decision("cs2.exe", None, &signals, None);
+        assert_eq!(decision.score, 100);
+        assert!(decision.reasons.contains(&"target_process_fps_plus_40"));
+        assert!(decision.reasons.contains(&"target_process_gpu_plus_30"));
+        assert!(decision.reasons.contains(&"fullscreen_plus_30"));
+        assert!(decision.reasons.contains(&"foreground_source_unavailable"));
+        assert!(decision.foreground_is_game_target());
+        assert!(!decision.diagnostic_summary().contains("cs2.exe"));
+
+        let browser = game_decision("chrome.exe", None, &signals, None);
+        assert_eq!(
+            browser.score, 20,
+            "the known non-game penalty is applied after signals"
+        );
+        assert!(browser.reasons.contains(&"known_non_game_minus_80"));
+        assert!(!browser.foreground_is_game_target());
+
+        let weak = game_decision(
+            "unknown.exe",
+            None,
+            &Signals {
+                fps: None,
+                gpu_pct: None,
+                fullscreen: true,
+                listed: false,
+            },
+            Some(&SourceStatus {
+                available: true,
+                reason: String::new(),
+                partial: false,
+            }),
+        );
+        assert_eq!(weak.score, 30, "fullscreen alone cannot enter game mode");
+        assert_eq!(weak.foreground_state, "available");
+        assert!(weak.reasons.contains(&"target_process_fps_unavailable"));
+        assert!(weak.reasons.contains(&"target_process_gpu_unavailable"));
+    }
+
+    #[test]
+    fn user_game_and_not_game_profiles_override_automatic_scoring() {
+        let strong = Signals {
+            fps: Some(120.0),
+            gpu_pct: Some(90.0),
+            fullscreen: true,
+            listed: false,
+        };
+        let forced_not_game = game_decision(
+            "chrome.exe",
+            Some(crate::game_profile::GameProfile::NotGame),
+            &strong,
+            None,
+        );
+        assert_eq!(forced_not_game.score, -80);
+        assert_eq!(
+            forced_not_game.profile,
+            Some(crate::game_profile::GameProfile::NotGame)
+        );
+        let forced_game = game_decision(
+            "notepad.exe",
+            Some(crate::game_profile::GameProfile::Game),
+            &Signals::default(),
+            None,
+        );
+        assert_eq!(forced_game.score, 100);
+        assert!(forced_game.foreground_is_game_target());
+    }
+
+    #[test]
+    fn scorer_uses_enter_800ms_and_exit_3s_with_hysteresis_band() {
+        let high = game_decision(
+            "cs2",
+            None,
+            &Signals {
+                fps: Some(60.0),
+                gpu_pct: Some(30.0),
+                fullscreen: false,
+                listed: false,
+            },
+            None,
+        );
+        let mid = game_decision(
+            "cs2",
+            None,
+            &Signals {
+                fps: Some(20.0),
+                gpu_pct: None,
+                fullscreen: false,
+                listed: false,
+            },
+            None,
+        );
+        let low = game_decision("cs2", None, &Signals::default(), None);
+        let mut tracker = GameActivityTracker::default();
+        assert!(!tracker.update_decision(10, &high));
+        assert!(!tracker.update_decision(809, &high));
+        assert!(tracker.update_decision(810, &high));
+        assert!(tracker.update_decision(1_000, &low));
+        assert!(
+            tracker.update_decision(2_000, &mid),
+            "31..59 must not leave game mode"
+        );
+        assert!(tracker.update_decision(3_999, &low));
+        assert!(tracker.update_decision(6_998, &low));
+        assert!(!tracker.update_decision(6_999, &low));
+        assert!(!tracker.update_decision(7_000, &high));
+        assert!(tracker.update_decision(7_800, &high));
+    }
+
+    #[test]
+    fn borderless_hint_requires_confirmed_provider_reason_and_is_once_per_session() {
+        let mut session = BorderlessHintSession::default();
+        assert!(!session.observe(None));
+        assert!(!session.observe(Some("window_obscured")));
+        assert!(!session.observe(Some("foreground_unavailable")));
+        assert!(session.observe(Some(EXCLUSIVE_FULLSCREEN_OVERLAY_BLOCKED)));
+        assert!(!session.observe(Some(EXCLUSIVE_FULLSCREEN_OVERLAY_BLOCKED)));
+    }
+
+    #[test]
     fn linux_signals_matrix_and_hysteresis() {
         // Candidate + gpu=60 + fullscreen=true -> true (with hysteresis)
         let mut tracker = GameActivityTracker::default();
@@ -663,8 +1011,9 @@ mod tests {
             listed: false,
         };
         assert!(!tracker.update(0, Platform::Linux, classify_app("cs2"), &cand_fs));
-        assert!(tracker.update(550, Platform::Linux, classify_app("cs2"), &cand_fs));
-        // Exit hysteresis: still active before 1500 ms of idle.
+        assert!(!tracker.update(550, Platform::Linux, classify_app("cs2"), &cand_fs));
+        assert!(tracker.update(800, Platform::Linux, classify_app("cs2"), &cand_fs));
+        // Exit hysteresis: still active before 3000 ms of low score.
         let idle = Signals {
             fps: None,
             gpu_pct: Some(5.0),
@@ -672,7 +1021,8 @@ mod tests {
             listed: false,
         };
         assert!(tracker.update(1_000, Platform::Linux, classify_app("cs2"), &idle));
-        assert!(!tracker.update(2_600, Platform::Linux, classify_app("cs2"), &idle));
+        assert!(tracker.update(2_600, Platform::Linux, classify_app("cs2"), &idle));
+        assert!(!tracker.update(4_000, Platform::Linux, classify_app("cs2"), &idle));
 
         // Candidate + gpu=60 + fullscreen=false -> false
         let mut cand_win = GameActivityTracker::default();
@@ -694,7 +1044,8 @@ mod tests {
             listed: false,
         };
         assert!(!unk_fs.update(0, Platform::Linux, AppKind::Unknown, &s_unk_fs));
-        assert!(unk_fs.update(550, Platform::Linux, AppKind::Unknown, &s_unk_fs));
+        assert!(!unk_fs.update(550, Platform::Linux, AppKind::Unknown, &s_unk_fs));
+        assert!(unk_fs.update(800, Platform::Linux, AppKind::Unknown, &s_unk_fs));
 
         // Unknown + gpu=60 + fullscreen=false -> false
         let mut unk_win = GameActivityTracker::default();
@@ -707,7 +1058,7 @@ mod tests {
         assert!(!unk_win.update(0, Platform::Linux, AppKind::Unknown, &s_unk_win));
         assert!(!unk_win.update(600, Platform::Linux, AppKind::Unknown, &s_unk_win));
 
-        // Candidate + gpu=None + fullscreen=true -> false
+        // Fullscreen alone contributes only 30 points, below the entry score.
         let mut cand_no_gpu = GameActivityTracker::default();
         let s_cand_no_gpu = Signals {
             fps: None,
@@ -755,9 +1106,10 @@ mod tests {
             listed: false,
         };
         assert!(!cand_fs.update(0, Platform::Windows, AppKind::Candidate, &s_cand_fs));
-        assert!(cand_fs.update(550, Platform::Windows, AppKind::Candidate, &s_cand_fs));
+        assert!(!cand_fs.update(550, Platform::Windows, AppKind::Candidate, &s_cand_fs));
+        assert!(cand_fs.update(800, Platform::Windows, AppKind::Candidate, &s_cand_fs));
 
-        // Candidate + fps=None + gpu=90 + fullscreen=true -> false (no activity)
+        // Attributed GPU and fullscreen contribute 60 points even without FPS.
         let mut cand_no_fps = GameActivityTracker::default();
         let s_cand_no_fps = Signals {
             fps: None,
@@ -767,6 +1119,7 @@ mod tests {
         };
         assert!(!cand_no_fps.update(0, Platform::Windows, AppKind::Candidate, &s_cand_no_fps));
         assert!(!cand_no_fps.update(600, Platform::Windows, AppKind::Candidate, &s_cand_no_fps));
+        assert!(cand_no_fps.update(800, Platform::Windows, AppKind::Candidate, &s_cand_no_fps));
 
         // Unknown + fps=60 + fullscreen=true -> true (conscious risk, option a)
         let mut unk_fs = GameActivityTracker::default();
@@ -777,9 +1130,10 @@ mod tests {
             listed: false,
         };
         assert!(!unk_fs.update(0, Platform::Windows, AppKind::Unknown, &s_unk_fs));
-        assert!(unk_fs.update(550, Platform::Windows, AppKind::Unknown, &s_unk_fs));
+        assert!(!unk_fs.update(550, Platform::Windows, AppKind::Unknown, &s_unk_fs));
+        assert!(unk_fs.update(800, Platform::Windows, AppKind::Unknown, &s_unk_fs));
 
-        // Unknown + fps=60 + fullscreen=false + gpu=80 -> false
+        // The same signal scoring applies when the foreground program is unknown.
         let mut unk_win = GameActivityTracker::default();
         let s_unk_win = Signals {
             fps: Some(60.0),
@@ -789,6 +1143,7 @@ mod tests {
         };
         assert!(!unk_win.update(0, Platform::Windows, AppKind::Unknown, &s_unk_win));
         assert!(!unk_win.update(600, Platform::Windows, AppKind::Unknown, &s_unk_win));
+        assert!(unk_win.update(800, Platform::Windows, AppKind::Unknown, &s_unk_win));
 
         // NaN / Infinity do not trigger rendering on either platform.
         for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
@@ -851,7 +1206,7 @@ mod tests {
             },
         ));
 
-        // On Linux, Candidate without fullscreen is false (same as Unknown).
+        // GPU attribution without fullscreen contributes only 30 points.
         assert!(!is_rendering(
             AppKind::Candidate,
             Platform::Linux,
@@ -863,7 +1218,7 @@ mod tests {
             },
         ));
 
-        // On Linux, Unknown with gpu=60 and fullscreen=true is true.
+        // On Linux, attributed GPU plus fullscreen reaches the threshold.
         assert!(is_rendering(
             AppKind::Unknown,
             Platform::Linux,

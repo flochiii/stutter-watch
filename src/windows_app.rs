@@ -5,7 +5,7 @@ use crate::{
     autostart, config, detector, history, i18n, identity, panel, recorder, report, sources,
     startup, storage, tray,
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
 use std::{
     path::{Path, PathBuf},
@@ -55,6 +55,11 @@ enum Command {
     Library(stutter_watch::analysis_cli::LibraryArgs),
     /// Verify capture integrity without modifying files.
     Verify(stutter_watch::analysis_cli::VerifyArgs),
+    /// Inspect existing configuration and recorder status without starting or repairing anything.
+    Doctor {
+        #[arg(long)]
+        json: bool,
+    },
     /// Import a documented local frame capture CSV.
     ImportCapture {
         file: PathBuf,
@@ -116,14 +121,87 @@ pub fn main() -> Result<()> {
     unsafe {
         let _ = AttachConsole(ATTACH_PARENT_PROCESS);
     }
-    identity::set_process_id();
-    let update_recovery =
-        std::panic::catch_unwind(stutter_watch::updater::recover_pending_update_at_startup)
-            .unwrap_or_else(|_| stutter_watch::updater::UpdateRecoveryReport::panicked());
     let mut cli = Cli::parse();
     if std::env::args_os().len() == 1 {
         portable_launch(&mut cli, &std::env::current_exe()?);
     }
+    if let Some(Command::Doctor { json }) = cli.command.as_ref() {
+        let result = (|| -> Result<stutter_watch::doctor::DoctorReport> {
+            let mut report = stutter_watch::doctor::inspect(&cli.config)?;
+            report = report.with_live_status(tray::probe_status(&cli.config));
+            Ok(report)
+        })();
+        match result {
+            Ok(report) if *json => {
+                let code = report.exit_code();
+                let envelope = if code == stutter_watch::command_result::SUCCESS {
+                    stutter_watch::command_result::CommandResult::success(serde_json::to_value(
+                        report,
+                    )?)
+                } else {
+                    stutter_watch::command_result::CommandResult::degraded(serde_json::to_value(
+                        report,
+                    )?)
+                };
+                envelope.print()?;
+                std::process::exit(code.into());
+            }
+            Ok(report) => {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                std::process::exit(report.exit_code().into());
+            }
+            Err(error) if *json => {
+                stutter_watch::command_result::CommandResult::error(
+                    "doctor.config",
+                    format!("{error:#}"),
+                )
+                .print()?;
+                std::process::exit(stutter_watch::command_result::ARGUMENT_ERROR.into());
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    let update_recovery =
+        std::panic::catch_unwind(stutter_watch::updater::recover_pending_update_at_startup)
+            .unwrap_or_else(|_| stutter_watch::updater::UpdateRecoveryReport::panicked());
+    if update_recovery.startup_blocked {
+        if let Ok(config) = config::Config::read_existing(&cli.config) {
+            stutter_watch::diag_log::init(&config.logs_dir);
+            update_recovery.log_to_diag();
+        }
+        if update_recovery.rollback_helper_required {
+            match stutter_watch::updater::spawn_pending_update_rollback_helper(&cli.config) {
+                Ok(()) => return Ok(()),
+                Err(error) => {
+                    stutter_watch::diag_log::error(
+                        "updater",
+                        &format!("Could not start deferred rollback helper: {error:#}"),
+                    );
+                    anyhow::bail!(
+                        "Update recovery is incomplete and deferred rollback could not start: {error:#}. Recovery files were preserved."
+                    );
+                }
+            }
+        }
+        anyhow::bail!(
+            "Update recovery is incomplete. Startup stopped to protect the installation and preserve recovery files. Check diagnostics before retrying."
+        );
+    }
+    if let Some(restored_executable) = &update_recovery.relaunch_executable {
+        std::process::Command::new(restored_executable)
+            .arg("--config")
+            .arg(&cli.config)
+            .arg("--panel")
+            .spawn()
+            .with_context(|| {
+                format!(
+                    "Update was rolled back, but the restored executable could not be relaunched: {}",
+                    restored_executable.display()
+                )
+            })?;
+        return Ok(());
+    }
+    identity::set_process_id();
     // Reopening a portable app activates its existing panel without replacing
     // that recorder's startup diagnostics or starting another set of sources.
     let recording = matches!(cli.command, None | Some(Command::Run));
@@ -179,6 +257,7 @@ fn execute(cli: Cli, update_recovery: &stutter_watch::updater::UpdateRecoveryRep
                 stutter_watch::analysis_cli::verify(&args, None)
             }
         }
+        Some(Command::Doctor { .. }) => unreachable!(),
         Some(Command::ImportCapture { file }) => {
             let config = Config::load(&cli.config)?;
             println!(
@@ -359,6 +438,113 @@ fn dump_ready(store: &recorder::Recorder, detector: &mut detector::Detector, shu
         store.incident(&pending);
     }
 }
+fn desired_configuration(command: tray::Command, current: &Config) -> Result<Config> {
+    let mut updated = current.clone();
+    match command {
+        tray::Command::Apply(before, after) => {
+            updated = config::ConfigPatch::between(&before, &after)?.apply_to(current)?;
+        }
+        tray::Command::SaveUpdates(setting) => match setting {
+            tray::UpdateSetting::AutoCheck(enabled) => updated.updates.auto_check = enabled,
+            tray::UpdateSetting::Checked(timestamp) => {
+                updated.updates.last_checked_epoch_s = timestamp
+            }
+            tray::UpdateSetting::Dismiss(version) => updated.updates.dismissed_version = version,
+        },
+        tray::Command::ToggleHud => updated.hud.enabled = !updated.hud.enabled,
+        tray::Command::SetGameProfile(program, profile) => {
+            updated.set_game_profile(&program, profile)?;
+        }
+        tray::Command::EditGraph(edit) => edit.apply_to(&mut updated)?,
+        _ => anyhow::bail!("Command is not a configuration edit"),
+    }
+    updated.validate()?;
+    Ok(updated)
+}
+
+fn commit_configuration(
+    path: &Path,
+    current: &mut Config,
+    updated: Config,
+    ui: &tray::Ui,
+    store: &mut recorder::Recorder,
+    sources: &mut sources::Sources,
+    restart: bool,
+) -> Result<()> {
+    let hotkeys_changed =
+        current.hotkey != updated.hotkey || current.hud.hotkey != updated.hud.hotkey;
+    let storage_changed = updated.requires_storage_reconfigure(current)?;
+    if hotkeys_changed {
+        ui.configure_hotkeys(&updated.hotkey, &updated.hud.hotkey)?;
+    }
+    let mut storage_prepared = false;
+    let mut sources_paused = false;
+    let mut configuration_saved = false;
+    let mut prepared_sources = None;
+    let prepared = (|| -> Result<()> {
+        if storage_changed {
+            store.prepare_configure(&updated)?;
+            storage_prepared = true;
+        }
+        if restart {
+            sources.pause();
+            sources_paused = true;
+            let mut replacement = sources::Sources::new(&updated, false)?;
+            if ui.paused.load(Ordering::Relaxed) {
+                replacement.pause();
+            }
+            prepared_sources = Some(replacement);
+        }
+        updated.save(path)?;
+        configuration_saved = true;
+        if storage_prepared {
+            store.commit_configure()?;
+        }
+        Ok(())
+    })();
+    if let Err(error) = prepared {
+        drop(prepared_sources);
+        let mut rollback_errors = Vec::new();
+        if configuration_saved && let Err(rollback) = current.save(path) {
+            rollback_errors.push(format!("Configuration rollback: {rollback:#}"));
+        }
+        if storage_prepared && let Err(rollback) = store.cancel_configure() {
+            rollback_errors.push(format!("Storage preparation cancellation: {rollback:#}"));
+        }
+        if sources_paused {
+            match sources::Sources::new(current, false) {
+                Ok(mut restored) => {
+                    if ui.paused.load(Ordering::Relaxed) {
+                        restored.pause();
+                    }
+                    *sources = restored;
+                }
+                Err(rollback) => {
+                    let warning =
+                        format!("Source rollback failed; providers are degraded: {rollback:#}");
+                    sources.warnings.push(warning.clone());
+                    rollback_errors.push(warning);
+                }
+            }
+        }
+        if hotkeys_changed
+            && let Err(rollback) = ui.configure_hotkeys(&current.hotkey, &current.hud.hotkey)
+        {
+            rollback_errors.push(format!("Hotkey rollback: {rollback:#}"));
+        }
+        return if rollback_errors.is_empty() {
+            Err(error)
+        } else {
+            Err(error.context(rollback_errors.join("; ")))
+        };
+    }
+    if let Some(replacement) = prepared_sources {
+        *sources = replacement;
+    }
+    *current = updated;
+    Ok(())
+}
+
 fn run(
     mut config: Config,
     config_path: &Path,
@@ -409,9 +595,19 @@ fn run(
     update_recovery.log_to_diag();
     stutter_watch::diag_log::info("recorder", "Windows recorder initialized");
     startup::phase("writer.initializing");
-    let store = recorder::Recorder::new(&config)?;
+    let mut store = recorder::Recorder::new(&config)?;
     let mut detector = detector::Detector::new(&config);
     dashboard.lock().unwrap_or_else(|p| p.into_inner()).warnings = sources.warnings.clone();
+    if let Err(error) = stutter_watch::workflow::maintain_exports(&config.logs_dir) {
+        let message = format!("Export retention could not be checked: {error:#}");
+        stutter_watch::diag_log::warn("exports", &message);
+        dashboard
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .warnings
+            .push(message);
+        ui.set_warning(true);
+    }
     let history_config = config.clone();
     let history_dashboard = Arc::clone(&dashboard);
     let history_worker = std::thread::Builder::new()
@@ -446,6 +642,14 @@ fn run(
     startup::phase("recorder.running");
     let start = Instant::now();
     let (_, steady_cpu) = cpu_mem::own_usage()?;
+    let update_confirmation = stutter_watch::updater::confirm_update_startup();
+    update_confirmation.log_to_diag();
+    if update_confirmation.error_count > 0 {
+        dashboard.lock().unwrap_or_else(|p| p.into_inner()).warnings.push(
+            "Update startup confirmation failed; recovery files have been preserved. See diagnostics.".into(),
+        );
+        ui.set_warning(true);
+    }
     let mut last = start;
     let mut last_flush = start;
     let mut next_tick = start;
@@ -456,6 +660,7 @@ fn run(
     let mut peak_memory = 0u64;
     let mut last_recording_error = String::new();
     let mut last_recording_notice: Option<Instant> = None;
+    let mut last_export_maintenance = start;
     let mut report_worker: Option<std::thread::JoinHandle<Result<PathBuf>>> = None;
     let hud_active_flag = Arc::new(AtomicBool::new(
         config.hud.enabled || config.hud.auto_show_in_game,
@@ -481,7 +686,7 @@ fn run(
                         let d = pacer_dash.lock().unwrap_or_else(|p| p.into_inner());
                         let vis = !d.paused
                             && (d.config.hud.enabled
-                                || (d.config.hud.auto_show_in_game && d.game_active));
+                                || (d.config.hud.auto_show_in_game && d.game_target));
                         (vis, Arc::clone(&d.hud_live))
                     };
                     if hud_on {
@@ -523,6 +728,20 @@ fn run(
             {
                 break;
             }
+            if last_export_maintenance.elapsed() >= Duration::from_secs(3600) {
+                last_export_maintenance = Instant::now();
+                if let Err(error) = stutter_watch::workflow::maintain_exports(&config.logs_dir) {
+                    let message = format!("Export retention could not be checked: {error:#}");
+                    stutter_watch::diag_log::warn("exports", &message);
+                    let mut dashboard = dashboard
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if !dashboard.warnings.iter().any(|warning| warning == &message) {
+                        dashboard.warnings.push(message);
+                        ui.set_warning(true);
+                    }
+                }
+            }
             if report_worker.as_ref().is_some_and(|w| w.is_finished()) {
                 match report_worker
                     .take()
@@ -555,74 +774,93 @@ fn run(
                     let text = i18n::Text::new(&config.language);
                     match command {
                         tray::Command::Quit => break,
-                        tray::Command::ApplyTray(display) => {
-                            let mut updated = config.clone();
-                            updated.tray_display = display;
-                            if let Err(e) = updated.save(config_path) {
-                                notify_error(&ui, &store, &text, &format!("{e:#}"));
+                        edit @ (tray::Command::Apply(..)
+                        | tray::Command::SaveUpdates(_)
+                        | tray::Command::ToggleHud
+                        | tray::Command::SetGameProfile(..)
+                        | tray::Command::EditGraph(_)) => {
+                            let announce = matches!(&edit, tray::Command::Apply(..));
+                            let profile_changed =
+                                matches!(&edit, tray::Command::SetGameProfile(..));
+                            let updated = match desired_configuration(edit, &config) {
+                                Ok(updated) => updated,
+                                Err(error) => {
+                                    notify_error(&ui, &store, &text, &format!("{error:#}"));
+                                    continue;
+                                }
+                            };
+                            let restart = match updated.requires_collection_restart(&config) {
+                                Ok(restart) => restart,
+                                Err(error) => {
+                                    notify_error(&ui, &store, &text, &format!("{error:#}"));
+                                    continue;
+                                }
+                            };
+                            let rebuild = restart || updated.language != config.language;
+                            if restart {
+                                dump_ready(&store, &mut detector, true);
+                                flush(&store, &mut batch);
+                                store.barrier()?;
+                            }
+                            if let Err(error) = commit_configuration(
+                                config_path,
+                                &mut config,
+                                updated,
+                                &ui,
+                                &mut store,
+                                &mut sources,
+                                restart,
+                            ) {
+                                etw_flush_ctl.store(
+                                    sources.frames.flush_handle().unwrap_or(0),
+                                    Ordering::Relaxed,
+                                );
+                                if let Ok(mut slot) = live_frames_slot.lock() {
+                                    *slot = Some(sources.frames.live_frames_handle());
+                                }
+                                dashboard
+                                    .lock()
+                                    .unwrap_or_else(|p| p.into_inner())
+                                    .warnings
+                                    .clone_from(&sources.warnings);
+                                notify_error(&ui, &store, &text, &format!("{error:#}"));
                                 continue;
                             }
-                            config = updated;
-                            dashboard
-                                .lock()
-                                .unwrap_or_else(|p| p.into_inner())
-                                .config
-                                .tray_display = config.tray_display.clone();
-                            ui.notify(text.get("changed"));
-                        }
-                        tray::Command::SaveUpdates(updates) => {
-                            let mut updated = config.clone();
-                            updated.updates = updates;
-                            if let Err(e) = updated.save(config_path) {
-                                notify_error(&ui, &store, &text, &format!("{e:#}"));
-                                continue;
+                            if restart {
+                                etw_flush_ctl.store(
+                                    sources.frames.flush_handle().unwrap_or(0),
+                                    Ordering::Relaxed,
+                                );
+                                if let Ok(mut slot) = live_frames_slot.lock() {
+                                    *slot = Some(sources.frames.live_frames_handle());
+                                }
+                                detector = detector::Detector::new(&config);
+                                calibration = Instant::now();
+                                last_flush = Instant::now();
+                                next_tick = Instant::now();
+                                last = Instant::now();
                             }
-                            config = updated;
-                            dashboard
-                                .lock()
-                                .unwrap_or_else(|p| p.into_inner())
-                                .config
-                                .updates = config.updates.clone();
-                        }
-                        tray::Command::Apply(new_config) => {
-                            new_config.validate()?;
-                            // Finish the old policy explicitly before starting the new sources.
-                            dump_ready(&store, &mut detector, true);
-                            flush(&store, &mut batch);
-                            store.barrier()?;
-                            if let Err(e) = new_config.save(config_path) {
-                                notify_error(&ui, &store, &text, &format!("{e:#}"));
-                                continue;
-                            }
-                            sources.pause();
-                            config = *new_config;
-                            sources = sources::Sources::new(&config, false)?;
-                            if ui.paused.load(Ordering::Relaxed) {
-                                sources.pause();
-                            }
-                            etw_flush_ctl.store(
-                                sources.frames.flush_handle().unwrap_or(0),
-                                Ordering::Relaxed,
-                            );
-                            if let Ok(mut slot) = live_frames_slot.lock() {
-                                *slot = Some(sources.frames.live_frames_handle());
-                            }
-                            store.configure(&config);
-                            detector = detector::Detector::new(&config);
-                            calibration = Instant::now();
-                            last_flush = Instant::now();
-                            next_tick = Instant::now();
-                            last = Instant::now();
                             {
                                 let mut d = dashboard.lock().unwrap_or_else(|p| p.into_inner());
                                 d.config = config.clone();
-                                d.warnings = sources.warnings.clone();
+                                if restart {
+                                    d.warnings = sources.warnings.clone();
+                                }
                             }
                             ui.set_warning(
                                 !sources.warnings.is_empty() || !store.status().error.is_empty(),
                             );
-                            ui.rebuild_panel();
-                            ui.notify(i18n::Text::new(&config.language).get("changed"));
+                            ui.tick_hud();
+                            if rebuild {
+                                ui.rebuild_panel();
+                            }
+                            if announce {
+                                ui.notify(i18n::Text::new(&config.language).get("changed"));
+                            } else if profile_changed {
+                                ui.notify(
+                                    i18n::Text::new(&config.language).get("game_profile_saved"),
+                                );
+                            }
                         }
                         tray::Command::Pause => {
                             let paused = !ui.paused.load(Ordering::Relaxed);
@@ -722,36 +960,47 @@ fn run(
                 continue;
             }
             let tick = Instant::now();
-            let sample =
-                Arc::new(sources.collect(start, tick.duration_since(last).as_millis() as u64));
+            let sample = sources.collect(start, tick.duration_since(last).as_millis() as u64);
             last = tick;
-            let app_kind =
-                stutter_watch::dashboard::classify_app(sample.foreground.program.as_str());
-            let gpu_pct = sample
-                .gpu
-                .adapters
-                .iter()
-                .filter_map(|a| a.usage_pct)
-                .max_by(f64::total_cmp);
-            let game_active = game_tracker.update(
-                sample.ts_ms,
-                stutter_watch::dashboard::Platform::Windows,
-                app_kind,
+            let foreground_status = sample.source_status.get("foreground");
+            let attributed_fps = (sample.foreground.pid != 0
+                && sample.frames.pid == sample.foreground.pid)
+                .then_some(sample.frames.fps)
+                .flatten();
+            let game_decision = stutter_watch::dashboard::game_decision(
+                &sample.foreground.program,
+                config.game_profile_for(&sample.foreground.program),
                 &stutter_watch::dashboard::Signals {
-                    fps: sample.frames.fps,
-                    gpu_pct,
+                    fps: attributed_fps,
+                    gpu_pct: None,
                     fullscreen: sample.foreground.fullscreen,
                     listed: false,
                 },
+                foreground_status,
             );
+            let was_game_active = game_tracker.game_active;
+            let game_active = game_tracker.update_decision(sample.ts_ms, &game_decision);
+            let game_target = game_decision.foreground_is_game_target();
+            if was_game_active != game_active {
+                stutter_watch::diag_log::info(
+                    "game",
+                    &format!(
+                        "sampling_active={game_active}; {}",
+                        game_decision.diagnostic_summary()
+                    ),
+                );
+            }
+            let sample = Arc::new(sample);
             {
                 let mut d = dashboard.lock().unwrap_or_else(|p| p.into_inner());
                 d.observed_seconds = calibration.elapsed().as_secs_f64();
                 d.recording = store.status();
                 d.warnings = sources.warnings.clone();
                 d.game_active = game_active;
+                d.game_target = game_target;
+                d.game_decision = Some(game_decision);
                 let hud_visible = !d.paused
-                    && (d.config.hud.enabled || (d.config.hud.auto_show_in_game && game_active));
+                    && (d.config.hud.enabled || (d.config.hud.auto_show_in_game && game_target));
                 hud_active_flag.store(hud_visible, Ordering::Relaxed);
                 d.publish_with_live(Arc::clone(&sample), hud_visible);
             }
@@ -875,5 +1124,63 @@ mod launch_tests {
         assert!(!cli.panel);
         assert_eq!(cli.config, Path::new("custom.toml"));
         assert!(matches!(cli.command, Some(Command::Run)));
+    }
+}
+
+#[cfg(test)]
+mod configuration_tests {
+    use super::*;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    #[test]
+    fn failed_save_cancels_lower_quota_without_losing_configuration_or_captures() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("config.toml");
+        let mut current = Config {
+            logs_dir: temp.path().join("logs"),
+            hotkey: "Ctrl+Shift+F24".into(),
+            ..Config::default()
+        };
+        current.hud.hotkey = "Ctrl+Shift+F23".into();
+        current.collection.set_flags([false; 14]);
+        current.save(&path).unwrap();
+        let original = std::fs::read(&path).unwrap();
+        let mut recorder = recorder::Recorder::new(&current).unwrap();
+        let capture = current.logs_dir.join("stutter-existing.jsonl.lz4");
+        std::fs::write(&capture, vec![b'x'; 2_000_001]).unwrap();
+        let dashboard = Arc::new(Mutex::new(panel::Dashboard::new(&current)));
+        let (ui, _receiver) =
+            tray::Ui::start(dashboard, false, &current.hotkey, false, false).unwrap();
+        let mut sources = sources::Sources::new(&current, false).unwrap();
+        let mut updated = current.clone();
+        updated.history.ordinary_budget_bytes = 1_000_000;
+        let guard = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        assert!(
+            commit_configuration(
+                &path,
+                &mut current,
+                updated,
+                &ui,
+                &mut recorder,
+                &mut sources,
+                true
+            )
+            .is_err()
+        );
+        drop(guard);
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        assert_eq!(current.history.ordinary_budget_bytes, 500_000_000);
+        assert_eq!(recorder.root, current.logs_dir);
+        recorder.append(Record::Event {
+            ts_ms: now_ms(),
+            name: "after_failed_apply".into(),
+            detail: String::new(),
+        });
+        recorder.barrier().unwrap();
+        assert_eq!(std::fs::metadata(capture).unwrap().len(), 2_000_001);
     }
 }

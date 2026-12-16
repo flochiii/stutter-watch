@@ -2,7 +2,7 @@
 
 [Docs](README.md) · [Getting Started](GETTING_STARTED.md) · [Releases](https://github.com/flochiii/stutter-watch/releases/latest)
 
-Download Debian, RPM, AppImage or portable tar packages from [Releases](https://github.com/flochiii/stutter-watch/releases/latest). Supported architectures: `x86_64` (`amd64` / `x64`) and `aarch64` (`arm64`), glibc 2.35 or later. Both X11 and Wayland are supported.
+Download Debian, RPM, AppImage or portable tar packages from [Releases](https://github.com/flochiii/stutter-watch/releases/latest). Supported architectures: `x86_64` (`amd64` / `x64`) and `aarch64` (`arm64`), glibc 2.35 or later. The desktop runs on X11 and Wayland; compositor integrations expose different capabilities.
 
 ![Monitor](https://raw.githubusercontent.com/flochiii/stutter-watch/main/docs/images/linux-monitor.png)
 
@@ -27,7 +27,7 @@ Linux reads CPU, memory, disks, processes and pressure stalls from procfs. GPU c
 
 Windows-only providers (ETW Present API work, DPC/ISR and Win32 window probes) do not exist on Linux. Their controls explain that limitation. No synthetic FPS or substituted zero is reported for an unavailable provider. MangoHud import is available on both platforms; its CSV measures a different source from ETW.
 
-The tray uses StatusNotifierItem. Some GNOME desktops require an AppIndicator extension; without a tray host, the window and recorder continue working. X11 shortcuts use passive grabs. Wayland shortcuts require desktop support for the GlobalShortcuts portal and may prompt for approval. The Data tab reports integration availability.
+The tray uses StatusNotifierItem. Some GNOME desktops require an AppIndicator extension; without a tray host, the window and recorder continue working. X11 shortcuts use passive grabs. Wayland shortcuts require desktop support for the GlobalShortcuts portal and may prompt for approval. Wayland does not provide one universal foreground-window API, and the compositor controls overlay placement, topmost behavior and click-through. Auto-show or HUD features can therefore be unavailable or limited; manual target selection remains available where the UI provides it. The Data tab reports integration availability. Missing foreground or overlay support does not establish why a game window is occluded.
 
 ## Build
 

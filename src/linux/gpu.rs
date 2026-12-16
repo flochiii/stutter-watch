@@ -6,13 +6,84 @@ use nvml_wrapper::{
 };
 use std::{
     collections::{BTreeMap, HashSet},
+    io::Read,
     sync::mpsc::{Receiver, SyncSender, sync_channel},
 };
 
+const MAX_PROCESSES: usize = 4096;
+const MAX_FD_FILES: usize = 4096;
+const MAX_FD_BYTES: usize = 8 * 1024 * 1024;
+const MAX_FD_FILE_BYTES: usize = 64 * 1024;
+const SCAN_SLICE: Duration = Duration::from_millis(50);
+
+struct GpuResult {
+    gpu: Gpu,
+    sampled_at: Instant,
+    limited: bool,
+}
+
+struct ScanBudget {
+    started: Instant,
+    files: usize,
+    bytes: usize,
+    limited: bool,
+}
+
+impl ScanBudget {
+    fn new() -> Self {
+        Self {
+            started: Instant::now(),
+            files: 0,
+            bytes: 0,
+            limited: false,
+        }
+    }
+    fn exhausted(&mut self) -> bool {
+        if self.started.elapsed() >= SCAN_SLICE
+            || self.files >= MAX_FD_FILES
+            || self.bytes >= MAX_FD_BYTES
+        {
+            self.limited = true;
+        }
+        self.limited
+    }
+    fn read(&mut self, path: &Path) -> Option<String> {
+        if self.exhausted() {
+            return None;
+        }
+        self.files += 1;
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)
+            .ok()?
+            .take((MAX_FD_FILE_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        self.bytes = self.bytes.saturating_add(bytes.len());
+        if bytes.len() > MAX_FD_FILE_BYTES || self.bytes > MAX_FD_BYTES {
+            self.limited = true;
+            return None;
+        }
+        String::from_utf8(bytes).ok()
+    }
+}
+
+fn read_small(path: &Path) -> Option<String> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(4097)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > 4096 {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
 pub struct Collector {
     request: SyncSender<Config>,
-    reply: Receiver<Gpu>,
-    last: Option<(Instant, Gpu)>,
+    reply: Receiver<GpuResult>,
+    last: Option<GpuResult>,
 }
 impl Collector {
     pub fn new() -> Self {
@@ -36,21 +107,23 @@ impl Collector {
     }
     pub fn collect(&mut self, c: &Config, status: &mut BTreeMap<String, SourceStatus>) -> Gpu {
         while let Ok(value) = self.reply.try_recv() {
-            self.last = Some((Instant::now(), value));
+            self.last = Some(value);
         }
         let _ = self.request.try_send(c.clone());
-        let result = self
+        let fresh = self
             .last
             .as_ref()
-            .filter(|(when, _)| when.elapsed() < Duration::from_secs(3))
-            .map(|(_, v)| v.clone())
-            .unwrap_or_default();
+            .filter(|result| result.sampled_at.elapsed() < Duration::from_secs(3));
+        let limited = fresh.is_some_and(|result| result.limited);
+        let result = fresh.map(|result| result.gpu.clone()).unwrap_or_default();
         status.insert(
             "gpu".into(),
             SourceStatus {
                 available: result.adapters.iter().any(|a| a.usage_pct.is_some()),
                 reason: if result.adapters.is_empty() {
                     "linux_gpu_unavailable".into()
+                } else if limited {
+                    "linux_gpu_scan_limited".into()
                 } else {
                     "linux_gpu_partial".into()
                 },
@@ -76,14 +149,21 @@ struct Worker {
     previous: Instant,
 }
 impl Worker {
-    fn collect(&mut self, c: &Config) -> Gpu {
+    fn collect(&mut self, c: &Config) -> GpuResult {
+        let mut budget = ScanBudget::new();
         let elapsed = self.previous.elapsed().as_nanos() as f64;
         self.previous = Instant::now();
         let mut current = BTreeMap::new();
         let mut engine_usage: BTreeMap<String, BTreeMap<String, f64>> = BTreeMap::new();
         let mut seen = HashSet::new();
         if let Ok(processes) = std::fs::read_dir("/proc") {
-            for process in processes.flatten().take(65536) {
+            'processes: for (index, process) in
+                processes.flatten().take(MAX_PROCESSES + 1).enumerate()
+            {
+                if index == MAX_PROCESSES || budget.exhausted() {
+                    budget.limited = true;
+                    break;
+                }
                 if process
                     .file_name()
                     .to_str()
@@ -95,8 +175,11 @@ impl Worker {
                 let Ok(fds) = std::fs::read_dir(process.path().join("fdinfo")) else {
                     continue;
                 };
-                for fd in fds.flatten().take(4096) {
-                    let Ok(raw) = std::fs::read_to_string(fd.path()) else {
+                for fd in fds.flatten().take(MAX_FD_FILES + 1) {
+                    if budget.exhausted() {
+                        break 'processes;
+                    }
+                    let Some(raw) = budget.read(&fd.path()) else {
                         continue;
                     };
                     if !raw.contains("drm-driver:") {
@@ -161,7 +244,11 @@ impl Worker {
         let mut adapters = Vec::new();
         let mut pci_seen = HashSet::new();
         if let Ok(cards) = std::fs::read_dir("/sys/class/drm") {
-            for card in cards.flatten() {
+            for (index, card) in cards.flatten().take(33).enumerate() {
+                if index == 32 {
+                    budget.limited = true;
+                    break;
+                }
                 let name = card.file_name();
                 let name = name.to_string_lossy();
                 if !name.starts_with("card") || !name[4..].chars().all(|c| c.is_ascii_digit()) {
@@ -177,11 +264,7 @@ impl Worker {
                 if !pci_seen.insert(pci.clone()) {
                     continue;
                 }
-                let read = |name: &str| {
-                    std::fs::read_to_string(device.join(name))
-                        .ok()
-                        .map(|v| v.trim().to_owned())
-                };
+                let read = |name: &str| read_small(&device.join(name)).map(|v| v.trim().to_owned());
                 let vendor = read("vendor")
                     .and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok())
                     .unwrap_or(0);
@@ -251,8 +334,7 @@ impl Worker {
                         if let Ok(entries) = std::fs::read_dir(device.join("hwmon")) {
                             for entry in entries.flatten().take(8) {
                                 let number = |file: &str| {
-                                    std::fs::read_to_string(entry.path().join(file))
-                                        .ok()
+                                    read_small(&entry.path().join(file))
                                         .and_then(|v| v.trim().parse::<f64>().ok())
                                 };
                                 sensor.temperature_c = number("temp1_input")
@@ -279,10 +361,36 @@ impl Worker {
                 adapters.push(adapter);
             }
         }
-        Gpu {
-            adapters,
-            nvml_status: "guarded_active_only".into(),
-            ..Default::default()
+        GpuResult {
+            gpu: Gpu {
+                adapters,
+                nvml_status: "guarded_active_only".into(),
+                ..Default::default()
+            },
+            sampled_at: budget.started,
+            limited: budget.limited,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn fd_scan_bounds_single_files_and_the_pass_budget() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("fdinfo");
+        std::fs::write(&path, vec![b'x'; MAX_FD_FILE_BYTES + 1]).unwrap();
+        let mut budget = ScanBudget::new();
+        assert!(budget.read(&path).is_none());
+        assert!(budget.limited);
+        std::fs::write(&path, b"drm-driver: fixture\n").unwrap();
+        let mut budget = ScanBudget::new();
+        budget.files = MAX_FD_FILES;
+        assert!(budget.read(&path).is_none());
+        assert!(budget.limited);
+        let mut budget = ScanBudget::new();
+        budget.started = Instant::now() - SCAN_SLICE;
+        assert!(budget.read(&path).is_none());
     }
 }

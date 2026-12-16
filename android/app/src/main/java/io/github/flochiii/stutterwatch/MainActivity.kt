@@ -29,6 +29,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.geometry.Offset
@@ -118,6 +119,21 @@ class MainActivity : ComponentActivity() {
     var updateStatus by remember { mutableStateOf("") }
     var pendingCrash by remember { mutableStateOf<String?>(null) }
     var customReasonDialog by remember { mutableStateOf<String?>(null) }
+    var exportTraceId by rememberSaveable { mutableStateOf<String?>(null) }
+    var deleteTraceId by remember { mutableStateOf<String?>(null) }
+    fun traceAction(action: () -> Unit) = scope.launch {
+        runCatching { withContext(Dispatchers.IO) { action() } }
+            .onFailure { error -> MonitorRuntime.update { it.copy(detail = error.message.orEmpty()) } }
+    }
+    val saveTrace = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        val id = exportTraceId
+        exportTraceId = null
+        if (uri != null && id != null) traceAction {
+            val output = context.contentResolver.openOutputStream(uri)
+                ?: error("Could not open the selected destination")
+            output.use { TraceArchive.copyTrace(context, id, it) }
+        }
+    }
     fun shareLogReport() {
         scope.launch {
             val file = withContext(Dispatchers.IO) { runCatching { DiagnosticLog.exportReportFile(context) }.getOrNull() }
@@ -351,6 +367,7 @@ class MainActivity : ComponentActivity() {
                                 Text(time(trace.optLong("timestamp")),color=Blue)
                                 Text(tr[if(trace.optBoolean("protected") && !trace.optBoolean("window_complete",true)) "provisional" else if(trace.optBoolean("complete")) "complete" else "trace_incomplete"],fontSize=12.sp,color=Ink.copy(alpha=.7f))
                                 if(trace.optBoolean("protected")) Text(tr["protected_capture"],fontSize=12.sp,color=Blue)
+                                Text("${format(trace.optLong("bytes") / 1_000_000.0)} MB",fontSize=12.sp,color=Ink.copy(alpha=.7f))
                                 if(analysis?.optBoolean("available")==false) Text(tr[analysis.optString("reason","trace_schema_unavailable")],fontSize=12.sp)
                                 else if(analysis!=null && analysis.optLong("frames")>0) {
                                     Text("${tr["frame_count"]}: ${analysis.optLong("frames")} · ${tr["android_frame_jank"]}: ${analysis.optLong("late")}",fontSize=12.sp)
@@ -358,8 +375,24 @@ class MainActivity : ComponentActivity() {
                                     val maximum=analysis.optDouble("max_frame_ms")
                                     Text("${tr["max_frame_duration"]}: ${format(maximum)}",fontSize=12.sp,color=if(maximum>=100) Red else Ink)
                                 } else Text(tr[if(analysis!=null) "no_recorded_frames" else trace.optString("analysis_state","trace_processing")],fontSize=12.sp,color=Ink.copy(alpha=.7f))
+                                val id = trace.getString("id")
+                                Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                                    Text(tr["protected_capture"],fontSize=12.sp,modifier=Modifier.weight(1f))
+                                    Switch(trace.optBoolean("protected"), { protected -> traceAction { TraceArchive.setProtection(context,id,protected) } })
+                                }
+                                Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton({ exportTraceId=id;saveTrace.launch(id.removeSuffix(".meta.json")+if(trace.optString("file").endsWith(".gz")) ".gz" else "") },enabled=exportTraceId==null) { Text(tr["trace_export"]) }
+                                    TextButton({ deleteTraceId=id }) { Text(tr["delete_capture"],color=Red) }
+                                }
                             }
                             HorizontalDivider(color=Line)
+                        }
+                        if(state.traceTotal>TraceArchive.PAGE_SIZE) item {
+                            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton({ traceAction { TraceArchive.refresh(context,state.traceOffset-TraceArchive.PAGE_SIZE) } },enabled=state.traceOffset>0) { Text(tr["trace_previous_page"]) }
+                                Text("${state.traceOffset+1}–${minOf(state.traceOffset+TraceArchive.PAGE_SIZE,state.traceTotal)} / ${state.traceTotal}",fontSize=12.sp)
+                                OutlinedButton({ traceAction { TraceArchive.refresh(context,state.traceOffset+TraceArchive.PAGE_SIZE) } },enabled=state.traceOffset+TraceArchive.PAGE_SIZE<state.traceTotal) { Text(tr["trace_next_page"]) }
+                            }
                         }
                     }
                 }
@@ -480,6 +513,7 @@ class MainActivity : ComponentActivity() {
         }
         information?.let { key -> AlertDialog(onDismissRequest={information=null},title={Text(tr["info"])},text={Text(if(key=="technical") state.detail else tr[key])},confirmButton={TextButton(onClick={information=null}) {Text(tr["close"])} }) }
         customReasonDialog?.let { msg -> AlertDialog(onDismissRequest={customReasonDialog=null},title={Text(tr["info"])},text={Text(msg)},confirmButton={TextButton(onClick={customReasonDialog=null}) {Text(tr["close"])} }) }
+        deleteTraceId?.let { id -> AlertDialog(onDismissRequest={deleteTraceId=null},title={Text(tr["delete_confirm_title"])},text={Text(tr["delete_confirm_body"])},confirmButton={TextButton(onClick={deleteTraceId=null;traceAction {TraceArchive.deleteTrace(context,id)}}) {Text(tr["delete_capture"],color=Red)}},dismissButton={TextButton(onClick={deleteTraceId=null}) {Text(tr["cancel"])}}) }
         pendingCrash?.let {
             AlertDialog(
                 onDismissRequest = { DiagnosticLog.acknowledgeCrash(context); pendingCrash = null },

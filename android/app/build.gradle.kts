@@ -5,7 +5,91 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+dependencyLocking {
+    lockAllConfigurations()
+    lockMode = LockMode.STRICT
+}
+
+val toolDependencyHandler = dependencies
+val toolConstraintHandler = dependencies.constraints
+val toolDependencyConstraints = listOf(
+    "com.google.guava:guava:33.7.2-jre",
+    "org.apache.commons:commons-lang3:3.18.0",
+    "org.apache.httpcomponents:httpclient:4.5.14",
+    "org.apache.httpcomponents:httpmime:4.5.14",
+    "org.bouncycastle:bcpkix-jdk18on:1.85",
+    "org.bouncycastle:bcprov-jdk18on:1.85",
+    "org.bouncycastle:bcutil-jdk18on:1.85",
+)
+configurations.configureEach {
+    if (name == "androidApis") {
+        resolutionStrategy.deactivateDependencyLocking()
+    }
+    if (name == "androidLintTool" || name.startsWith("unified-test-platform-")) {
+        val toolConfiguration = name
+        toolDependencyConstraints.forEach { constraint ->
+            toolConstraintHandler.add(toolConfiguration, constraint)
+        }
+        if (toolConfiguration.startsWith("unified-test-platform-")) {
+            toolDependencyHandler.add(
+                toolConfiguration,
+                toolDependencyHandler.platform("io.netty:netty-bom:4.1.137.Final"),
+            )
+        }
+    }
+}
+
+tasks.register("resolveDependencyLocks") {
+    group = "verification"
+    description = "Resolves every dependency configuration for lock and checksum verification."
+    notCompatibleWithConfigurationCache("Resolves the complete project dependency graph")
+    doLast {
+        configurations.filter { it.isCanBeResolved }.sortedBy { it.name }.forEach { configuration ->
+            logger.lifecycle("Resolving ${configuration.name}")
+            configuration.incoming.artifactView {
+                componentFilter { it is org.gradle.api.artifacts.component.ModuleComponentIdentifier }
+            }.files.files
+        }
+    }
+}
+
 val nativeAbis = providers.gradleProperty("androidAbis").orElse("armeabi-v7a,arm64-v8a").get().split(',')
+val buildIdentityAssets = layout.buildDirectory.dir("generated/buildIdentity/assets")
+val buildIdentity by tasks.registering {
+    val repository = rootDir.parentFile
+    outputs.dir(buildIdentityAssets)
+    outputs.upToDateWhen { false }
+    doLast {
+        fun git(vararg arguments: String): String {
+            val builder = ProcessBuilder((listOf("git") + arguments).toMutableList())
+                .directory(repository)
+                .redirectErrorStream(true)
+            val environment = builder.environment()
+            environment.keys.filter { it.startsWith("GIT_CONFIG_") }.forEach(environment::remove)
+            val process = builder.start()
+            val output = process.inputStream.bufferedReader().use { it.readText() }.trim()
+            check(process.waitFor() == 0) { "Cannot read Android build identity from Git (${arguments.first()})" }
+            return output
+        }
+        val commit = git("rev-parse", "HEAD")
+        val dirty = git("status", "--porcelain", "--untracked-files=all").isNotEmpty()
+        val ref = System.getenv("GITHUB_REF") ?: git("branch", "--show-current").ifBlank { "detached" }
+        val identity = groovy.json.JsonOutput.toJson(
+            mapOf(
+                "schema_version" to 1,
+                "application_id" to android.defaultConfig.applicationId,
+                "source_commit" to commit,
+                "source_ref" to ref,
+                "source_dirty" to dirty,
+                "version_name" to android.defaultConfig.versionName,
+                "version_code" to android.defaultConfig.versionCode,
+            ),
+        )
+        val asset = buildIdentityAssets.get().file("BUILD.json").asFile
+        asset.parentFile.mkdirs()
+        asset.writeText(groovy.json.JsonOutput.prettyPrint(identity) + "\n", Charsets.UTF_8)
+    }
+}
 android {
     namespace = "io.github.flochiii.stutterwatch"
     compileSdk = 37
@@ -47,6 +131,7 @@ android {
     sourceSets.getByName("main") {
         jniLibs.directories.add(layout.buildDirectory.dir("generated/jniLibs").get().asFile.absolutePath)
         assets.directories.add(layout.buildDirectory.dir("generated/assets").get().asFile.absolutePath)
+        assets.directories.add(buildIdentityAssets.get().asFile.absolutePath)
         assets.directories.add(layout.buildDirectory.dir("generated/nativeAssets").get().asFile.absolutePath)
         assets.directories.add(layout.buildDirectory.dir("generated/noticeAssets").get().asFile.absolutePath)
         assets.directories.add(layout.buildDirectory.dir("generated/runtimeNotices").get().asFile.absolutePath)
@@ -113,7 +198,7 @@ val runtimeNotices by tasks.registering {
         output.resolve("dependencies.txt").writeText(inventory.sorted().joinToString("\n",postfix="\n"))
     }
 }
-tasks.named("preBuild") { dependsOn(nativeBuild, appAssets, runtimeNotices) }
+tasks.named("preBuild") { dependsOn(nativeBuild, appAssets, runtimeNotices, buildIdentity) }
 
 // Windows test-worker class loaders need an ASCII alias when the checkout path is Unicode.
 tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {

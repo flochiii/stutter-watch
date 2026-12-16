@@ -1,0 +1,194 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/flochiii/stutter-watch/schema/config.schema.json",
+  "title": "Stutter Watch Configuration",
+  "description": "JSON representation of the persisted configuration shape (the application stores this shape as TOML). Fields omitted by older configuration files use the documented defaults.",
+  "$ref": "#/$defs/Config",
+  "$defs": {
+    "RateMode": { "type": "string", "enum": ["standard", "high", "auto_game"] },
+    "HistoryMode": { "type": "string", "enum": ["lossless", "summary"] },
+    "HudCorner": { "type": "string", "enum": ["top_left", "top_right", "bottom_left", "bottom_right"] },
+    "HudLayout": { "type": "string", "enum": ["stacked_graph", "compact_bar"] },
+    "HudMetric": { "type": "string", "enum": ["frametime_ms", "fps", "cpu_pct", "gpu_pct", "gpu_temp_c", "gpu_clock_mhz", "gpu_power_w", "vram_pct", "ram_pct", "dpc_pct", "disk_latency_ms", "present_work_ms", "window_response_ms"] },
+    "HudGraphStyle": { "type": "string", "enum": ["line", "area", "bars"] },
+    "HudAccent": { "type": "string", "enum": ["rtss_orange", "severity", "cyan", "green", "white"] },
+    "GameProfile": { "type": "string", "enum": ["game", "not_game"] },
+    "Linux": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "pressure": { "type": "boolean", "default": true },
+        "global_shortcut": { "type": "boolean", "default": true }
+      }
+    },
+    "Diagnostics": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "hard_faults": { "type": "boolean", "default": false },
+        "task_delays": { "type": "boolean", "default": false },
+        "sensors": { "type": "boolean", "default": false }
+      }
+    },
+    "Collection": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cpu_total": { "type": "boolean", "default": true },
+        "cpu_cores": { "type": "boolean", "default": false },
+        "memory": { "type": "boolean", "default": true },
+        "disks": { "type": "boolean", "default": true },
+        "process_cpu": { "type": "boolean", "default": true },
+        "process_memory": { "type": "boolean", "default": true },
+        "process_io": { "type": "boolean", "default": true },
+        "window_response": { "type": "boolean", "default": true },
+        "frames": { "type": "boolean", "default": true },
+        "gpu": { "type": "boolean", "default": true },
+        "gpu_details": { "type": "boolean", "default": false },
+        "dpc": { "type": "boolean", "default": true },
+        "dpc_events": { "type": "boolean", "default": true },
+        "boot": { "type": "boolean", "default": true },
+        "process_limit": { "type": "integer", "minimum": 1, "maximum": 20, "default": 5 },
+        "rate_mode": { "$ref": "#/$defs/RateMode", "default": "auto_game" },
+        "game_sample_ms": { "type": "integer", "minimum": 50, "maximum": 500, "default": 100 }
+      }
+    },
+    "History": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": { "$ref": "#/$defs/HistoryMode", "default": "lossless" },
+        "ordinary_budget_bytes": { "type": "integer", "minimum": 1000000, "maximum": 100000000000, "default": 500000000 },
+        "retention_hours": { "type": "integer", "minimum": 1, "maximum": 876000, "default": 24 },
+        "summary_seconds": { "type": "integer", "minimum": 1, "maximum": 60, "default": 5 },
+        "reserve_free_bytes": { "type": "integer", "minimum": 1000000, "maximum": 18446744073709551615, "default": 256000000 }
+      }
+    },
+    "Privacy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "window_titles": { "type": "boolean", "default": false }
+      }
+    },
+    "TrayDisplay": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "status": { "type": "boolean", "default": true },
+        "cpu": { "type": "boolean", "default": true },
+        "memory": { "type": "boolean", "default": true },
+        "gpu": { "type": "boolean", "default": false },
+        "disk_latency": { "type": "boolean", "default": false },
+        "dpc": { "type": "boolean", "default": false },
+        "window_response": { "type": "boolean", "default": false }
+      }
+    },
+    "Updates": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "auto_check": { "type": "boolean", "default": true },
+        "check_interval_hours": { "type": "integer", "minimum": 1, "maximum": 720, "default": 12 },
+        "last_checked_epoch_s": { "type": "integer", "minimum": 0, "maximum": 18446744073709551615, "default": 0 },
+        "dismissed_version": { "type": "string", "default": "" }
+      }
+    },
+    "HudGraphConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "default": "g1" },
+        "style": { "$ref": "#/$defs/HudGraphStyle", "default": "line" },
+        "metrics": { "type": "array", "items": { "$ref": "#/$defs/HudMetric" }, "default": ["frametime_ms"] }
+      }
+    },
+    "HudConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean", "default": false },
+        "hotkey": { "type": "string", "default": "Ctrl+Shift+F11" },
+        "auto_show_in_game": { "type": "boolean", "default": false },
+        "corner": { "$ref": "#/$defs/HudCorner", "default": "top_left" },
+        "layout": { "$ref": "#/$defs/HudLayout", "default": "stacked_graph" },
+        "opacity_pct": { "type": "integer", "minimum": 0, "maximum": 100, "default": 85 },
+        "font_size": { "type": "integer", "minimum": 8, "maximum": 20, "default": 11 },
+        "scale_pct": { "type": "integer", "minimum": 75, "maximum": 200, "default": 100 },
+        "accent": { "$ref": "#/$defs/HudAccent", "default": "rtss_orange" },
+        "text_outline": { "type": "boolean", "default": true },
+        "margin_x": { "type": "integer", "minimum": 0, "maximum": 500, "default": 14 },
+        "margin_y": { "type": "integer", "minimum": 0, "maximum": 500, "default": 14 },
+        "graph_width": { "type": "integer", "minimum": 120, "maximum": 600, "default": 220 },
+        "graph_height": { "type": "integer", "minimum": 24, "maximum": 140, "default": 42 },
+        "show_fps": { "type": "boolean", "default": true },
+        "show_low_1pct": { "type": "boolean", "default": true },
+        "show_frame_ms": { "type": "boolean", "default": true },
+        "show_frametime_graph": { "type": "boolean", "default": true },
+        "show_fps_graph": { "type": "boolean", "default": true },
+        "show_cpu": { "type": "boolean", "default": true },
+        "show_gpu": { "type": "boolean", "default": true },
+        "show_gpu_temp": { "type": "boolean", "default": true },
+        "show_gpu_clock": { "type": "boolean", "default": false },
+        "show_gpu_power": { "type": "boolean", "default": false },
+        "show_vram": { "type": "boolean", "default": false },
+        "show_ram": { "type": "boolean", "default": true },
+        "show_dpc_delay": { "type": "boolean", "default": false },
+        "graphs": {
+          "type": "array",
+          "maxItems": 16,
+          "items": { "$ref": "#/$defs/HudGraphConfig" },
+          "default": [
+            { "id": "g1", "style": "line", "metrics": ["frametime_ms"] },
+            { "id": "g2", "style": "line", "metrics": ["fps"] }
+          ]
+        }
+      }
+    },
+    "Config": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "linux": { "$ref": "#/$defs/Linux", "default": { "pressure": true, "global_shortcut": true } },
+        "diagnostics": { "$ref": "#/$defs/Diagnostics", "default": { "hard_faults": false, "task_delays": false, "sensors": false } },
+        "schema_version": { "const": 2, "default": 2 },
+        "collection": { "$ref": "#/$defs/Collection", "default": { "cpu_total": true, "cpu_cores": false, "memory": true, "disks": true, "process_cpu": true, "process_memory": true, "process_io": true, "window_response": true, "frames": true, "gpu": true, "gpu_details": false, "dpc": true, "dpc_events": true, "boot": true, "process_limit": 5, "rate_mode": "auto_game", "game_sample_ms": 100 } },
+        "history": { "$ref": "#/$defs/History", "default": { "mode": "lossless", "ordinary_budget_bytes": 500000000, "retention_hours": 24, "summary_seconds": 5, "reserve_free_bytes": 256000000 } },
+        "privacy": { "$ref": "#/$defs/Privacy", "default": { "window_titles": false } },
+        "tray_display": { "$ref": "#/$defs/TrayDisplay", "default": { "status": true, "cpu": true, "memory": true, "gpu": false, "disk_latency": false, "dpc": false, "window_response": false } },
+        "updates": { "$ref": "#/$defs/Updates", "default": { "auto_check": true, "check_interval_hours": 12, "last_checked_epoch_s": 0, "dismissed_version": "" } },
+        "game_profiles": { "type": "object", "maxProperties": 256, "propertyNames": { "minLength": 1, "maxLength": 128 }, "additionalProperties": { "$ref": "#/$defs/GameProfile" }, "default": {} },
+        "hud": { "$ref": "#/$defs/HudConfig", "default": { "enabled": false, "hotkey": "Ctrl+Shift+F11", "auto_show_in_game": false, "corner": "top_left", "layout": "stacked_graph", "opacity_pct": 85, "font_size": 11, "scale_pct": 100, "accent": "rtss_orange", "text_outline": true, "margin_x": 14, "margin_y": 14, "graph_width": 220, "graph_height": 42, "show_fps": true, "show_low_1pct": true, "show_frame_ms": true, "show_frametime_graph": true, "show_fps_graph": true, "show_cpu": true, "show_gpu": true, "show_gpu_temp": true, "show_gpu_clock": false, "show_gpu_power": false, "show_vram": false, "show_ram": true, "show_dpc_delay": false, "graphs": [{ "id": "g1", "style": "line", "metrics": ["frametime_ms"] }, { "id": "g2", "style": "line", "metrics": ["fps"] }] } },
+        "language": { "type": "string", "enum": ["uk", "en", "pl", "de", "fr", "es", "pt", "ru", "zh", "ja"], "default": "en" },
+        "sample_ms": { "type": "integer", "minimum": 100, "maximum": 5000, "default": 500 },
+        "ring_seconds": { "type": "integer", "minimum": 1, "maximum": 120, "default": 35 },
+        "flush_seconds": { "type": "integer", "minimum": 10, "maximum": 300, "default": 60 },
+        "detailed_logs": { "type": "boolean", "default": true },
+        "logs_dir": { "type": "string", "default": "logs" },
+        "rotate_mb": { "type": "integer", "minimum": 1, "maximum": 100000, "default": 20 },
+        "max_disk_mb": { "type": "integer", "minimum": 1, "maximum": 100000, "default": 500 },
+        "retention_days": { "type": "integer", "minimum": 1, "maximum": 36500, "default": 7 },
+        "pre_seconds": { "type": "integer", "minimum": 1, "maximum": 18446744073709551615, "default": 15 },
+        "post_seconds": { "type": "integer", "minimum": 1, "maximum": 30, "default": 5 },
+        "manual_seconds": { "type": "integer", "minimum": 1, "maximum": 18446744073709551615, "default": 30 },
+        "manual_post_seconds": { "type": "integer", "minimum": 1, "maximum": 30, "default": 10 },
+        "cooldown_seconds": { "type": "integer", "minimum": 1, "maximum": 3600, "default": 10 },
+        "frame_ms": { "type": "number", "exclusiveMinimum": 0, "default": 100.0 },
+        "dwm_ms": { "type": "number", "exclusiveMinimum": 0, "default": 100.0 },
+        "hung_ms": { "type": "integer", "minimum": 100, "maximum": 10000, "default": 150 },
+        "disk_latency_ms": { "type": "number", "exclusiveMinimum": 0, "default": 50.0 },
+        "disk_queue": { "type": "number", "exclusiveMinimum": 0, "default": 4.0 },
+        "dpc_pct": { "type": "number", "exclusiveMinimum": 0, "default": 15.0 },
+        "driver_spike_ms": { "type": "number", "exclusiveMinimum": 0, "default": 2.0 },
+        "hotkey": { "type": "string", "default": "Ctrl+Shift+F12" },
+        "tray": { "type": "boolean", "default": true },
+        "autostart_elevated": { "type": "boolean", "default": false },
+        "nvml": { "type": "boolean", "default": true },
+        "nvidia_tgp_w": { "type": "number", "exclusiveMinimum": 0, "default": 40.0 },
+        "etw": { "type": "boolean", "default": true },
+        "kernel_etw": { "type": "boolean", "default": true },
+        "boot_seconds": { "type": "integer", "minimum": 0, "maximum": 600, "default": 180 }
+      }
+    }
+  }
+}

@@ -6,6 +6,11 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.ByteArrayOutputStream
+import java.io.OutputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /** Entirely synthetic OS-schema fixture: no device trace or application data is used. */
 @RunWith(AndroidJUnit4::class)
@@ -63,13 +68,60 @@ class TraceSelectionTest {
             assertTrue(analyzed.getJSONObject("result").isNull("frame_statistics")) // actual work is not present-to-present FPS
             val comparison=NativeCore.workbench(context,"compare",JSONObject().put("before",id).put("after",id))
             assertTrue(comparison.has("markdown"))
-            val exported=NativeCore.workbench(context,"export",JSONObject().put("id",id).put("format","png"))
+            val start=CountDownLatch(1)
+            val workers=Executors.newFixedThreadPool(2)
+            val cleanup=workers.submit<JSONObject> { start.await();NativeCore.workbench(context,"cleanup_exports") }
+            val export=workers.submit<JSONObject> { start.await();NativeCore.workbench(context,"export",JSONObject().put("id",id).put("format","png")) }
+            start.countDown()
+            val exported=try {
+                val value=export.get(30,TimeUnit.SECONDS)
+                cleanup.get(30,TimeUnit.SECONDS)
+                value
+            } finally { workers.shutdownNow() }
             val png=directory.resolve("exports").resolve(exported.getString("filename"))
             assertTrue(png.length()>100)
             assertArrayEquals(byteArrayOf(-119,80,78,71),png.inputStream().use {it.readBytes().take(4).toByteArray()})
+            val lease=NativeCore.workbench(context,"lease_export",JSONObject().put("filename",png.name)).getString("lease_id")
+            assertTrue(NativeCore.workbench(context,"release_export_lease",JSONObject().put("lease_id",lease)).getBoolean("released"))
             png.delete();destination.delete()
             assertTrue(JSONObject(NativeCore.exchange("snapshot","")).has("error"))
             try {NativeCore.workbench(context,"import_frames",JSONObject().put("path","../private.frames.json"));fail("Traversal accepted")} catch (_:java.io.IOException) {}
         } finally {fixture.delete()}
+    }
+
+    @Test fun traceExportReadCannotRaceWithDeletion() {
+        check(android.os.Build.FINGERPRINT.contains("generic") || android.os.Build.MODEL.contains("sdk"))
+        val context=androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val directory=context.filesDir.resolve("traces").apply {mkdirs()}
+        val id="trace-${System.nanoTime()}.perfetto-trace.meta.json"
+        val trace=directory.resolve(id.removeSuffix(".meta.json"))
+        val expected=ByteArray(128*1024) { (it%251).toByte() }
+        trace.writeBytes(expected)
+        directory.resolve(id).writeText(JSONObject().put("schema_version",2).put("source","synthetic").toString())
+        val entered=CountDownLatch(1)
+        val release=CountDownLatch(1)
+        val deleted=CountDownLatch(1)
+        val copied=ByteArrayOutputStream()
+        val blocking=object:OutputStream() {
+            private fun waitForRelease() {
+                entered.countDown()
+                check(release.await(5,TimeUnit.SECONDS)) {"Test did not release the trace copy"}
+            }
+            override fun write(value:Int) { waitForRelease();copied.write(value) }
+            override fun write(value:ByteArray,offset:Int,length:Int) { waitForRelease();copied.write(value,offset,length) }
+        }
+        val reader=Thread { TraceArchive.copyTrace(context,id,blocking) }
+        reader.start()
+        assertTrue(entered.await(5,TimeUnit.SECONDS))
+        val remover=Thread { TraceArchive.deleteTrace(context,id);deleted.countDown() }
+        remover.start()
+        try {
+            assertFalse("Deletion must wait until the source is copied",deleted.await(100,TimeUnit.MILLISECONDS))
+        } finally { release.countDown() }
+        reader.join(5000);remover.join(5000)
+        assertFalse(reader.isAlive);assertFalse(remover.isAlive)
+        assertTrue(deleted.count==0L)
+        assertArrayEquals(expected,copied.toByteArray())
+        assertFalse(trace.exists())
     }
 }

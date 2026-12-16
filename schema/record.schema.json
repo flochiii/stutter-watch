@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/flochiii/Monitor/schema/record.schema.json",
+  "$id": "https://github.com/flochiii/stutter-watch/schema/record.schema.json",
   "title": "Capture Record Envelope",
   "description": "Envelope schema for JSONL capture records. The full per-variant field schema lives in src/model.rs; new record type values are appended as the format evolves.",
   "type": "object",

@@ -358,6 +358,26 @@ pub(super) unsafe fn update(hwnd: HWND, s: &mut Window) {
         if s.work.report.is_empty() {
             s.report_scroll = 0;
         }
+        let load_more = GetDlgItem(Some(hwnd), 145);
+        if let Ok(control) = load_more {
+            let caption = if let Some(offset) = s.work.next_offset {
+                let loaded = s.work.captures.len().min(offset);
+                format!(
+                    "{} ({loaded}/{})",
+                    s.text.get("analysis_load_more"),
+                    s.work.total_captures
+                )
+            } else if s.work.indexing_count > 0 {
+                s.text
+                    .get("analysis_indexing")
+                    .replace("{count}", &s.work.indexing_count.to_string())
+            } else {
+                String::new()
+            };
+            let _ = ShowWindow(control, if caption.is_empty() { SW_HIDE } else { SW_SHOW });
+            set_text(control, &caption);
+            let _ = EnableWindow(control, !s.work.busy() && s.work.next_offset.is_some());
+        }
         set_text(
             s.status,
             if !s.work.error.is_empty() {
@@ -370,7 +390,7 @@ pub(super) unsafe fn update(hwnd: HWND, s: &mut Window) {
         );
         for id in [
             100, 101, 102, 111, 113, 115, 117, 119, 121, 123, 125, 126, 130, 131, 132, 133, 134,
-            135, 136, 137, 138, 139, 140, 142, 143, 144, 161, 163,
+            135, 136, 137, 138, 139, 140, 142, 143, 144, 145, 161, 163,
         ] {
             if let Ok(control) = GetDlgItem(Some(hwnd), id) {
                 let has_selection = s.work.selected.is_some();
@@ -446,6 +466,17 @@ unsafe fn export_with_dialog(hwnd: HWND, s: &mut Window, format: &str) {
         else {
             return;
         };
+        let export_root = s
+            .shared
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .config
+            .logs_dir
+            .clone();
+        if let Err(error) = stutter_watch::workflow::preserve_destination(&export_root, &path) {
+            s.work.error = error.to_string();
+            return;
+        }
         let bytes = match format {
             "png" => {
                 match stutter_watch::analysis_card::render_for_language(
@@ -560,6 +591,7 @@ pub(super) unsafe fn handle_command(hwnd: HWND, s: &mut Window, wp: WPARAM) -> O
                 }
             }
             101 => s.work.action(config.logs_dir, "list"),
+            145 => s.work.action(config.logs_dir, "list_more"),
             130 => s.work.action(config.logs_dir, "analyze"),
             131 => s.work.action(config.logs_dir, "save_metadata"),
             132 => s.work.baseline = s.work.selected.clone(),
@@ -567,7 +599,7 @@ pub(super) unsafe fn handle_command(hwnd: HWND, s: &mut Window, wp: WPARAM) -> O
             134 => s.work.action(config.logs_dir, "load_profile"),
             135 => s.work.action(config.logs_dir, "save_profile"),
             139 => {
-                let mut updated = config;
+                let mut updated = config.clone();
                 let checked = |id| {
                     GetDlgItem(Some(hwnd), id)
                         .is_ok_and(|c| send(c, BM_GETCHECK, WPARAM(0), LPARAM(0)).0 == 1)
@@ -578,8 +610,11 @@ pub(super) unsafe fn handle_command(hwnd: HWND, s: &mut Window, wp: WPARAM) -> O
                     stutter_watch::workbench::SOURCE_KEYS
                         .map(|key| s.work.sources.iter().any(|v| v == key)),
                 );
-                match s.sender.try_send(Command::Apply(Box::new(updated))) {
-                    Ok(()) => s.work.error = s.text.get("changed").into(),
+                match s
+                    .sender
+                    .try_send(Command::Apply(Box::new(config), Box::new(updated)))
+                {
+                    Ok(()) => s.work.error.clear(),
                     Err(error) => s.work.error = error.to_string(),
                 };
             }

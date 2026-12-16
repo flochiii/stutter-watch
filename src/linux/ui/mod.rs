@@ -6,6 +6,7 @@ use std::sync::{
 };
 use stutter_watch::design;
 use stutter_watch::i18n::{LANGUAGE_NAMES, LANGUAGES, Text};
+mod configuration;
 mod state;
 mod views;
 mod widgets;
@@ -25,6 +26,14 @@ const fn color(rgb: [u8; 3]) -> Color32 {
 }
 
 pub fn run(path: &Path) -> Result<()> {
+    run_with_visibility(path, true)
+}
+
+pub fn run_hidden(path: &Path) -> Result<()> {
+    run_with_visibility(path, false)
+}
+
+fn run_with_visibility(path: &Path, show_panel: bool) -> Result<()> {
     let lock = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -32,7 +41,7 @@ pub fn run(path: &Path) -> Result<()> {
         .write(true)
         .open(runtime(path)?.with_extension("gui.lock"))?;
     if lock.try_lock().is_err() {
-        return open_panel(path);
+        return if show_panel { open_panel(path) } else { Ok(()) };
     }
     let endpoint = socket(path, true)?;
     if endpoint.exists() {
@@ -40,7 +49,7 @@ pub fn run(path: &Path) -> Result<()> {
     }
     let listener = std::os::unix::net::UnixListener::bind(&endpoint)?;
     listener.set_nonblocking(true)?;
-    let config = Config::load(path)?;
+    let config = Config::read_existing(path)?;
     let mut rgba = vec![0; 32 * 32 * 4];
     for (left, height) in [(5, 12), (14, 20), (23, 27)] {
         for x in left..left + 5 {
@@ -52,6 +61,7 @@ pub fn run(path: &Path) -> Result<()> {
     let file = path.to_path_buf();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            .with_visible(show_panel)
             .with_inner_size([1100.0, 800.0])
             .with_min_inner_size([900.0, 680.0])
             .with_app_id("io.github.flochiii.StutterWatch")
@@ -126,50 +136,97 @@ pub fn run(path: &Path) -> Result<()> {
             let data = Arc::new(Mutex::new(None));
             let error = Arc::new(Mutex::new(String::new()));
             let alive = Arc::new(AtomicBool::new(true));
+            let config_client =
+                configuration::ConfigClient::new(file.clone(), &config, alive.clone());
+            let panel_visible = Arc::new(AtomicBool::new(show_panel));
+            let received = Arc::new(Mutex::new(Instant::now() - Duration::from_secs(10)));
             let state = data.clone();
             let errors = error.clone();
             let running = alive.clone();
             let config_path = file.clone();
             let ctx = cc.egui_ctx.clone();
+            let last_received = received.clone();
+            let visibility = panel_visible.clone();
             std::thread::spawn(move || {
-                let mut since = 0;
-                let mut points = std::collections::VecDeque::new();
+                let mut generation = 0;
+                let mut cursor = 0;
+                let history_points = Arc::new(Mutex::new(Vec::new()));
+                let mut failures = 0;
                 while running.load(Ordering::Relaxed) {
-                    match rpc(&config_path, &format!("snapshot {since}")) {
+                    let mut more = false;
+                    match rpc(&config_path, &format!("snapshot2 {generation} {cursor}")) {
                         Ok(value) => match serde_json::from_value::<Snapshot>(value) {
                             Ok(mut snapshot) => {
+                                failures = 0;
+                                *last_received.lock().unwrap_or_else(|p| p.into_inner()) =
+                                    Instant::now();
+                                let mut history =
+                                    history_points.lock().unwrap_or_else(|p| p.into_inner());
+                                if snapshot.history_reset {
+                                    history.clear();
+                                }
+                                generation = snapshot.history_generation;
+                                cursor = snapshot.history_cursor;
+                                more = snapshot.history_more;
                                 for point in snapshot.points.drain(..) {
-                                    since = since.max(point.ts);
-                                    points.push_back(point);
+                                    history.push(point);
                                 }
-                                while points.len() > 6002
-                                    || points
-                                        .front()
-                                        .is_some_and(|p| p.ts < now_ms().saturating_sub(600_000))
-                                {
-                                    points.pop_front();
+                                let cutoff = now_ms().saturating_sub(600_000);
+                                history.retain(|point| point.ts >= cutoff);
+                                if history.len() > 6002 {
+                                    let extra = history.len() - 6002;
+                                    history.drain(..extra);
                                 }
-                                snapshot.points = points.iter().cloned().collect();
-                                *state.lock().unwrap_or_else(|p| p.into_inner()) = Some(snapshot);
-                                errors.lock().unwrap_or_else(|p| p.into_inner()).clear();
+                                drop(history);
+                                *state.lock().unwrap_or_else(|p| p.into_inner()) =
+                                    Some(Arc::new(UiSnapshot {
+                                        snapshot,
+                                        history_points: Arc::clone(&history_points),
+                                    }));
+                                let mut error = errors.lock().unwrap_or_else(|p| p.into_inner());
+                                if error.starts_with("Recorder connection:") {
+                                    error.clear();
+                                }
                             }
                             Err(e) => {
                                 *errors.lock().unwrap_or_else(|p| p.into_inner()) = e.to_string()
                             }
                         },
-                        Err(e) => *errors.lock().unwrap_or_else(|p| p.into_inner()) = e.to_string(),
+                        Err(e) => {
+                            *errors.lock().unwrap_or_else(|p| p.into_inner()) =
+                                format!("Recorder connection: {e}")
+                        }
                     };
+                    if last_received
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .elapsed()
+                        >= Duration::from_secs(3)
+                    {
+                        failures += 1;
+                        if failures >= 10 && !visibility.load(Ordering::Relaxed) {
+                            running.store(false, Ordering::Relaxed);
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                    }
                     ctx.request_repaint();
-                    std::thread::sleep(Duration::from_millis(500));
+                    std::thread::sleep(Duration::from_millis(if more { 20 } else { 500 }));
                 }
             });
             let running = alive.clone();
             let ctx = cc.egui_ctx.clone();
+            let visibility = panel_visible.clone();
             std::thread::spawn(move || {
                 while running.load(Ordering::Relaxed) {
-                    if let Ok((_, _)) = listener.accept() {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    if let Ok((stream, _)) = listener.accept() {
+                        let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+                        let mut request = String::new();
+                        if stream.take(32).read_to_string(&mut request).is_ok() && request != "ping"
+                        {
+                            visibility.store(true, Ordering::Relaxed);
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                        }
                     }
                     std::thread::sleep(Duration::from_millis(100));
                 }
@@ -178,11 +235,15 @@ pub fn run(path: &Path) -> Result<()> {
             updater.maybe_auto_check(&config.updates);
             Ok(Box::new(App {
                 path: file,
+                config_client,
                 config,
                 page: 0,
                 data,
                 error,
                 alive,
+                panel_visible,
+                received,
+                exit_requested: false,
                 endpoint,
                 selected: None,
                 incident: Vec::new(),
@@ -222,14 +283,28 @@ struct Capture {
     header: Option<Incident>,
     insight: Option<stutter_watch::incident_analysis::IncidentInsight>,
 }
+struct UiSnapshot {
+    snapshot: Snapshot,
+    history_points: Arc<Mutex<Vec<Point>>>,
+}
+impl std::ops::Deref for UiSnapshot {
+    type Target = Snapshot;
+    fn deref(&self) -> &Self::Target {
+        &self.snapshot
+    }
+}
 type LoadedIncident = std::sync::mpsc::Receiver<Result<Capture>>;
 struct App {
     path: PathBuf,
     config: Config,
+    config_client: configuration::ConfigClient,
     page: usize,
-    data: Arc<Mutex<Option<Snapshot>>>,
+    data: Arc<Mutex<Option<Arc<UiSnapshot>>>>,
     error: Arc<Mutex<String>>,
     alive: Arc<AtomicBool>,
+    panel_visible: Arc<AtomicBool>,
+    received: Arc<Mutex<Instant>>,
+    exit_requested: bool,
     endpoint: PathBuf,
     selected: Option<PathBuf>,
     incident: Vec<Point>,

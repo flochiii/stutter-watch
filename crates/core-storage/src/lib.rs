@@ -59,9 +59,16 @@ pub struct Storage {
 
 impl Storage {
     pub fn new(config: &StorageConfig) -> Result<Self> {
+        let mut storage = Self::initialize(config)?;
+        storage.maintain()?;
+        storage.usage.free_bytes = free_bytes(&storage.root)?;
+        Ok(storage)
+    }
+
+    fn initialize(config: &StorageConfig) -> Result<Self> {
         fs::create_dir_all(config.logs_dir.join("incidents"))?;
         fs::create_dir_all(config.logs_dir.join("protected"))?;
-        let mut storage = Self {
+        let storage = Self {
             root: config.logs_dir.clone(),
             rotate_bytes: config.rotate_mb * 1024 * 1024,
             max_bytes: config.ordinary_budget_bytes,
@@ -75,9 +82,27 @@ impl Storage {
             serial: 0,
             usage: Usage::default(),
         };
-        storage.maintain()?;
+        Ok(storage)
+    }
+
+    /// Inspect a replacement destination without rotating or deleting existing history.
+    pub fn open_prepared(config: &StorageConfig) -> Result<Self> {
+        let mut storage = Self::initialize(config)?;
+        for (path, _, bytes) in managed_files(&storage.root)? {
+            if is_protected(&storage.root, &path) {
+                storage.usage.protected_bytes = storage.usage.protected_bytes.saturating_add(bytes);
+            } else {
+                storage.usage.ordinary_bytes = storage.usage.ordinary_bytes.saturating_add(bytes);
+            }
+        }
         storage.usage.free_bytes = free_bytes(&storage.root)?;
         Ok(storage)
+    }
+
+    /// Preserve filename uniqueness and lifetime write accounting across reconfiguration.
+    pub fn inherit_runtime_counters(&mut self, previous: &Self) {
+        self.serial = previous.serial;
+        self.usage.written_bytes = previous.usage.written_bytes;
     }
     pub fn append(&mut self, record: &Record) -> Result<()> {
         self.write_segment(std::iter::once(serde_json::to_vec(record)))

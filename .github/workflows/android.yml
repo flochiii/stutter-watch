@@ -7,6 +7,12 @@ on:
       - 'website/**'
       - '*.md'
   workflow_dispatch:
+    inputs:
+      release_candidate:
+        description: Build and attest unsigned Android release APKs from main
+        required: true
+        type: boolean
+        default: false
   pull_request:
 permissions:
   contents: read
@@ -47,7 +53,7 @@ jobs:
       - name: Check versions
         run: python3 scripts/check-versions.py
       - name: Test and build Android installers
-        run: android/gradlew -p android :app:testUniversalDebugUnitTest :app:lintUniversalDebug :app:assembleUniversalDebug :app:assembleArm64Debug --console=plain
+        run: android/gradlew -p android --dependency-verification=strict :app:testUniversalDebugUnitTest :app:lintUniversalDebug :app:assembleUniversalDebug :app:assembleArm64Debug --console=plain
       - name: Check APK architectures and native page alignment
         run: |
           python3 scripts/check-android-apk.py android/app/build/outputs/apk/universal/debug/app-universal-debug.apk --abis armeabi-v7a,arm64-v8a
@@ -60,6 +66,67 @@ jobs:
           path: |
             android/app/build/reports/tests/
             android/app/build/reports/lint-results-*.html
+
+  android-release-source:
+    needs: [android-check, android-lifecycle]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.release_candidate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install Rust
+        run: rustup toolchain install 1.97.1 --profile minimal && rustup override set 1.97.1
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        with:
+          cmdline-tools-version: '13114758'
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - name: Install Android build tools
+        run: sdkmanager --install 'platforms;android-37.0' 'build-tools;36.0.0' 'ndk;28.2.13676358'
+      - name: Validate source and versions
+        run: python3 scripts/check-versions.py
+      - name: Build clean unsigned release APKs
+        env:
+          ANDROID_SIGNING_STORE: ''
+          ANDROID_SIGNING_PASSWORD: ''
+          ANDROID_SIGNING_ALIAS: ''
+          ANDROID_SIGNING_KEY_PASSWORD: ''
+        run: android/gradlew -p android --dependency-verification=strict :app:clean --console=plain
+      - name: Assemble unsigned release APKs
+        env:
+          ANDROID_SIGNING_STORE: ''
+          ANDROID_SIGNING_PASSWORD: ''
+          ANDROID_SIGNING_ALIAS: ''
+          ANDROID_SIGNING_KEY_PASSWORD: ''
+        run: android/gradlew -p android --dependency-verification=strict -PandroidAbis=armeabi-v7a,arm64-v8a :app:assembleUniversalRelease :app:assembleArm64Release --no-build-cache --console=plain
+      - name: Verify APK identity and stage exact CI artifacts
+        run: python3 scripts/package-android.py prepare-ci --output-dir target/android-release-unsigned
+      - name: Attest unsigned APKs and build metadata
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            target/android-release-unsigned/*.apk
+            target/android-release-unsigned/BUILD.json
+            target/android-release-unsigned/SHA256SUMS.txt
+      - name: Upload unsigned Android release candidates
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-release-unsigned
+          path: target/android-release-unsigned/*
+          if-no-files-found: error
+          retention-days: 30
+
   android-lifecycle:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -101,7 +168,7 @@ jobs:
           key: android-emulator-${{ matrix.api }}-${{ hashFiles('Cargo.lock', 'android/**/*.gradle.kts') }}
           restore-keys: android-emulator-${{ matrix.api }}-
       - name: Build emulator app and integration tests
-        run: android/gradlew -p android -PandroidAbis=x86_64 :app:assembleUniversalDebug :app:assembleUniversalDebugAndroidTest --console=plain
+        run: android/gradlew -p android --dependency-verification=strict -PandroidAbis=x86_64 :app:assembleUniversalDebug :app:assembleUniversalDebugAndroidTest --console=plain
       - name: Release build memory before device checks
         run: android/gradlew -p android --stop
       - name: Enable runner virtualization

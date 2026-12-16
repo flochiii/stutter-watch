@@ -16,7 +16,7 @@ class HelperConnection(private val context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutex = Mutex()
     private val token = Binder()
-    private var current = Access.Standard
+    @Volatile private var current = Access.Standard
     private val args = Shizuku.UserServiceArgs(ComponentName(context, ShizukuStatsService::class.java))
         .daemon(false).processNameSuffix("stats").debuggable(BuildConfig.DEBUG).version(BuildConfig.VERSION_CODE)
     private var connection: ServiceConnection? = null

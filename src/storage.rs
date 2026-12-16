@@ -29,7 +29,17 @@ impl DerefMut for Storage {
 
 impl Storage {
     pub fn new(config: &Config) -> Result<Self> {
-        let storage_config = StorageConfig {
+        Ok(Self(core_storage::Storage::new(&Self::settings(config))?))
+    }
+
+    pub fn open_prepared(config: &Config) -> Result<Self> {
+        Ok(Self(core_storage::Storage::open_prepared(
+            &Self::settings(config),
+        )?))
+    }
+
+    fn settings(config: &Config) -> StorageConfig {
+        StorageConfig {
             logs_dir: config.logs_dir.clone(),
             rotate_mb: config.rotate_mb,
             ordinary_budget_bytes: config.history.ordinary_budget_bytes,
@@ -37,8 +47,7 @@ impl Storage {
             reserve_free_bytes: config.history.reserve_free_bytes,
             mode: config.history.mode,
             summary_seconds: config.history.summary_seconds,
-        };
-        Ok(Self(core_storage::Storage::new(&storage_config)?))
+        }
     }
 
     pub fn incident(&mut self, pending: &Pending) -> Result<PathBuf> {

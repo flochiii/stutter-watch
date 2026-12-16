@@ -1,6 +1,9 @@
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -13,6 +16,8 @@ pub struct Config {
     pub privacy: Privacy,
     pub tray_display: TrayDisplay,
     pub updates: Updates,
+    #[serde(default)]
+    pub game_profiles: BTreeMap<String, crate::game_profile::GameProfile>,
     pub hud: HudConfig,
     pub language: String,
     pub sample_ms: u64,
@@ -56,6 +61,7 @@ impl Default for Config {
             privacy: Privacy::default(),
             tray_display: TrayDisplay::default(),
             updates: Updates::default(),
+            game_profiles: BTreeMap::new(),
             hud: HudConfig::default(),
             language: "en".into(),
             sample_ms: 500,
@@ -190,7 +196,41 @@ impl Config {
             }
             std::fs::write(path, toml::to_string_pretty(&Self::default())?)?;
         }
-        let text = std::fs::read_to_string(path)?;
+        Self::read_existing(path)
+    }
+
+    /// Read and migrate an existing configuration without writing anything.
+    pub fn read_existing(path: &Path) -> Result<Self> {
+        use std::io::Read;
+        const MAX_CONFIG_BYTES: u64 = 2 * 1024 * 1024;
+        let link_metadata = std::fs::symlink_metadata(path)?;
+        ensure!(
+            link_metadata.is_file() && !link_metadata.file_type().is_symlink(),
+            "Configuration is not a plain file"
+        );
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            ensure!(
+                link_metadata.file_attributes() & 0x400 == 0,
+                "Configuration is a reparse point"
+            );
+        }
+        ensure!(
+            std::fs::metadata(path)?.is_file(),
+            "Configuration is not a plain file"
+        );
+        let file = std::fs::File::open(path)?;
+        ensure!(
+            file.metadata()?.is_file(),
+            "Configuration is not a regular file"
+        );
+        let mut text = String::new();
+        file.take(MAX_CONFIG_BYTES + 1).read_to_string(&mut text)?;
+        ensure!(
+            text.len() as u64 <= MAX_CONFIG_BYTES,
+            "Configuration exceeds 2 MiB limit"
+        );
         let document: toml::Value = toml::from_str(&text)?;
         let mut config: Self =
             toml::from_str(&text).with_context(|| format!("Invalid config: {}", path.display()))?;
@@ -221,7 +261,24 @@ impl Config {
         if document.get("hud").and_then(|h| h.get("graphs")).is_none() {
             config.hud.sync_graphs_from_legacy();
         }
+        // Older releases accepted identical recording and HUD bindings. Windows
+        // cannot register that pair twice, so repair it in memory before startup
+        // validation instead of making an otherwise readable user config fatal.
+        if let (Ok(recording), Ok(hud)) = (
+            crate::hotkey::parse_hotkey(&config.hotkey),
+            crate::hotkey::parse_hotkey(&config.hud.hotkey),
+        ) && recording == hud
+        {
+            config.hud.hotkey = (1..=24)
+                .map(|number| format!("Ctrl+Shift+F{number}"))
+                .find(|candidate| {
+                    crate::hotkey::parse_hotkey(candidate).is_ok_and(|binding| binding != recording)
+                })
+                .context("No distinct HUD hotkey is available")?;
+        }
+        config.canonicalize_game_profiles()?;
         config.validate()?;
+        config.hud.normalize_graph_ids();
         if config.logs_dir.is_relative() {
             config.logs_dir = std::path::absolute(path)?
                 .parent()
@@ -232,6 +289,13 @@ impl Config {
     }
 
     pub fn validate(&self) -> Result<()> {
+        ensure!(
+            self.game_profiles.len() <= 256,
+            "At most 256 game profiles are supported"
+        );
+        for key in self.game_profiles.keys() {
+            crate::game_profile::validate_key(key)?;
+        }
         ensure!(
             self.schema_version == 2,
             "Unsupported config schema_version"
@@ -350,18 +414,329 @@ impl Config {
         );
         crate::hotkey::parse_hotkey(&self.hotkey)?;
         crate::hotkey::parse_hotkey(&self.hud.hotkey)?;
+        ensure!(
+            crate::hotkey::parse_hotkey(&self.hotkey)?
+                != crate::hotkey::parse_hotkey(&self.hud.hotkey)?,
+            "Recording and HUD hotkeys must be different"
+        );
         Ok(())
     }
 
-    pub fn save(&self, path: &Path) -> Result<()> {
-        self.validate()?;
-        let temp = path.with_extension("toml.tmp");
-        std::fs::write(&temp, toml::to_string_pretty(self)?)?;
-        if path.exists() && !path.with_extension("toml.bak").exists() {
-            std::fs::copy(path, path.with_extension("toml.bak"))?;
+    /// Add, change, or remove the local override for an executable basename.
+    pub fn set_game_profile(
+        &mut self,
+        program: &str,
+        profile: Option<crate::game_profile::GameProfile>,
+    ) -> Result<()> {
+        let key = crate::game_profile::canonical_program_key(program)
+            .ok_or_else(|| anyhow::anyhow!("Invalid game profile executable name"))?;
+        match profile {
+            Some(profile) => {
+                ensure!(
+                    self.game_profiles.contains_key(&key) || self.game_profiles.len() < 256,
+                    "At most 256 game profiles are supported"
+                );
+                self.game_profiles.insert(key, profile);
+            }
+            None => {
+                self.game_profiles.remove(&key);
+            }
         }
-        std::fs::rename(temp, path)?;
         Ok(())
+    }
+
+    fn canonicalize_game_profiles(&mut self) -> Result<()> {
+        let mut canonical = BTreeMap::new();
+        for (key, profile) in std::mem::take(&mut self.game_profiles) {
+            let normalized = crate::game_profile::canonical_program_key(&key)
+                .ok_or_else(|| anyhow::anyhow!("Invalid game profile executable name"))?;
+            ensure!(
+                canonical.insert(normalized, profile).is_none(),
+                "Duplicate game profile after executable name normalization"
+            );
+        }
+        self.game_profiles = canonical;
+        Ok(())
+    }
+
+    pub fn game_profile_for(&self, program: &str) -> Option<crate::game_profile::GameProfile> {
+        crate::game_profile::canonical_program_key(program)
+            .and_then(|key| self.game_profiles.get(&key).copied())
+    }
+
+    pub fn save(&self, path: &Path) -> Result<()> {
+        use std::io::Write;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+        self.validate()?;
+        let text = toml::to_string_pretty(self)?;
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let name = path
+            .file_name()
+            .context("Configuration path has no filename")?
+            .to_string_lossy();
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos();
+        let mut temporary = None;
+        for _ in 0..16 {
+            let sequence = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+            let candidate = parent.join(format!(
+                ".{name}.tmp-{}-{stamp}-{sequence}",
+                std::process::id()
+            ));
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&candidate)
+            {
+                Ok(file) => {
+                    temporary = Some((candidate, file));
+                    break;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (),
+                Err(error) => return Err(error).context("Could not prepare configuration save"),
+            }
+        }
+        let (temp, mut file) =
+            temporary.context("Could not allocate configuration temporary file")?;
+        let saved = (|| -> Result<()> {
+            file.write_all(text.as_bytes())?;
+            file.sync_all()?;
+            drop(file);
+            if let Ok(metadata) = std::fs::symlink_metadata(path) {
+                ensure!(
+                    metadata.is_file() && !metadata.file_type().is_symlink(),
+                    "Configuration target is not a regular file"
+                );
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::MetadataExt;
+                    ensure!(
+                        metadata.file_attributes() & 0x400 == 0,
+                        "Configuration target is a reparse point"
+                    );
+                }
+                let backup = path.with_extension("toml.bak");
+                match std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&backup)
+                {
+                    Ok(mut backup_file) => {
+                        let backed_up = (|| -> Result<()> {
+                            std::io::copy(&mut std::fs::File::open(path)?, &mut backup_file)?;
+                            backup_file.sync_all()?;
+                            Ok(())
+                        })();
+                        drop(backup_file);
+                        if let Err(error) = backed_up {
+                            let _ = std::fs::remove_file(backup);
+                            return Err(error).context("Could not preserve previous configuration");
+                        }
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (),
+                    Err(error) => {
+                        return Err(error).context("Could not create configuration backup");
+                    }
+                }
+            }
+            std::fs::rename(&temp, path).context("Could not replace configuration")
+        })();
+        if saved.is_err() {
+            let _ = std::fs::remove_file(temp);
+        }
+        saved
+    }
+
+    /// Display, update-check and sampling-rate edits do not restart providers.
+    pub fn requires_collection_restart(&self, previous: &Self) -> Result<bool> {
+        let mut current = serde_json::to_value(self)?;
+        let mut previous = serde_json::to_value(previous)?;
+        for value in [&mut current, &mut previous] {
+            let fields = value.as_object_mut().context("Invalid config object")?;
+            for key in [
+                "hud",
+                "updates",
+                "tray_display",
+                "language",
+                "hotkey",
+                "tray",
+                "autostart_elevated",
+            ] {
+                fields.remove(key);
+            }
+            if let Some(collection) = fields
+                .get_mut("collection")
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                collection.remove("rate_mode");
+                collection.remove("game_sample_ms");
+            }
+        }
+        Ok(current != previous)
+    }
+
+    pub fn requires_storage_reconfigure(&self, previous: &Self) -> Result<bool> {
+        Ok(self.logs_dir != previous.logs_dir
+            || self.rotate_mb != previous.rotate_mb
+            || serde_json::to_value(&self.history)? != serde_json::to_value(&previous.history)?)
+    }
+}
+
+/// Only explicitly edited fields are applied to the current configuration.
+/// A queued editor snapshot must never replace unrelated, newer settings.
+#[derive(Clone, Debug, Default)]
+pub struct ConfigPatch {
+    changes: Vec<ConfigChange>,
+}
+type ConfigChange = (Vec<String>, Option<serde_json::Value>);
+
+#[derive(Clone, Debug)]
+pub enum HudGraphEdit {
+    Add,
+    Remove(String),
+    CycleStyle(String),
+    AddMetric(String, HudMetric),
+    RemoveMetric(String, HudMetric),
+}
+
+impl HudGraphEdit {
+    pub fn apply_to(&self, config: &mut Config) -> Result<()> {
+        let graphs = &mut config.hud.graphs;
+        if matches!(self, Self::Add) {
+            ensure!(graphs.len() < 16, "At most 16 HUD graphs are supported");
+            static NEXT_GRAPH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let id = (0..17)
+                .map(|_| {
+                    format!(
+                        "g-{}-{}-{}",
+                        std::process::id(),
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_nanos(),
+                        NEXT_GRAPH.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                    )
+                })
+                .find(|id| !graphs.iter().any(|graph| &graph.id == id))
+                .context("No free HUD graph identifier")?;
+            graphs.push(HudGraphConfig {
+                id,
+                style: HudGraphStyle::Line,
+                metrics: Vec::new(),
+            });
+            return Ok(());
+        }
+        let id = match self {
+            Self::Remove(id)
+            | Self::CycleStyle(id)
+            | Self::AddMetric(id, _)
+            | Self::RemoveMetric(id, _) => id,
+            Self::Add => unreachable!(),
+        };
+        let matches: Vec<_> = graphs
+            .iter()
+            .enumerate()
+            .filter(|(_, graph)| &graph.id == id)
+            .map(|(index, _)| index)
+            .collect();
+        ensure!(
+            matches.len() == 1,
+            "HUD graph was removed or has an ambiguous identifier"
+        );
+        let index = matches[0];
+        match self {
+            Self::Remove(_) => {
+                graphs.remove(index);
+            }
+            Self::CycleStyle(_) => {
+                graphs[index].style = match graphs[index].style {
+                    HudGraphStyle::Line => HudGraphStyle::Area,
+                    HudGraphStyle::Area => HudGraphStyle::Bars,
+                    HudGraphStyle::Bars => HudGraphStyle::Line,
+                }
+            }
+            Self::AddMetric(_, metric) => {
+                if !graphs[index].metrics.contains(metric) {
+                    graphs[index].metrics.push(*metric);
+                }
+            }
+            Self::RemoveMetric(_, metric) => {
+                graphs[index].metrics.retain(|existing| existing != metric)
+            }
+            Self::Add => unreachable!(),
+        }
+        Ok(())
+    }
+}
+
+impl ConfigPatch {
+    pub fn between(before: &Config, after: &Config) -> Result<Self> {
+        after.validate()?;
+        let before = serde_json::to_value(before)?;
+        let after = serde_json::to_value(after)?;
+        let mut patch = Self::default();
+        diff_config(&before, &after, &mut Vec::new(), &mut patch.changes);
+        Ok(patch)
+    }
+
+    pub fn apply_to(&self, current: &Config) -> Result<Config> {
+        let mut value = serde_json::to_value(current)?;
+        for (path, replacement) in &self.changes {
+            let (name, parents) = path.split_last().context("Empty config patch path")?;
+            let mut parent = &mut value;
+            for part in parents {
+                parent = parent
+                    .as_object_mut()
+                    .context("Config patch parent is not an object")?
+                    .entry(part)
+                    .or_insert_with(|| serde_json::json!({}));
+            }
+            let object = parent
+                .as_object_mut()
+                .context("Config patch target is not an object")?;
+            if let Some(replacement) = replacement {
+                object.insert(name.clone(), replacement.clone());
+            } else {
+                object.remove(name);
+            }
+        }
+        let updated: Config = serde_json::from_value(value)?;
+        updated.validate()?;
+        Ok(updated)
+    }
+}
+
+fn diff_config(
+    before: &serde_json::Value,
+    after: &serde_json::Value,
+    path: &mut Vec<String>,
+    changes: &mut Vec<ConfigChange>,
+) {
+    if before == after {
+        return;
+    }
+    if let (Some(before), Some(after)) = (before.as_object(), after.as_object()) {
+        for (key, value) in after {
+            path.push(key.clone());
+            if let Some(previous) = before.get(key) {
+                diff_config(previous, value, path, changes);
+            } else {
+                changes.push((path.clone(), Some(value.clone())));
+            }
+            path.pop();
+        }
+        for key in before.keys().filter(|key| !after.contains_key(*key)) {
+            path.push(key.clone());
+            changes.push((path.clone(), None));
+            path.pop();
+        }
+    } else {
+        changes.push((path.clone(), Some(after.clone())));
     }
 }
 
@@ -603,6 +978,25 @@ impl Default for HudConfig {
     }
 }
 impl HudConfig {
+    fn normalize_graph_ids(&mut self) {
+        let mut reserved: std::collections::HashSet<_> =
+            self.graphs.iter().map(|graph| graph.id.clone()).collect();
+        let mut seen = std::collections::HashSet::new();
+        // Older editors could reuse an ID after deleting a graph. Preserve every graph,
+        // assigning a deterministic unused ID only where identity is empty or ambiguous.
+        for graph in &mut self.graphs {
+            if (graph.id.is_empty() || !seen.insert(graph.id.clone()))
+                && let Some(id) = (1..=17)
+                    .map(|index| format!("g{index}"))
+                    .find(|id| !reserved.contains(id))
+            {
+                reserved.insert(id.clone());
+                seen.insert(id.clone());
+                graph.id = id;
+            }
+        }
+    }
+
     pub fn sync_graphs_from_legacy(&mut self) {
         let mut list = Vec::new();
         if self.show_frametime_graph {
@@ -750,5 +1144,197 @@ mod tests {
         assert!(config.validate().is_err());
         config.hud.scale_pct = 100;
         assert!(config.validate().is_ok());
+    }
+}
+
+#[cfg(test)]
+mod transaction_tests {
+    use super::*;
+
+    #[test]
+    fn read_existing_never_creates_or_rewrites_configuration() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing/config.toml");
+        assert!(Config::read_existing(&missing).is_err());
+        assert!(!missing.parent().unwrap().exists());
+        let path = dir.path().join("legacy.toml");
+        let original = "max_disk_mb = 500\nretention_days = 7\netw = false\n";
+        std::fs::write(&path, original).unwrap();
+        let config = Config::read_existing(&path).unwrap();
+        assert_eq!(config.history.ordinary_budget_bytes, 524_288_000);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn read_existing_repairs_legacy_duplicate_hotkeys_in_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy_duplicate_hotkeys.toml");
+        let original =
+            "schema_version = 2\nhotkey = \"Ctrl+Shift+F11\"\n[hud]\nhotkey = \"Ctrl+Shift+F11\"\n";
+        std::fs::write(&path, original).unwrap();
+
+        let config = Config::read_existing(&path).unwrap();
+
+        assert_eq!(config.hotkey, "Ctrl+Shift+F11");
+        assert_eq!(config.hud.hotkey, "Ctrl+Shift+F1");
+        assert!(config.validate().is_ok());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+    }
+
+    #[test]
+    fn queued_edits_preserve_other_editors_and_survive_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let before = Config::default();
+        let mut hud = before.clone();
+        hud.hud.enabled = true;
+        let mut tray = before.clone();
+        tray.tray_display.cpu = false;
+        let mut updates = before.clone();
+        updates.updates.last_checked_epoch_s = 42;
+        let mut settings = before.clone();
+        settings.collection.frames = false;
+        let mut current = before.clone();
+        for desired in [hud, tray, updates, settings] {
+            current = ConfigPatch::between(&before, &desired)
+                .unwrap()
+                .apply_to(&current)
+                .unwrap();
+            current.save(&path).unwrap();
+        }
+        let restored = Config::read_existing(&path).unwrap();
+        assert!(restored.hud.enabled);
+        assert!(!restored.tray_display.cpu);
+        assert_eq!(restored.updates.last_checked_epoch_s, 42);
+        assert!(!restored.collection.frames);
+    }
+
+    #[test]
+    fn display_edits_do_not_restart_storage_or_providers() {
+        let before = Config::default();
+        let mut after = before.clone();
+        after.hud.enabled = true;
+        after.hud.graphs.clear();
+        after.tray_display.cpu = false;
+        after.collection.rate_mode = RateMode::High;
+        after.updates.last_checked_epoch_s = 42;
+        assert!(!after.requires_collection_restart(&before).unwrap());
+        assert!(!after.requires_storage_reconfigure(&before).unwrap());
+        after.history.ordinary_budget_bytes += 1;
+        assert!(after.requires_storage_reconfigure(&before).unwrap());
+    }
+
+    #[test]
+    fn failed_atomic_save_preserves_unrelated_files_and_cleans_own_temporary() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("config.toml");
+        std::fs::create_dir(&target).unwrap();
+        let keep = target.join("keep");
+        std::fs::write(&keep, b"preserve").unwrap();
+        assert!(Config::default().save(&target).is_err());
+        assert_eq!(std::fs::read(&keep).unwrap(), b"preserve");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn graph_edits_are_serialized_by_identity_and_never_reuse_an_existing_id() {
+        let mut config = Config::default();
+        config.hud.graphs.clear();
+        for _ in 0..16 {
+            HudGraphEdit::Add.apply_to(&mut config).unwrap();
+        }
+        let first_id = config.hud.graphs[0].id.clone();
+        let deleted_id = config.hud.graphs[2].id.clone();
+        assert!(HudGraphEdit::Add.apply_to(&mut config).is_err());
+        HudGraphEdit::Remove(deleted_id.clone())
+            .apply_to(&mut config)
+            .unwrap();
+        HudGraphEdit::Add.apply_to(&mut config).unwrap();
+        assert!(!config.hud.graphs.iter().any(|graph| graph.id == deleted_id));
+        let ids: std::collections::HashSet<_> = config
+            .hud
+            .graphs
+            .iter()
+            .map(|graph| graph.id.as_str())
+            .collect();
+        assert_eq!(ids.len(), 16);
+        for _ in 0..2 {
+            HudGraphEdit::AddMetric(first_id.clone(), HudMetric::CpuPct)
+                .apply_to(&mut config)
+                .unwrap();
+        }
+        assert_eq!(config.hud.graphs[0].metrics, [HudMetric::CpuPct]);
+        HudGraphEdit::CycleStyle(first_id)
+            .apply_to(&mut config)
+            .unwrap();
+        assert_eq!(config.hud.graphs[0].style, HudGraphStyle::Area);
+        assert!(
+            HudGraphEdit::Remove("missing".into())
+                .apply_to(&mut config)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn game_profiles_canonicalize_on_read_setter_and_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[game_profiles]\n\"CS2.EXE\" = \"game\"\n\"C:\\\\Games\\\\Chrome.exe\" = \"not_game\"\n",
+        )
+        .unwrap();
+        let mut config = Config::read_existing(&path).unwrap();
+        assert_eq!(
+            config.game_profiles.get("cs2"),
+            Some(&crate::game_profile::GameProfile::Game)
+        );
+        assert_eq!(
+            config.game_profiles.get("chrome"),
+            Some(&crate::game_profile::GameProfile::NotGame)
+        );
+        config
+            .set_game_profile(
+                "C:\\Games\\Foo.EXE",
+                Some(crate::game_profile::GameProfile::NotGame),
+            )
+            .unwrap();
+        assert_eq!(
+            config.game_profile_for("/Games/FOO.exe"),
+            Some(crate::game_profile::GameProfile::NotGame)
+        );
+        config.save(&path).unwrap();
+        let restored = Config::read_existing(&path).unwrap();
+        assert_eq!(
+            restored.game_profile_for("foo"),
+            Some(crate::game_profile::GameProfile::NotGame)
+        );
+    }
+
+    #[test]
+    fn game_profile_paths_are_bounded_and_normalization_collisions_are_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[game_profiles]\ncs2 = \"game\"\n\"CS2.EXE\" = \"not_game\"\n",
+        )
+        .unwrap();
+        assert!(Config::read_existing(&path).is_err());
+        let mut config = Config::default();
+        assert!(
+            config
+                .set_game_profile(
+                    &format!("{}.exe", "x".repeat(129)),
+                    Some(crate::game_profile::GameProfile::Game)
+                )
+                .is_err()
+        );
+        assert!(
+            config
+                .set_game_profile("C:\\", Some(crate::game_profile::GameProfile::Game))
+                .is_err()
+        );
     }
 }

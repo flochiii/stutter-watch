@@ -1,39 +1,44 @@
-# Desktop releases
+# Release process
 
-Maintainer changes are committed and pushed directly to `main`. Keep commits focused on real implementation progress and inspect Windows and Linux CI after each push. Never publish configuration, recordings, internal planning or verification files.
+Release builds come from committed, published `main` source. Keep the **GNU GPL v3.0 only** license and third-party notices. Do not publish configurations, recordings, logs, credentials, local verification files, or private helper scripts.
 
-## Prepare and validate
+## Prepare a release candidate
 
-1. Update the Cargo version, lockfile, guides and `docs/releases/vX.Y.Z.md`.
-2. Run formatting, Clippy and relevant tests. Review the exact public diff and commit the changes to `main`.
-3. Wait for Windows and Linux CI to pass. Windows CI checks the portable archive, installer, running update, rollback and removal. Linux CI launches native X11 and Wayland desktops and packages Debian, RPM and AppImage downloads.
-4. Run **Desktop release** manually from `main`. Disable the development-candidate option for a final build; enable the 30-minute resource test when validating a new release. The workflow builds packages, collects notices, tests clean Linux distributions, and creates provenance attestations. It does not publish releases.
-5. Download the artifacts and verify checksums, embedded `BUILD.json` source identity, dependency notices, test results and screenshots.
-6. Sign the consolidated `SHA256SUMS.txt` manifest **offline** on the maintainer's machine using the private Minisign key (`minisign -Sm SHA256SUMS.txt`). Never place the private signing key in `.github/workflows/**`, repository files, GitHub Secrets, or CI environment variables.
-7. Prepare a draft release through the maintainer account and attach the verified artifacts, `SHA256SUMS.txt`, and the detached signature `SHA256SUMS.txt.minisig`. Publish when validation and the maintainer's publication decision are complete.
+1. Choose a three-component version and update the four Cargo packages, Android `versionName`, Android `versionCode`, lockfile, and release notes. Android `versionCode` must increase beyond every distributed APK. `python scripts/check-versions.py` checks current source consistency without rewriting the published download links.
+2. Run the native checks on Windows and Linux: `cargo fmt --all -- --check`, `cargo clippy --locked -p stutter-watch -p core-model -p core-storage --all-targets -- -D warnings`, and `cargo test --locked -p stutter-watch -p core-model -p core-storage --all-targets`. `cargo-deny` checks Cargo advisories, bans, sources, and the reviewed license policy. OSV scans both `Cargo.lock` and the Android Gradle lockfile on dependency changes and weekly. Five upstream advisories currently report unmaintained Rust crates with no fixed release; their explicit exceptions are in `osv-scanner.toml`, expire 2027-03-16, and require review before expiry. These exceptions do not cover vulnerable package versions. Android JNI is built by Gradle for its explicit ABI targets; keep it out of desktop Rust test selection.
+3. Require Windows x64/ARM64 CI, Linux x64/ARM64 CI, Android JVM/lint/build, and Android API 29 / 4 KiB plus API 35 / 16 KiB lifecycle checks to pass. Test physical Root and Shizuku devices separately; emulator results do not establish those provider paths.
+4. Build the final candidates from a frozen published commit in fresh output directories. Check embedded source identity, versions, package IDs, ABIs, Android page alignment, dependency notices, upgrades, and rollback. Do not infer build provenance from metadata written after copying an old binary.
+5. Before the first stable 0.7.0 release, complete the real 72-hour Windows and Linux recorder soak and the extended Android device run. A short CI smoke or 30-minute run is not a substitute. Report resource measurements and unavailable hardware checks accurately.
 
-A version tag alone is not a downloadable release. Use a GitHub Release with a clear title, notes, installation instructions, package files, SHA256 checksums and `SHA256SUMS.txt.minisig`. Published stable releases should be marked as the latest release. Development previews must be identified accurately.
+The desktop release workflow builds Windows and Linux packages, runs package checks, and creates GitHub provenance attestations. It does not publish a GitHub Release. The Android workflow builds clean, unsigned Release APKs from `main` when manually dispatched with `release_candidate=true`; ordinary pushes run only the regular Android checks. Each APK embeds the commit/ref/dirty state/version at build time, CI checks package identity and ABI alignment, then attests and uploads the APKs with their build metadata and checksums. The workflow does not receive an Android signing key. Android dependency locks and artifact checksums are enforced in strict Gradle mode; OSV scans the Android lockfile synchronously, and dependency submission also sends the resolved graph to GitHub for ongoing alerts.
 
-Note: Signing `SHA256SUMS.txt` with Minisign protects the in-app updater against release manifest or asset tampering, **not** Windows SmartScreen or OS code signing. Those are separate mechanisms—in-app updates are cryptographically verified against the embedded public key, while Windows "Unknown publisher" warnings remain without an Authenticode code-signing certificate.
+After the Android CI job passes on the frozen `main` commit, download its `android-release-unsigned` artifact with GitHub CLI. In a separate clean checkout of that same published commit, run `gh run download <run-id> --name android-release-unsigned --dir target/android-release-unsigned`, then `python scripts/package-android.py sign --input-dir target/android-release-unsigned --output-dir target/android-release/<version>`. The command verifies the GitHub attestation for the Android workflow and `main` source commit, checks the embedded build identity and CI hashes, verifies the configured keystore certificate against the certificate used by v0.6.21, signs the exact downloaded APK bytes locally, and verifies the resulting signatures and APK contents. Set the Android keystore variables in the local signing environment; never pass signing material through Actions or commit it. The output `BUILD.json` records the unsigned CI hashes, signed APK hashes, source commit, and local signing certificate. The signed APKs have a local signing step and must not be described as wholly produced by a hosted runner.
 
-Important signing rules:
-- Always sign in modern pre-hashed mode (`minisign -Sm SHA256SUMS.txt`). Legacy non-prehashed signatures (`minisign -l`) are rejected by the updater (`allow_legacy = false`).
-- Installed versions verify updates against the public key embedded in their binary. Rotating or replacing the signing key causes existing installations to reject future updates (fail-closed) and require a manual update. Keep an offline backup of the private signing key—losing it means losing the ability to deliver automatic updates to already-installed versions.
+Windows artifacts currently have no Authenticode signature. Minisign authenticates the release checksum manifest; it does not establish a Windows publisher identity or remove SmartScreen warnings. Do not promise byte-for-byte reproducible builds unless they have been measured and demonstrated.
 
-## Build locally
+## Sign and stage final artifacts
 
-Windows: Python 3.11+, Rust 1.97.1, MSVC Build Tools and Windows SDK. Run `python scripts/package-windows.py`, then `python scripts/installer-windows.py --archive <zip>`. Test with `scripts/smoke-windows.ps1` and `scripts/smoke-installer-windows.ps1`.
+1. Gather the exact Windows, Linux, and signed Android files for the candidate. Reject duplicate names, stale files, mismatched versions, or artifacts from another source commit.
+2. Generate one `SHA256SUMS.txt` over those final files and verify every entry. Include dependency notices and platform-specific provenance. Record that the Android APK underwent local signing after its CI build.
+3. Sign the final manifest offline on the maintainer's machine with the existing Minisign private key: `minisign -Sm SHA256SUMS.txt`. Keep the private key outside source control, GitHub Secrets, workflows, and CI runners. The updater requires the detached signature and fails closed when it is missing or invalid.
+4. Prepare an actual **draft GitHub Release** with downloadable assets, release notes, checksum manifest, detached `SHA256SUMS.txt.minisig`, installation instructions, and verification details. Verify website links and upgrade/rollback from 0.6.21. Publish only after acceptance gates pass and the owner chooses publication.
 
-Linux: use the Ubuntu 22.04 build dependencies listed in `.github/workflows/linux.yml`, then `python3 scripts/package-linux.py`. The build baseline is glibc 2.35. Distribution packages retain system graphics and driver libraries.
+The published 0.6.21 assets predate the detached Minisign manifest. For a manual upgrade from a version whose updater does not verify Minisign, obtain the release manifest and signature from the official release, verify the signature with the public key pinned in the newer application source, then verify the selected asset's SHA-256 before installing. Do not treat a matching checksum without a trusted signature or independently verified provenance as publisher authentication. Never add an unsigned update fallback to a version that enforces Minisign.
 
-Packaging accepts committed source and a fresh output directory. It uses an explicit public file list and records the exact source commit and binary checksum. Official downloads come from the `main` release workflow. Byte-for-byte reproducibility, code signing and automatic updates are not claimed.
+## Local package checks
+
+On Windows, use Python 3.11+, Rust 1.97.1, MSVC Build Tools and the Windows SDK. Run `python scripts/package-windows.py --arch x64` or `--arch arm64`, then `python scripts/installer-windows.py --archive <zip>`. Exercise `scripts/smoke-windows.ps1` and `scripts/smoke-installer-windows.ps1`.
+
+On Linux, use the Ubuntu 22.04 build dependencies in `.github/workflows/linux.yml`, then run `python3 scripts/package-linux.py --arch x64` or `--arch arm64`. The baseline is glibc 2.35. Distribution packages retain system graphics and driver libraries.
+
+For Android, install JDK 21, Rust 1.97.1, Android SDK 37, NDK 28.2.13676358, GitHub CLI, and the Android build-tools 36.0.0. CI validates debug app and instrumentation packages and produces attested unsigned Release APKs for both distributed flavors. A final release APK must preserve the established package identity and signing certificate; never create a replacement certificate for an update. The local packaging command refuses a dirty checkout, an untracked source file, an artifact from another commit, missing or invalid provenance, mismatched checksums, or another signer certificate.
 
 ## Verify downloads
 
-Verify package checksums against the consolidated `SHA256SUMS.txt` file attached to each release (`sha256sum -c SHA256SUMS.txt` on Linux, or `Get-FileHash` in PowerShell on Windows). Official desktop artifacts also have GitHub provenance:
+Compare each package with the matching line in `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS.txt` on Linux or `Get-FileHash` in PowerShell). Verify GitHub provenance only for artifacts with an attached attestation:
 
 ```sh
 gh attestation verify PACKAGE --repo flochiii/stutter-watch
 ```
 
-For an archived build with a downloaded attestation bundle, verify it offline with `gh attestation verify PACKAGE --bundle BUNDLE.jsonl --repo flochiii/stutter-watch`.
+For an archived attestation bundle, use `gh attestation verify PACKAGE --bundle BUNDLE.jsonl --repo flochiii/stutter-watch`. A checksum detects file changes only when the manifest is trusted; the Minisign signature authenticates the manifest for updater clients. Neither one signs the Windows executable for SmartScreen.

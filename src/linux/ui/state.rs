@@ -137,31 +137,27 @@ impl App {
             let _ = tx.send(result);
         });
     }
-    pub(super) fn apply(&mut self) {
-        match self.config.save(&self.path) {
-            Ok(()) => self.action("apply"),
-            Err(e) => *self.error.lock().unwrap_or_else(|p| p.into_inner()) = e.to_string(),
+    fn submit_config(&mut self, config: Config) {
+        if let Err(error) = self.config_client.submit(config) {
+            *self.error.lock().unwrap_or_else(|p| p.into_inner()) =
+                format!("Configuration: {error:#}");
         }
+    }
+    pub(super) fn apply(&mut self) {
+        self.submit_config(self.config.clone());
     }
     pub(super) fn apply_tray(&mut self) {
-        match Config::load(&self.path).and_then(|mut c| {
-            c.tray_display = self.config.tray_display.clone();
-            c.hud = self.config.hud.clone();
-            c.collection.rate_mode = self.config.collection.rate_mode;
-            c.collection.game_sample_ms = self.config.collection.game_sample_ms;
-            c.save(&self.path)
-        }) {
-            Ok(()) => self.action("apply_tray"),
-            Err(e) => *self.error.lock().unwrap_or_else(|p| p.into_inner()) = e.to_string(),
-        }
+        let mut updated = self.config_client.sent.clone();
+        updated.tray_display = self.config.tray_display.clone();
+        updated.hud = self.config.hud.clone();
+        updated.collection.rate_mode = self.config.collection.rate_mode;
+        updated.collection.game_sample_ms = self.config.collection.game_sample_ms;
+        self.submit_config(updated);
     }
     pub(super) fn save_updates(&mut self) {
-        if let Err(e) = Config::load(&self.path).and_then(|mut c| {
-            c.updates = self.config.updates.clone();
-            c.save(&self.path)
-        }) {
-            *self.error.lock().unwrap_or_else(|p| p.into_inner()) = e.to_string();
-        }
+        let mut updated = self.config_client.sent.clone();
+        updated.updates = self.config.updates.clone();
+        self.submit_config(updated);
     }
     pub(super) fn import_mangohud(&mut self) {
         let (tx, rx) = std::sync::mpsc::channel();

@@ -110,8 +110,34 @@ impl App {
             .default_open(true)
             .show(ui, |ui| {
                 if let Some(s) = snapshot {
+                    if std::env::var_os("WAYLAND_DISPLAY").is_some()
+                        && s.latest
+                            .as_ref()
+                            .and_then(|sample| sample.source_status.get("foreground"))
+                            .is_none_or(|source| !source.available)
+                    {
+                        ui.label(t.get("linux_wayland_foreground_limit"));
+                    }
                     for (key, value) in &s.integrations {
+                        if key.ends_with("_value") {
+                            continue;
+                        }
                         ui.label(format!("{}: {}", t.get(key), t.get(value)));
+                    }
+                    if let Some(score) = s
+                        .integrations
+                        .get("game_score_value")
+                        .and_then(|value| value.parse::<i16>().ok())
+                    {
+                        ui.label(t.format("game_score_summary", &[("score", score.to_string())]));
+                        if let Some(reasons) = s.integrations.get("game_reasons_value") {
+                            ui.horizontal_wrapped(|ui| {
+                                for reason in reasons.split(',').filter(|reason| !reason.is_empty())
+                                {
+                                    ui.label(t.get(reason));
+                                }
+                            });
+                        }
                     }
                     if let Some(sample) = &s.latest {
                         for (key, status) in &sample.source_status {
@@ -327,6 +353,62 @@ impl App {
                     22.0,
                 )
                 .changed();
+                right.colored_label(color(design::BLUE), t.get("game_profiles"));
+                let current_program = snapshot
+                    .and_then(|snapshot| snapshot.latest.as_ref())
+                    .filter(|sample| {
+                        sample
+                            .source_status
+                            .get("foreground")
+                            .is_some_and(|status| status.available)
+                    })
+                    .map(|sample| sample.foreground.program.clone());
+                if let Some(current_program) = current_program
+                    && let Some(key) =
+                        stutter_watch::game_profile::canonical_program_key(&current_program)
+                {
+                    let selected = self.config.game_profiles.get(&key).copied();
+                    right.label(t.format("game_profile_current", &[("program", key)]));
+                    let mut next_profile = None;
+                    right.horizontal(|ui| {
+                        if ui
+                            .selectable_label(
+                                selected == Some(stutter_watch::game_profile::GameProfile::Game),
+                                t.get("game_profile_game"),
+                            )
+                            .clicked()
+                        {
+                            next_profile =
+                                Some(Some(stutter_watch::game_profile::GameProfile::Game));
+                        }
+                        if ui
+                            .selectable_label(
+                                selected == Some(stutter_watch::game_profile::GameProfile::NotGame),
+                                t.get("game_profile_not_game"),
+                            )
+                            .clicked()
+                        {
+                            next_profile =
+                                Some(Some(stutter_watch::game_profile::GameProfile::NotGame));
+                        }
+                        if ui
+                            .selectable_label(selected.is_none(), t.get("game_profile_automatic"))
+                            .clicked()
+                        {
+                            next_profile = Some(None);
+                        }
+                    });
+                    if let Some(next_profile) = next_profile {
+                        if let Err(error) =
+                            self.config.set_game_profile(&current_program, next_profile)
+                        {
+                            *self.error.lock().unwrap_or_else(|p| p.into_inner()) =
+                                format!("Game profile: {error:#}");
+                        } else {
+                            self.apply();
+                        }
+                    }
+                }
                 hud_changed |= check_row(
                     right,
                     &mut self.config.hud.auto_show_in_game,
@@ -584,7 +666,25 @@ impl App {
 }
 impl eframe::App for App {
     fn ui(&mut self, root: &mut egui::Ui, _: &mut eframe::Frame) {
+        if !self.alive.load(Ordering::Relaxed) {
+            self.exit_requested = true;
+            root.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        if root.ctx().input(|i| i.viewport().close_requested()) && !self.exit_requested {
+            self.panel_visible.store(false, Ordering::Relaxed);
+            root.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            root.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
         let snapshot = self.data.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        if let Some(feedback) = self.config_client.poll(&mut self.config) {
+            let mut error = self.error.lock().unwrap_or_else(|p| p.into_inner());
+            if !feedback.is_empty() || error.starts_with("Configuration:") {
+                *error = feedback;
+            }
+        }
         let text = Text::new(&self.config.language);
         if root
             .ctx()
@@ -595,15 +695,31 @@ impl eframe::App for App {
         }
         crate::linux::hud::push_live_sample(
             &mut self.hud_live,
-            snapshot.as_ref().and_then(|s| s.latest.as_ref()),
+            snapshot.as_ref().and_then(|s| s.snapshot.latest.as_ref()),
             &mut self.hud_last_ts,
         );
-        if crate::linux::hud::should_show(
-            &self.config,
-            snapshot.as_ref().is_some_and(|s| s.game_active),
-        ) {
-            crate::linux::hud::show(root, &self.config, &self.hud_live, &text);
+        let hud_config = snapshot.as_deref().map_or(&self.config, |s| &s.config);
+        if self
+            .received
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .elapsed()
+            < Duration::from_secs(3)
+            && crate::linux::hud::should_show(
+                hud_config,
+                snapshot.as_ref().is_some_and(|s| {
+                    s.integrations
+                        .get("game_target_active_value")
+                        .is_some_and(|value| value == "true")
+                }),
+            )
+        {
+            crate::linux::hud::show(root, hud_config, &self.hud_live, &text);
             root.ctx().request_repaint_after(Duration::from_millis(33));
+        }
+        if !self.panel_visible.load(Ordering::Relaxed) {
+            root.ctx().request_repaint_after(Duration::from_millis(100));
+            return;
         }
         if self.work.poll() {
             root.request_repaint();
@@ -621,6 +737,7 @@ impl eframe::App for App {
                             | stutter_watch::updater::InstallOutcome::RelaunchedSelf
                     ) {
                         self.action("shutdown");
+                        self.exit_requested = true;
                         root.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                     }
                 }
@@ -678,9 +795,11 @@ impl eframe::App for App {
             let ppp = root.ctx().pixels_per_point();
             let errors = self.error.clone();
             let ctx = root.ctx().clone();
+            let export_root = self.config.logs_dir.clone();
             root.ctx().request_screenshot(move |image| {
                 let save = (|| -> Result<()> {
                     let [iw, ih] = image.size;
+                    ensure!(iw > 0 && ih > 0, "Screenshot has no pixels");
                     let (x0, y0, x1, y1) = if let Some(r) = rect {
                         (
                             (r.min.x * ppp).floor().max(0.0) as usize,
@@ -691,8 +810,12 @@ impl eframe::App for App {
                     } else {
                         (0, 0, iw, ih)
                     };
-                    let cw = x1.saturating_sub(x0).max(1);
-                    let ch = y1.saturating_sub(y0).max(1);
+                    ensure!(
+                        x0 < x1 && y0 < y1,
+                        "Incident card is outside the screenshot; keep it on screen while saving"
+                    );
+                    let cw = x1 - x0;
+                    let ch = y1 - y0;
                     let mut rgba = Vec::with_capacity(cw * ch * 4);
                     for y in y0..y0 + ch {
                         for x in x0..x0 + cw {
@@ -702,6 +825,7 @@ impl eframe::App for App {
                     }
                     let png =
                         stutter_watch::incident_card::encode_rgba_png(cw as u32, ch as u32, &rgba)?;
+                    stutter_watch::workflow::preserve_destination(&export_root, &path)?;
                     std::fs::write(&path, png)?;
                     Ok(())
                 })();
@@ -768,6 +892,7 @@ impl eframe::App for App {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if action_button(ui, text.get("quit"), 2).clicked() {
                             self.action("shutdown");
+                            self.exit_requested = true;
                             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                         }
                         if action_button(
@@ -868,9 +993,9 @@ impl eframe::App for App {
                     ui.add_space(4.0);
                 }
                 if self.page == 1 {
-                    self.data_page(ui, &text, snapshot.as_ref());
+                    self.data_page(ui, &text, snapshot.as_deref().map(|snapshot| &**snapshot));
                 } else if self.page == 3 {
-                    self.settings_page(ui, &text, snapshot.as_ref());
+                    self.settings_page(ui, &text, snapshot.as_deref().map(|snapshot| &**snapshot));
                 } else {
                     let mut summary_rect: Option<egui::Rect> = None;
                     if self.page == 2 {
@@ -981,13 +1106,14 @@ impl eframe::App for App {
                             );
                         }
                     }
+                    let live_points = snapshot.as_ref().map(|s| Arc::clone(&s.history_points));
+                    let live_points_guard = live_points
+                        .as_ref()
+                        .map(|points| points.lock().unwrap_or_else(|p| p.into_inner()));
                     let points = if self.page == 2 {
                         self.incident.as_slice()
                     } else {
-                        snapshot
-                            .as_ref()
-                            .map(|s| s.points.as_slice())
-                            .unwrap_or(&[])
+                        live_points_guard.as_deref().map(Vec::as_slice).unwrap_or(&[])
                     };
                     let (width, height) = design::chart_size(
                         ui.available_width(),

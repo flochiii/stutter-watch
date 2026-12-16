@@ -1,10 +1,13 @@
 use super::{
-    Builder, DISPLAY_POINTS, EvidenceLevel, FramePoint, FrameSeries, FrameStatistics, HistogramBin,
-    MAX_OBSERVATIONS, MAX_SERIES, SeriesKey, finding,
+    Builder, CompactObservation, DISPLAY_POINTS, EvidenceLevel, FramePoint, FrameSeries,
+    FrameStatistics, HistogramBin, MAX_OBSERVATIONS, MAX_SERIES, SeriesKey, finding,
 };
 use crate::model::{FrameCompleteness, FrameKind, FrameObservation, FrameSampling, FrameTimeBasis};
 use anyhow::{Result, ensure};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 impl<'a> Builder<'a> {
     pub(super) fn observe(&mut self, observation: &FrameObservation) -> Result<()> {
@@ -81,10 +84,18 @@ impl<'a> Builder<'a> {
                 - observation.duration_ms;
             self.utc_origin = Some(self.utc_origin.map_or(start, |v| v.min(start)));
         }
-        self.observations
-            .entry(key)
-            .or_default()
-            .push(observation.clone());
+        let series = self.observations.entry(key).or_default();
+        let jank_type_index = observation
+            .jank_type
+            .as_deref()
+            .map(|value| series.intern_jank_type(value));
+        series.observations.push(CompactObservation {
+            timestamp_ms: observation.timestamp_ms,
+            duration_ms: observation.duration_ms,
+            completeness: observation.completeness,
+            lost_events: observation.lost_events,
+            jank_type_index,
+        });
         Ok(())
     }
 
@@ -96,7 +107,9 @@ impl<'a> Builder<'a> {
         let mut breaches: BTreeMap<FrameTimeBasis, Vec<f64>> = BTreeMap::new();
         let mut has_unknown = false;
         let observations_map = std::mem::take(&mut self.observations);
-        for (key, mut observations) in observations_map {
+        for (key, mut input) in observations_map {
+            let mut observations = std::mem::take(&mut input.observations);
+            let jank_types = std::mem::take(&mut input.jank_types);
             observations.sort_by(|a, b| a.timestamp_ms.total_cmp(&b.timestamp_ms));
             let original_count = observations.len();
             if observations.windows(2).any(|pair| {
@@ -119,6 +132,7 @@ impl<'a> Builder<'a> {
             let mut lost = 0u64;
             let mut complete = FrameCompleteness::Complete;
             let mut previous = None;
+            let mut classifications: Vec<(f64, Arc<str>)> = Vec::new();
             for observation in observations {
                 let timestamp = normalize_time(
                     observation.timestamp_ms,
@@ -145,14 +159,20 @@ impl<'a> Builder<'a> {
                 previous = Some(timestamp);
                 lost = lost.saturating_add(observation.lost_events);
                 complete = merge_completeness(complete, observation.completeness);
-                if observation.jank_type.as_ref().is_some_and(|j| {
+                let jank_type = observation
+                    .jank_type_index
+                    .and_then(|index| jank_types.get(index as usize));
+                if jank_type.is_some_and(|j| {
                     !matches!(
-                        j.as_str(),
+                        j.as_ref(),
                         "" | "0" | "None" | "none" | "Unspecified" | "unspecified"
                     )
                 }) && self.findings.len() < 8192
                 {
                     self.findings.push(finding(timestamp, basis, "frame_classification", EvidenceLevel::Observed, "The OS frame timeline supplied an explicit classification, retained with the observation. Advisory classes such as buffer stuffing alone do not confirm visible jank.", "os_frame_classification", None));
+                }
+                if let Some(jank_type) = jank_type {
+                    classifications.push((timestamp, Arc::clone(jank_type)));
                 }
                 points.push(FramePoint {
                     timestamp_ms: timestamp,
@@ -160,7 +180,7 @@ impl<'a> Builder<'a> {
                     gap_before_ms: gap,
                     complete: observation.completeness == FrameCompleteness::Complete
                         && observation.lost_events == 0,
-                    jank_type: observation.jank_type,
+                    jank_type: None,
                 });
             }
             if points.is_empty() {
@@ -201,6 +221,25 @@ impl<'a> Builder<'a> {
             }
             let downsampled = points.len() > DISPLAY_POINTS;
             reduce_frames(&mut points);
+            // Materialize provider labels only for timeline points retained after downsampling.
+            // The working set stores a numeric intern index rather than cloning a string per frame.
+            let mut classification_index = 0;
+            for point in &mut points {
+                while classification_index < classifications.len()
+                    && classifications[classification_index]
+                        .0
+                        .total_cmp(&point.timestamp_ms)
+                        .is_lt()
+                {
+                    classification_index += 1;
+                }
+                if classifications
+                    .get(classification_index)
+                    .is_some_and(|(timestamp, _)| timestamp.total_cmp(&point.timestamp_ms).is_eq())
+                {
+                    point.jank_type = Some(classifications[classification_index].1.to_string());
+                }
+            }
             series.push(FrameSeries {
                 source: key.source,
                 time_basis: basis,

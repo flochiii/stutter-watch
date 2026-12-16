@@ -1,0 +1,147 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/flochiii/stutter-watch/schema/analysis-result.schema.json",
+  "title": "Analysis Result",
+  "description": "Serialized offline capture analysis. Loss and completeness fields describe source data quality; timeline points also identify partial samples.",
+  "$ref": "#/$defs/AnalysisResult",
+  "$defs": {
+    "UnsignedInteger": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 18446744073709551615
+    },
+    "FrameTimeBasis": {
+      "type": "string",
+      "enum": ["relative", "unix_epoch", "monotonic"]
+    },
+    "FrameCompleteness": {
+      "type": "string",
+      "enum": ["complete", "partial", "unknown"]
+    },
+    "CaptureMetadata": {
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "default": "" },
+        "target": { "type": "string", "default": "" },
+        "notes": { "type": "string", "default": "" },
+        "scenes": { "type": "array", "items": { "type": "string" }, "default": [] },
+        "hardware": { "type": "string", "default": "" },
+        "os": { "type": "string", "default": "" },
+        "driver": { "type": "string", "default": "" },
+        "power_mode": { "type": "string", "default": "" }
+      }
+    },
+    "HistogramBin": {
+      "type": "object",
+      "required": ["lower_ms", "count"],
+      "properties": {
+        "lower_ms": { "type": "number", "minimum": 0 },
+        "upper_ms": { "type": ["number", "null"], "minimum": 0, "default": null },
+        "count": { "$ref": "#/$defs/UnsignedInteger" }
+      }
+    },
+    "FrameStatistics": {
+      "type": "object",
+      "required": ["sample_count", "frame_count", "covered_duration_ms", "budget_ms", "budget_breaches", "histogram"],
+      "properties": {
+        "sample_count": { "$ref": "#/$defs/UnsignedInteger" },
+        "frame_count": { "$ref": "#/$defs/UnsignedInteger" },
+        "mean_ms": { "type": ["number", "null"], "minimum": 0, "default": null },
+        "p50_ms": { "type": ["number", "null"], "minimum": 0, "default": null },
+        "p95_ms": { "type": ["number", "null"], "minimum": 0, "default": null },
+        "p99_ms": { "type": ["number", "null"], "minimum": 0, "default": null },
+        "low_1pct_fps": { "type": ["number", "null"], "minimum": 0, "default": null },
+        "low_01pct_fps": { "type": ["number", "null"], "minimum": 0, "default": null },
+        "fps": { "type": ["number", "null"], "minimum": 0, "default": null },
+        "max_ms": { "type": ["number", "null"], "minimum": 0, "default": null },
+        "covered_duration_ms": { "type": "number", "minimum": 0 },
+        "budget_ms": { "type": "number", "minimum": 0 },
+        "budget_breaches": { "$ref": "#/$defs/UnsignedInteger" },
+        "budget_breach_pct": { "type": ["number", "null"], "minimum": 0, "maximum": 100, "default": null },
+        "histogram": { "type": "array", "items": { "$ref": "#/$defs/HistogramBin" } }
+      }
+    },
+    "FramePoint": {
+      "type": "object",
+      "required": ["timestamp_ms", "duration_ms", "complete"],
+      "properties": {
+        "timestamp_ms": { "type": "number", "minimum": 0 },
+        "duration_ms": { "type": "number", "minimum": 0 },
+        "gap_before_ms": { "type": ["number", "null"], "minimum": 0, "default": null },
+        "complete": { "type": "boolean" },
+        "jank_type": { "type": ["string", "null"], "default": null }
+      }
+    },
+    "FrameSeries": {
+      "type": "object",
+      "required": ["source", "time_basis", "original_time_basis", "kind", "sampling", "statistics", "points", "duplicate_count", "source_loss", "completeness", "timeline_downsampled"],
+      "properties": {
+        "source": { "type": "string" },
+        "time_basis": { "$ref": "#/$defs/FrameTimeBasis" },
+        "original_time_basis": { "$ref": "#/$defs/FrameTimeBasis" },
+        "process_id": { "type": ["integer", "null"], "minimum": 0, "maximum": 4294967295, "default": null },
+        "stream_id": { "type": ["string", "null"], "default": null },
+        "kind": { "type": "string", "enum": ["present_interval", "cpu_frame_interval", "work_duration", "display_interval"] },
+        "sampling": { "type": "string", "enum": ["per_frame", "sampled"] },
+        "statistics": { "$ref": "#/$defs/FrameStatistics" },
+        "points": { "type": "array", "items": { "$ref": "#/$defs/FramePoint" } },
+        "duplicate_count": { "$ref": "#/$defs/UnsignedInteger" },
+        "source_loss": { "$ref": "#/$defs/UnsignedInteger" },
+        "completeness": { "$ref": "#/$defs/FrameCompleteness" },
+        "timeline_downsampled": { "type": "boolean" }
+      }
+    },
+    "TimelinePoint": {
+      "type": "object",
+      "properties": {
+        "timestamp_ms": { "type": "number", "minimum": 0, "default": 0 },
+        "time_basis": { "$ref": "#/$defs/FrameTimeBasis", "default": "relative" },
+        "metrics": { "type": "object", "additionalProperties": { "type": "number" }, "default": {} },
+        "collection_ms": { "type": "number", "minimum": 0, "default": 0 },
+        "source_loss": { "$ref": "#/$defs/UnsignedInteger", "default": 0 },
+        "partial": { "type": "boolean", "default": false },
+        "gap_before_ms": { "type": ["number", "null"], "minimum": 0, "default": null }
+      }
+    },
+    "Finding": {
+      "type": "object",
+      "required": ["timestamp_ms", "time_basis", "category", "level", "summary", "metric"],
+      "properties": {
+        "timestamp_ms": { "type": "number", "minimum": 0 },
+        "time_basis": { "$ref": "#/$defs/FrameTimeBasis" },
+        "category": { "type": "string" },
+        "level": { "type": "string", "enum": ["observed", "correlated", "insufficient"] },
+        "summary": { "type": "string" },
+        "metric": { "type": "string" },
+        "value": { "type": ["number", "null"], "default": null }
+      }
+    },
+    "AnalysisResult": {
+      "type": "object",
+      "required": ["schema_version", "timestamp_basis", "target_fps", "metadata", "sample_count", "frame_count", "duration_ms", "series", "timeline", "findings", "warnings", "limitations", "source_loss", "completeness"],
+      "properties": {
+        "schema_version": { "type": "integer", "minimum": 1, "maximum": 4294967295, "default": 1 },
+        "timestamp_basis": { "type": "string" },
+        "target_fps": { "type": "number", "minimum": 1, "maximum": 10000 },
+        "metadata": { "$ref": "#/$defs/CaptureMetadata" },
+        "sample_count": { "$ref": "#/$defs/UnsignedInteger" },
+        "frame_count": { "$ref": "#/$defs/UnsignedInteger" },
+        "duration_ms": { "type": "number", "minimum": 0 },
+        "frame_statistics": { "anyOf": [{ "$ref": "#/$defs/FrameStatistics" }, { "type": "null" }], "default": null },
+        "series": { "type": "array", "items": { "$ref": "#/$defs/FrameSeries" } },
+        "timeline": { "type": "array", "items": { "$ref": "#/$defs/TimelinePoint" } },
+        "findings": { "type": "array", "items": { "$ref": "#/$defs/Finding" } },
+        "warnings": { "type": "array", "items": { "type": "string" } },
+        "limitations": { "type": "array", "items": { "type": "string" } },
+        "source_loss": { "$ref": "#/$defs/UnsignedInteger" },
+        "completeness": { "$ref": "#/$defs/FrameCompleteness" },
+        "records_read": { "$ref": "#/$defs/UnsignedInteger", "default": 0 },
+        "corrupt_lines": { "$ref": "#/$defs/UnsignedInteger", "default": 0 },
+        "segments_read": { "$ref": "#/$defs/UnsignedInteger", "default": 0 },
+        "segments_failed": { "$ref": "#/$defs/UnsignedInteger", "default": 0 },
+        "record_schema_versions": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 4294967295 }, "default": [] },
+        "loss_counters_known": { "type": "boolean", "default": false }
+      }
+    }
+  }
+}

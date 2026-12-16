@@ -1,6 +1,5 @@
 use super::*;
 use std::{
-    collections::VecDeque,
     os::unix::net::UnixListener,
     sync::{
         Arc, Mutex,
@@ -13,6 +12,36 @@ extern "C" fn stop_signal(_: libc::c_int) {
     STOP.store(true, Ordering::Relaxed);
 }
 pub type Shared = Arc<Mutex<Snapshot>>;
+
+struct ServerShutdownGuard {
+    running: Arc<AtomicBool>,
+    server: Option<std::thread::JoinHandle<()>>,
+}
+
+impl ServerShutdownGuard {
+    fn new(running: Arc<AtomicBool>, server: std::thread::JoinHandle<()>) -> Self {
+        Self {
+            running,
+            server: Some(server),
+        }
+    }
+
+    fn join(&mut self) -> std::thread::Result<()> {
+        self.server
+            .take()
+            .map_or(Ok(()), std::thread::JoinHandle::join)
+    }
+}
+
+impl Drop for ServerShutdownGuard {
+    fn drop(&mut self) {
+        self.running.store(false, Ordering::Relaxed);
+        if let Some(server) = self.server.take() {
+            let _ = server.join();
+        }
+    }
+}
+
 pub fn run(config: Config, path: &Path, seconds: Option<u64>, no_tray: bool) -> Result<()> {
     let lock = std::fs::OpenOptions::new()
         .create(true)
@@ -38,12 +67,24 @@ pub fn run(config: Config, path: &Path, seconds: Option<u64>, no_tray: bool) -> 
         integrations: Default::default(),
         error: String::new(),
         game_active: false,
+        history_generation: 0,
+        history_cursor: 0,
+        history_reset: false,
+        history_more: false,
     }));
-    let (tx, rx) =
-        std::sync::mpsc::sync_channel::<(String, std::sync::mpsc::Sender<Result<()>>)>(16);
+    let history = Arc::new(Mutex::new(super::history_stream::History::new(
+        now_ms() ^ ((std::process::id() as u64) << 32),
+    )));
+    let recorder_ready = Arc::new(AtomicBool::new(false));
+    let server_recorder_ready = recorder_ready.clone();
+    let (tx, rx) = std::sync::mpsc::sync_channel::<(
+        String,
+        std::sync::mpsc::Sender<Result<serde_json::Value>>,
+    )>(16);
     let running = Arc::new(AtomicBool::new(true));
     let alive = running.clone();
     let state = shared.clone();
+    let history_reader = history.clone();
     let server = std::thread::spawn(move || {
         while alive.load(Ordering::Relaxed) {
             match listener.accept() {
@@ -52,15 +93,55 @@ pub fn run(config: Config, path: &Path, seconds: Option<u64>, no_tray: bool) -> 
                     let _ = socket.set_write_timeout(Some(Duration::from_secs(2)));
                     let mut bytes = Vec::new();
                     if std::io::Read::by_ref(&mut socket)
-                        .take(128)
+                        .take(64 * 1024 + 1)
                         .read_to_end(&mut bytes)
                         .is_err()
                     {
                         continue;
                     }
+                    if bytes.len() > 64 * 1024 {
+                        let _ = serde_json::to_writer(
+                            &mut socket,
+                            &serde_json::json!({"error":"Recorder request exceeds 64 KiB"}),
+                        );
+                        continue;
+                    }
                     let request = String::from_utf8_lossy(&bytes);
                     let reply = if request == "ping" {
-                        serde_json::json!({"ok":true})
+                        if server_recorder_ready.load(Ordering::Acquire) {
+                            serde_json::json!({"ok":true})
+                        } else {
+                            serde_json::json!({"error":"Recorder is not ready"})
+                        }
+                    } else if request == "status" {
+                        let snapshot = state.lock().unwrap_or_else(|p| p.into_inner()).clone();
+                        serde_json::to_value(snapshot).unwrap_or_default()
+                    } else if request.starts_with("snapshot2 ") {
+                        let fields: Vec<_> = request.split_whitespace().collect();
+                        match fields.as_slice() {
+                            [_, generation, cursor] => {
+                                match (generation.parse::<u64>(), cursor.parse::<u64>()) {
+                                    (Ok(generation), Ok(cursor)) => {
+                                        let mut snapshot =
+                                            state.lock().unwrap_or_else(|p| p.into_inner()).clone();
+                                        let page = history_reader
+                                            .lock()
+                                            .unwrap_or_else(|p| p.into_inner())
+                                            .page(generation, cursor);
+                                        snapshot.points = page.points;
+                                        snapshot.history_generation = page.generation;
+                                        snapshot.history_cursor = page.cursor;
+                                        snapshot.history_reset = page.reset;
+                                        snapshot.history_more = page.more;
+                                        serde_json::to_value(snapshot).unwrap_or_default()
+                                    }
+                                    _ => serde_json::json!({"error":"Invalid history cursor"}),
+                                }
+                            }
+                            _ => {
+                                serde_json::json!({"error":"Expected snapshot2 GENERATION CURSOR"})
+                            }
+                        }
                     } else if request.starts_with("snapshot ") {
                         let since = request
                             .trim_start_matches("snapshot ")
@@ -68,13 +149,16 @@ pub fn run(config: Config, path: &Path, seconds: Option<u64>, no_tray: bool) -> 
                             .parse::<u64>()
                             .unwrap_or(0);
                         let mut s = state.lock().unwrap_or_else(|p| p.into_inner()).clone();
-                        s.points.retain(|p| p.ts > since);
+                        s.points = history_reader
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .legacy_since(since);
                         serde_json::to_value(s).unwrap_or_default()
                     } else {
                         let (reply_tx, reply_rx) = std::sync::mpsc::channel();
                         match tx.try_send((request.into_owned(), reply_tx)) {
                             Ok(()) => match reply_rx.recv_timeout(Duration::from_secs(3)) {
-                                Ok(Ok(())) => serde_json::json!({"ok":true}),
+                                Ok(Ok(value)) => value,
                                 Ok(Err(e)) => serde_json::json!({"error":e.to_string()}),
                                 _ => serde_json::json!({"error":"Recorder control timeout"}),
                             },
@@ -90,6 +174,7 @@ pub fn run(config: Config, path: &Path, seconds: Option<u64>, no_tray: bool) -> 
             }
         }
     });
+    let mut server = ServerShutdownGuard::new(running.clone(), server);
     stutter_watch::startup::phase("ipc.ready");
     unsafe {
         libc::signal(
@@ -102,7 +187,10 @@ pub fn run(config: Config, path: &Path, seconds: Option<u64>, no_tray: bool) -> 
     stutter_watch::diag_log::init(&c.logs_dir);
     stutter_watch::diag_log::install_panic_hook();
     stutter_watch::diag_log::info("recorder", "Linux daemon initialized");
-    let store = Recorder::new(&c)?;
+    let mut store = Recorder::new(&c)?;
+    stutter_watch::updater::confirm_appimage_update_startup()
+        .context("Could not confirm AppImage startup after recorder initialization")?;
+    recorder_ready.store(true, Ordering::Release);
     let mut detector = Detector::new(&c);
     let mut sampler = stutter_watch::procfs::Procfs::new(
         "/proc".into(),
@@ -112,11 +200,50 @@ pub fn run(config: Config, path: &Path, seconds: Option<u64>, no_tray: bool) -> 
     );
     let mut gpu = super::gpu::Collector::new();
     let integration_stop = running.clone();
-    if !no_tray && seconds.is_none() {
-        super::integrations::start(path.to_path_buf(), shared.clone(), integration_stop);
-    }
+    super::integrations::start(
+        path.to_path_buf(),
+        shared.clone(),
+        integration_stop,
+        !no_tray && seconds.is_none(),
+        seconds.is_none(),
+    );
+    let cleanup_state = shared.clone();
+    let cleanup_running = running.clone();
+    std::thread::spawn(move || {
+        while cleanup_running.load(Ordering::Relaxed) {
+            let root = cleanup_state
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .config
+                .logs_dir
+                .clone();
+            let result = stutter_watch::workflow::maintain_exports(&root);
+            let mut state = cleanup_state.lock().unwrap_or_else(|p| p.into_inner());
+            match result {
+                Ok(_) => {
+                    state.integrations.remove("exports");
+                }
+                Err(error) => {
+                    state.integrations.insert(
+                        "exports".into(),
+                        format!("Internal export cleanup failed: {error:#}"),
+                    );
+                }
+            }
+            drop(state);
+            let until = Instant::now() + Duration::from_secs(3600);
+            while cleanup_running.load(Ordering::Relaxed) && Instant::now() < until {
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        }
+    });
     let restore = restore(&c);
-    let mut history: VecDeque<Point> = restore.unwrap_or_default().into();
+    for point in restore.unwrap_or_default() {
+        history
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(point);
+    }
     let start = Instant::now();
     let mut observed_start = Instant::now();
     let mut previous = now_ms();
@@ -136,12 +263,37 @@ pub fn run(config: Config, path: &Path, seconds: Option<u64>, no_tray: bool) -> 
         detailed_logs: c.history.mode == stutter_watch::config::HistoryMode::Lossless,
     });
     stutter_watch::startup::phase("recorder.running");
+    if seconds.is_none() {
+        supervise_hud(path.to_path_buf(), shared.clone(), running.clone());
+    }
     while !STOP.load(Ordering::Relaxed)
         && !seconds.is_some_and(|s| start.elapsed() >= Duration::from_secs(s))
     {
         let tick = Instant::now();
         while let Ok((command, reply)) = rx.try_recv() {
-            let result = (|| -> Result<()> {
+            let result = (|| -> Result<serde_json::Value> {
+                // Older clients load a file before asking to apply it. Normalize
+                // their request to the same owner transaction used by the UI.
+                let command = if command == "apply" || command == "apply_tray" {
+                    let loaded = Config::read_existing(path)?;
+                    let mut after = c.clone();
+                    if command == "apply" {
+                        after = loaded;
+                    } else {
+                        after.tray_display = loaded.tray_display;
+                        after.tray = loaded.tray;
+                        after.hud = loaded.hud;
+                        after.collection.rate_mode = loaded.collection.rate_mode;
+                        after.collection.game_sample_ms = loaded.collection.game_sample_ms;
+                        after.language = loaded.language;
+                    }
+                    format!(
+                        "apply_patch {}",
+                        serde_json::json!({"before":c,"after":after})
+                    )
+                } else {
+                    command
+                };
                 match command.as_str() {
                     "shutdown" => STOP.store(true, Ordering::Relaxed),
                     "mark" => {
@@ -158,45 +310,81 @@ pub fn run(config: Config, path: &Path, seconds: Option<u64>, no_tray: bool) -> 
                             name: "pause".into(),
                             detail: paused.to_string(),
                         });
-                        history.push_back(Point {
-                            ts: now_ms(),
-                            values: [None; 9],
-                            alerts: 0,
-                        });
+                        history
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .push(Point {
+                                ts: now_ms(),
+                                values: [None; 9],
+                                alerts: 0,
+                            });
                         if paused {
                             sampler.pause();
                             detector.shutdown_snapshot();
                             detector.clear_history();
                         }
                     }
-                    "apply_tray" => {
-                        let replacement = Config::load(path)?;
-                        c.tray_display = replacement.tray_display;
-                        c.tray = replacement.tray;
-                        c.hud = replacement.hud;
-                        c.collection.rate_mode = replacement.collection.rate_mode;
-                        c.collection.game_sample_ms = replacement.collection.game_sample_ms;
-                        c.language = replacement.language;
-                        shared.lock().unwrap_or_else(|p| p.into_inner()).config = c.clone();
-                    }
                     "show" => open_panel(path)?,
-                    "apply" => {
-                        let replacement = Config::load(path)?;
-                        detector.shutdown_snapshot();
-                        while let Some(p) = detector.take_ready(true) {
-                            store.incident(&p);
+                    request if request.starts_with("apply_patch ") => {
+                        #[derive(Deserialize)]
+                        #[serde(deny_unknown_fields)]
+                        struct Edit {
+                            before: Config,
+                            after: Config,
                         }
-                        store.samples(std::mem::take(&mut batch));
-                        store.barrier()?;
-                        c = replacement;
-                        sampler.pause();
-                        store.configure(&c);
-                        observed_start = Instant::now();
-                        detector = Detector::new(&c);
+                        let edit: Edit =
+                            serde_json::from_str(request.trim_start_matches("apply_patch "))?;
+                        let next =
+                            stutter_watch::config::ConfigPatch::between(&edit.before, &edit.after)?
+                                .apply_to(&c)?;
+                        let storage_changed = next.requires_storage_reconfigure(&c)?;
+                        let policy_changed = sampling_policy(&next)? != sampling_policy(&c)?;
+                        if storage_changed {
+                            store.prepare_configure(&next)?;
+                        }
+                        if let Err(error) = next.save(path) {
+                            if storage_changed {
+                                store
+                                    .cancel_configure()
+                                    .context("Could not cancel rejected writer configuration")?;
+                            }
+                            return Err(error);
+                        }
+                        let commit = (|| -> Result<()> {
+                            if policy_changed {
+                                detector.shutdown_snapshot();
+                                while let Some(pending) = detector.take_ready(true) {
+                                    store.incident(&pending);
+                                }
+                                store.samples(std::mem::take(&mut batch));
+                                store.barrier()?;
+                            }
+                            if storage_changed {
+                                store.commit_configure()?;
+                            }
+                            Ok(())
+                        })();
+                        if let Err(error) = commit {
+                            if storage_changed {
+                                let _ = store.cancel_configure();
+                            }
+                            c.save(path).context("Writer commit failed and previous configuration could not be restored")?;
+                            return Err(error);
+                        }
+                        c = next;
+                        if policy_changed {
+                            sampler.pause();
+                            observed_start = Instant::now();
+                            detector = Detector::new(&c);
+                        }
+                        let mut state = shared.lock().unwrap_or_else(|p| p.into_inner());
+                        state.config = c.clone();
+                        state.recording = store.status();
+                        return Ok(serde_json::json!({"ok":true,"config":c}));
                     }
                     _ => anyhow::bail!("Unknown recorder command"),
                 };
-                Ok(())
+                Ok(serde_json::json!({"ok":true}))
             })();
             let _ = reply.send(result);
         }
@@ -211,14 +399,10 @@ pub fn run(config: Config, path: &Path, seconds: Option<u64>, no_tray: bool) -> 
             }
             sample.collection_ms = tick.elapsed().as_secs_f64() * 1000.0;
             let sample = Arc::new(sample);
-            history.push_back(Point::from_sample(&sample, &c));
-            while history.len() > 6002
-                || history
-                    .front()
-                    .is_some_and(|p| p.ts < wall.saturating_sub(600_000))
-            {
-                history.pop_front();
-            }
+            history
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(Point::from_sample(&sample, &c));
             if detector.push(sample.clone())
                 && let Some(p) = &detector.pending
             {
@@ -232,23 +416,22 @@ pub fn run(config: Config, path: &Path, seconds: Option<u64>, no_tray: bool) -> 
             let mut snapshot = shared.lock().unwrap_or_else(|p| p.into_inner());
             snapshot.latest = Some((*sample).clone());
             snapshot.observed_seconds = observed_start.elapsed().as_secs_f64();
-            snapshot.points = history.iter().cloned().collect();
             snapshot.recording = store.status();
             snapshot.config = c.clone();
             snapshot.paused = paused;
-            let gpu_pct = sample
-                .gpu
-                .adapters
-                .iter()
-                .filter_map(|a| a.usage_pct)
-                .filter(|u| u.is_finite())
-                .max_by(f64::total_cmp);
-            let game_now = update_linux_game_activity(
+            let was_active = game_tracker.game_active;
+            let (game_now, decision) = update_linux_game_activity(
                 &mut game_tracker,
                 &sample,
-                gpu_pct,
+                &c,
                 &mut snapshot.integrations,
             );
+            if was_active != game_now {
+                stutter_watch::diag_log::info(
+                    "game_activity",
+                    &format!("active={game_now}; {}", decision.diagnostic_summary()),
+                );
+            }
             snapshot.game_active = game_now;
             game_tracker.effective_sample_ms(&c)
         } else {
@@ -291,6 +474,97 @@ pub fn run(config: Config, path: &Path, seconds: Option<u64>, no_tray: bool) -> 
     }
     Ok(())
 }
+fn sampling_policy(config: &Config) -> Result<serde_json::Value> {
+    let mut policy = serde_json::to_value(config)?;
+    let object = policy
+        .as_object_mut()
+        .context("Configuration is not an object")?;
+    for key in [
+        "hud",
+        "tray_display",
+        "updates",
+        "language",
+        "tray",
+        "autostart_elevated",
+        "hotkey",
+    ] {
+        object.remove(key);
+    }
+    if let Some(linux) = object
+        .get_mut("linux")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        linux.remove("global_shortcut");
+    }
+    Ok(policy)
+}
+
+fn supervise_hud(path: PathBuf, shared: Shared, running: Arc<AtomicBool>) {
+    std::thread::spawn(move || {
+        let mut attempts = 0;
+        while running.load(Ordering::Relaxed) {
+            let enabled = {
+                let state = shared.lock().unwrap_or_else(|p| p.into_inner());
+                state.config.hud.enabled || state.config.hud.auto_show_in_game
+            };
+            if enabled {
+                let value = match ensure_hud_host(&path) {
+                    Ok(true) if std::env::var_os("WAYLAND_DISPLAY").is_some() => {
+                        attempts = 0;
+                        "linux_hud_wayland_limit"
+                    }
+                    Ok(true) => {
+                        attempts = 0;
+                        "active"
+                    }
+                    Ok(false) => {
+                        attempts += 1;
+                        if attempts <= 6 {
+                            "linux_hud_starting"
+                        } else {
+                            "linux_hud_unavailable"
+                        }
+                    }
+                    Err(_) => "linux_hud_unavailable",
+                };
+                shared
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .integrations
+                    .insert("hud".into(), value.into());
+            }
+            for _ in 0..10 {
+                if !running.load(Ordering::Relaxed) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod policy_tests {
+    use super::*;
+    #[test]
+    fn cosmetic_edits_do_not_reset_capture_policy() {
+        let original = Config::default();
+        let mut updated = original.clone();
+        updated.hud.enabled = !updated.hud.enabled;
+        updated.updates.last_checked_epoch_s = 123;
+        updated.tray = !updated.tray;
+        assert_eq!(
+            sampling_policy(&original).unwrap(),
+            sampling_policy(&updated).unwrap()
+        );
+        updated.sample_ms += 100;
+        assert_ne!(
+            sampling_policy(&original).unwrap(),
+            sampling_policy(&updated).unwrap()
+        );
+    }
+}
+
 pub fn restore(c: &Config) -> Result<Vec<Point>> {
     let end = now_ms();
     let cutoff = end.saturating_sub(600_000);
@@ -385,16 +659,31 @@ fn summary_points(s: &Summary, c: &Config) -> Vec<Point> {
 fn update_linux_game_activity(
     tracker: &mut stutter_watch::dashboard::GameActivityTracker,
     sample: &Sample,
-    gpu_pct: Option<f64>,
+    config: &Config,
     integrations: &mut std::collections::BTreeMap<String, String>,
-) -> bool {
+) -> (bool, stutter_watch::dashboard::GameDecision) {
     let fg_status = sample.source_status.get("foreground");
     let fg_available = fg_status.is_some_and(|s| s.available);
-    let app_kind = if fg_available {
-        stutter_watch::dashboard::classify_app(&sample.foreground.program)
+    let program = if fg_available {
+        sample.foreground.program.as_str()
     } else {
-        stutter_watch::dashboard::AppKind::Unknown
+        ""
     };
+    let frame_fps =
+        (fg_available && sample.foreground.pid != 0 && sample.frames.pid == sample.foreground.pid)
+            .then_some(sample.frames.fps)
+            .flatten();
+    let decision = stutter_watch::dashboard::game_decision(
+        program,
+        config.game_profile_for(program),
+        &stutter_watch::dashboard::Signals {
+            fps: frame_fps,
+            gpu_pct: None, // No process-attributed GPU signal is available on Linux.
+            fullscreen: fg_available && sample.foreground.fullscreen,
+            listed: false,
+        },
+        fg_status,
+    );
     match stutter_watch::dashboard::auto_show_limit_reason(fg_status) {
         Some(reason) => {
             integrations.insert("auto_show_limit".into(), reason);
@@ -403,17 +692,14 @@ fn update_linux_game_activity(
             integrations.remove("auto_show_limit");
         }
     }
-    tracker.update(
-        sample.ts_ms,
-        stutter_watch::dashboard::Platform::Linux,
-        app_kind,
-        &stutter_watch::dashboard::Signals {
-            fps: sample.frames.fps,
-            gpu_pct,
-            fullscreen: sample.foreground.fullscreen,
-            listed: false,
-        },
-    )
+    let active = tracker.update_decision(sample.ts_ms, &decision);
+    integrations.insert("game_score_value".into(), decision.score.to_string());
+    integrations.insert("game_reasons_value".into(), decision.reasons.join(","));
+    integrations.insert(
+        "game_target_active_value".into(),
+        decision.foreground_is_game_target().to_string(),
+    );
+    (active, decision)
 }
 
 #[cfg(test)]
@@ -460,6 +746,7 @@ mod tests {
     fn foreground_unavailable_forces_unknown_and_records_reason() {
         let mut tracker = stutter_watch::dashboard::GameActivityTracker::default();
         let mut integrations = std::collections::BTreeMap::new();
+        let mut config = Config::default();
         let mut sample = Sample {
             ts_ms: 0,
             foreground: Foreground {
@@ -477,27 +764,19 @@ mod tests {
                 partial: false,
             },
         );
-        assert!(!update_linux_game_activity(
-            &mut tracker,
-            &sample,
-            Some(40.0),
-            &mut integrations
-        ));
+        let (active, decision) =
+            update_linux_game_activity(&mut tracker, &sample, &config, &mut integrations);
+        assert!(!active);
+        assert_eq!(decision.foreground_state, "unavailable");
         sample.ts_ms = 600;
-        assert!(!update_linux_game_activity(
-            &mut tracker,
-            &sample,
-            Some(40.0),
-            &mut integrations
-        ));
+        assert!(!update_linux_game_activity(&mut tracker, &sample, &config, &mut integrations).0);
         assert!(!tracker.game_active);
         assert_eq!(
             integrations.get("auto_show_limit").map(String::as_str),
             Some("wayland_active_window_unavailable")
         );
 
-        // When foreground becomes available with a fullscreen candidate app (fps stays None on Linux),
-        // game_active turns true and the limit note clears.
+        // An explicit user profile takes priority when the compositor exposes only a target name.
         sample.source_status.insert(
             "foreground".into(),
             SourceStatus {
@@ -508,20 +787,70 @@ mod tests {
         );
         sample.foreground.program = "cs2".into();
         sample.foreground.fullscreen = true;
+        config
+            .set_game_profile("cs2", Some(stutter_watch::game_profile::GameProfile::Game))
+            .unwrap();
         sample.ts_ms = 700;
-        assert!(!update_linux_game_activity(
-            &mut tracker,
-            &sample,
-            Some(40.0),
-            &mut integrations
-        ));
-        sample.ts_ms = 1_250;
-        assert!(update_linux_game_activity(
-            &mut tracker,
-            &sample,
-            Some(40.0),
-            &mut integrations
-        ));
+        assert!(!update_linux_game_activity(&mut tracker, &sample, &config, &mut integrations).0);
+        sample.ts_ms = 1_499;
+        assert!(!update_linux_game_activity(&mut tracker, &sample, &config, &mut integrations).0);
+        sample.ts_ms = 1_500;
+        assert!(update_linux_game_activity(&mut tracker, &sample, &config, &mut integrations).0);
         assert!(!integrations.contains_key("auto_show_limit"));
+        assert_eq!(
+            integrations.get("game_score_value").map(String::as_str),
+            Some("100")
+        );
+    }
+
+    #[test]
+    fn linux_game_decision_only_uses_frame_fps_attributed_to_foreground_pid() {
+        let config = Config::default();
+        let mut sample = Sample {
+            ts_ms: 0,
+            foreground: Foreground {
+                pid: 42,
+                program: "cs2".into(),
+                fullscreen: false,
+                ..Default::default()
+            },
+            frames: Frames {
+                pid: 43,
+                fps: Some(120.0),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        sample.source_status.insert(
+            "foreground".into(),
+            SourceStatus {
+                available: true,
+                reason: String::new(),
+                partial: false,
+            },
+        );
+        let mut tracker = stutter_watch::dashboard::GameActivityTracker::default();
+        let mut integrations = std::collections::BTreeMap::new();
+        let (active, decision) =
+            update_linux_game_activity(&mut tracker, &sample, &config, &mut integrations);
+        assert!(!active);
+        assert_eq!(decision.score, 0);
+        assert!(decision.reasons.contains(&"target_process_fps_unavailable"));
+
+        sample.frames.pid = sample.foreground.pid;
+        sample.foreground.fullscreen = true;
+        sample.ts_ms = 1_000;
+        let (active, decision) =
+            update_linux_game_activity(&mut tracker, &sample, &config, &mut integrations);
+        assert_eq!(decision.score, 70);
+        assert!(!active, "entry still requires the 800ms threshold");
+        assert_eq!(
+            integrations
+                .get("game_target_active_value")
+                .map(String::as_str),
+            Some("true")
+        );
+        sample.ts_ms = 1_800;
+        assert!(update_linux_game_activity(&mut tracker, &sample, &config, &mut integrations).0);
     }
 }

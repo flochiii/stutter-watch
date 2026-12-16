@@ -86,7 +86,8 @@ pub(super) unsafe fn layout(hwnd: HWND, s: &mut Window) {
                 100 => (18, 18, 284, 28),
                 101 => (18, 52, 284 - delete_w - 8, 30),
                 144 => (18 + 284 - delete_w, 52, delete_w, 30),
-                102 => (18, 92, 284, (height - 148).max(120)),
+                102 => (18, 92, 284, (height - 190).max(100)),
+                145 => (18, height - 90, 284, 30),
                 // Primary action bar (1. Set baseline | 2. Compare | Details & filters)
                 132 => (320, 18, top_btn, 32),
                 133 => (330 + top_btn, 18, top_btn, 32),

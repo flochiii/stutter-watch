@@ -151,12 +151,14 @@ pub fn analyze_many(paths: &[PathBuf], options: &AnalysisOptions) -> Result<Anal
     let mut segment_errors = Vec::new();
     let mut format_versions = BTreeSet::new();
     let mut has_legacy_segment = false;
+    let mut source_loss_unknown = false;
     for path in paths {
         if let Ok(meta) = path.metadata() {
             ensure!(meta.len() <= MAX_BYTES, "Capture exceeds 512 MiB");
         }
         let mut push_err: Option<anyhow::Error> = None;
         match read_records_tolerant(path, |record| {
+            source_loss_unknown |= source_declares_unknown_loss(&record);
             if push_err.is_none()
                 && let Err(err) = builder.push(&record)
             {
@@ -205,6 +207,7 @@ pub fn analyze_many(paths: &[PathBuf], options: &AnalysisOptions) -> Result<Anal
     result.segments_read = segments_read;
     result.segments_failed = segments_failed;
     apply_format_metadata(&mut result, &format_versions, has_legacy_segment);
+    apply_source_loss_metadata(&mut result, source_loss_unknown);
     if corrupt_lines > 0 {
         result.warnings.push(format!(
             "Skipped {corrupt_lines} unreadable capture record(s)."
@@ -229,6 +232,7 @@ pub fn analyze_many_strict(paths: &[PathBuf], options: &AnalysisOptions) -> Resu
     let mut records_read = 0usize;
     let mut format_versions = BTreeSet::new();
     let mut has_legacy_segment = false;
+    let mut source_loss_unknown = false;
     for path in paths {
         ensure!(
             path.metadata()?.len() <= MAX_BYTES,
@@ -269,6 +273,7 @@ pub fn analyze_many_strict(paths: &[PathBuf], options: &AnalysisOptions) -> Resu
                 segment_formats.insert(*schema_version);
             }
             builder.push(&record)?;
+            source_loss_unknown |= source_declares_unknown_loss(&record);
             records_read += 1;
         }
         if segment_formats.is_empty() {
@@ -282,6 +287,7 @@ pub fn analyze_many_strict(paths: &[PathBuf], options: &AnalysisOptions) -> Resu
     result.records_read = records_read;
     result.segments_read = paths.len();
     apply_format_metadata(&mut result, &format_versions, has_legacy_segment);
+    apply_source_loss_metadata(&mut result, source_loss_unknown);
     Ok(result)
 }
 
@@ -319,12 +325,33 @@ fn apply_format_metadata(
     result.loss_counters_known = known;
 }
 
+fn source_declares_unknown_loss(record: &Record) -> bool {
+    match record {
+        Record::ExternalLog { .. } => true,
+        Record::Event { name, detail, .. } if name == "android_trace_derivation" => detail
+            .split(';')
+            .any(|field| field.trim() == "loss=unknown"),
+        _ => false,
+    }
+}
+
+fn apply_source_loss_metadata(result: &mut AnalysisResult, unknown: bool) {
+    if unknown {
+        result.loss_counters_known = false;
+        result.limitations.push(
+            "Source loss counters are unavailable; a record format marker does not establish source completeness.".into(),
+        );
+    }
+}
+
 pub fn analyze_records(records: &[Record], options: &AnalysisOptions) -> Result<AnalysisResult> {
     options.validate()?;
     ensure!(records.len() <= MAX_RECORDS, "Too many records to analyze");
     let mut builder = Builder::new(options);
     let mut format_versions = BTreeSet::new();
+    let mut source_loss_unknown = false;
     for record in records {
+        source_loss_unknown |= source_declares_unknown_loss(record);
         if let Record::Format { schema_version, .. } = record {
             format_versions.insert(*schema_version);
         }
@@ -332,5 +359,47 @@ pub fn analyze_records(records: &[Record], options: &AnalysisOptions) -> Result<
     }
     let mut result = builder.finish()?;
     apply_format_metadata(&mut result, &format_versions, false);
+    apply_source_loss_metadata(&mut result, source_loss_unknown);
     Ok(result)
+}
+
+#[cfg(test)]
+mod provenance_tests {
+    use super::*;
+
+    #[test]
+    fn marked_android_derivation_keeps_source_loss_unknown_in_every_reader() {
+        let records = vec![
+            crate::model::format_marker(),
+            Record::Event {
+                ts_ms: 1000,
+                name: "android_trace_derivation".into(),
+                detail: "source=trace;complete=true;kind=work_duration;loss=unknown".into(),
+            },
+            Record::Sample(Box::new(crate::model::Sample {
+                ts_ms: 1000,
+                ..Default::default()
+            })),
+        ];
+        let options = AnalysisOptions::default();
+        assert!(
+            !analyze_records(&records, &options)
+                .unwrap()
+                .loss_counters_known
+        );
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("derived.jsonl");
+        let mut bytes = Vec::new();
+        for record in &records {
+            serde_json::to_writer(&mut bytes, record).unwrap();
+            bytes.push(b'\n');
+        }
+        std::fs::write(&path, bytes).unwrap();
+        assert!(!analyze(&path, &options).unwrap().loss_counters_known);
+        assert!(
+            !analyze_many_strict(&[path], &options)
+                .unwrap()
+                .loss_counters_known
+        );
+    }
 }

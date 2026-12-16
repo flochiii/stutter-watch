@@ -207,6 +207,7 @@ pub(super) struct Snapshot {
     pub(super) observed_seconds: f64,
     pub(super) warnings: Vec<String>,
     pub(super) samples: u64,
+    pub(super) game_decision: Option<crate::dashboard::GameDecision>,
 }
 
 pub fn open(shared: Arc<Mutex<Dashboard>>, sender: SyncSender<Command>) -> Result<HWND> {
@@ -511,20 +512,26 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                     let cid = GetDlgCtrlID(ctrl);
                     if matches!(cid, 638 | 647 | 650) {
                         let pos = send(ctrl, TBM_GETPOS, WPARAM(0), LPARAM(0)).0 as i32;
-                        let (opacity, gw, scale, cfg_path, cfg_snap) = {
-                            let mut d = s.shared.lock().unwrap_or_else(|p| p.into_inner());
+                        let (opacity, gw, scale, before, cfg_snap) = {
+                            let before = s
+                                .shared
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .config
+                                .clone();
+                            let mut config = before.clone();
                             match cid {
-                                638 => d.config.hud.opacity_pct = pos.clamp(0, 100) as u8,
-                                647 => d.config.hud.graph_width = pos.clamp(120, 600) as u16,
-                                650 => d.config.hud.scale_pct = pos.clamp(75, 200) as u8,
+                                638 => config.hud.opacity_pct = pos.clamp(0, 100) as u8,
+                                647 => config.hud.graph_width = pos.clamp(120, 600) as u16,
+                                650 => config.hud.scale_pct = pos.clamp(75, 200) as u8,
                                 _ => {}
                             }
                             (
-                                d.config.hud.opacity_pct,
-                                d.config.hud.graph_width,
-                                d.config.hud.scale_pct,
-                                d.config_path.clone(),
-                                d.config.clone(),
+                                config.hud.opacity_pct,
+                                config.hud.graph_width,
+                                config.hud.scale_pct,
+                                before,
+                                config,
                             )
                         };
                         match cid {
@@ -551,9 +558,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                             }
                             _ => {}
                         }
-                        if !cfg_path.as_os_str().is_empty() {
-                            let _ = cfg_snap.save(&cfg_path);
-                        }
+                        submit_config(hwnd, s, before, cfg_snap);
                         return LRESULT(0);
                     }
                 }
@@ -684,11 +689,19 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                                     update_incident_actions(s);
                                     let owner = hwnd.0 as usize;
                                     let png_bytes = card.png;
+                                    let export_root = s
+                                        .shared
+                                        .lock()
+                                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                        .config
+                                        .logs_dir
+                                        .clone();
                                     std::thread::spawn(move || {
                                         let _ = tx.send(save_incident_png(
                                             owner,
                                             default_name,
                                             png_bytes,
+                                            export_root,
                                         ));
                                     });
                                 }
@@ -766,22 +779,17 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                             let next_lang = LANGUAGES.get(selected_lang).copied().unwrap_or("en");
                             let auto_check =
                                 send(s.auto_update_check, BM_GETCHECK, WPARAM(0), LPARAM(0)).0 == 1;
-                            let mut cfg = s
+                            let before = s
                                 .shared
                                 .lock()
                                 .unwrap_or_else(|p| p.into_inner())
                                 .config
                                 .clone();
-                            let lang_changed = cfg.language != next_lang;
+                            let mut cfg = before.clone();
                             cfg.tray_display = display.clone();
                             cfg.language = next_lang.to_owned();
                             cfg.updates.auto_check = auto_check;
-                            if lang_changed {
-                                let _ = s.sender.try_send(Command::Apply(Box::new(cfg)));
-                            } else {
-                                let _ = s.sender.try_send(Command::ApplyTray(display));
-                                let _ = s.sender.try_send(Command::SaveUpdates(cfg.updates));
-                            }
+                            submit_config(hwnd, s, before, cfg);
                         }
                         621 => {
                             let _ = s.sender.try_send(Command::Autostart);
@@ -793,17 +801,13 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                             let _ = s.sender.try_send(Command::Report);
                         }
                         625 => {
-                            let auto_check =
+                            let enabled =
                                 send(s.auto_update_check, BM_GETCHECK, WPARAM(0), LPARAM(0)).0 == 1;
-                            let mut updates_cfg = s
-                                .shared
-                                .lock()
-                                .unwrap_or_else(|p| p.into_inner())
-                                .config
-                                .updates
-                                .clone();
-                            updates_cfg.auto_check = auto_check;
-                            let _ = s.sender.try_send(Command::SaveUpdates(updates_cfg));
+                            if let Err(error) = s.sender.try_send(Command::SaveUpdates(
+                                crate::tray::UpdateSetting::AutoCheck(enabled),
+                            )) {
+                                show_config_error(hwnd, s, &error.to_string());
+                            }
                         }
                         626 => {
                             s.updater.check_now();
@@ -814,9 +818,11 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                             if cid == 656 {
                                 if IsWindow(Some(s.node_window)).as_bool() {
                                     let _ = SetForegroundWindow(s.node_window);
-                                } else if let Ok(w) =
-                                    node_editor_win::open(hwnd, Arc::clone(&s.shared))
-                                {
+                                } else if let Ok(w) = node_editor_win::open(
+                                    hwnd,
+                                    Arc::clone(&s.shared),
+                                    s.sender.clone(),
+                                ) {
                                     s.node_window = w;
                                 }
                                 return LRESULT(0);
@@ -908,39 +914,45 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                                 } else {
                                     None
                                 };
-                            let (sync_slider_gw, cfg_path, cfg_snap) = {
-                                let mut d = s.shared.lock().unwrap_or_else(|p| p.into_inner());
-                                d.config.hud.enabled = is_checked(631);
-                                d.config.hud.auto_show_in_game = is_checked(632);
-                                d.config.hud.text_outline = is_checked(653);
-                                d.config.hud.layout = if is_checked(634) {
+                            let (sync_slider_gw, before, cfg_snap) = {
+                                let before = s
+                                    .shared
+                                    .lock()
+                                    .unwrap_or_else(|p| p.into_inner())
+                                    .config
+                                    .clone();
+                                let mut config = before.clone();
+                                config.hud.enabled = is_checked(631);
+                                config.hud.auto_show_in_game = is_checked(632);
+                                config.hud.text_outline = is_checked(653);
+                                config.hud.layout = if is_checked(634) {
                                     crate::config::HudLayout::CompactBar
                                 } else {
                                     crate::config::HudLayout::StackedGraph
                                 };
-                                d.config.hud.show_fps = is_checked(640);
-                                d.config.hud.show_low_1pct = is_checked(641);
-                                d.config.hud.show_frame_ms = is_checked(642);
-                                d.config.hud.show_cpu = is_checked(643);
-                                d.config.hud.show_gpu = is_checked(644);
-                                d.config.hud.show_ram = is_checked(645);
-                                d.config.hud.show_dpc_delay = is_checked(646);
-                                d.config.hud.show_gpu_temp = is_checked(660);
-                                d.config.hud.show_gpu_clock = is_checked(661);
-                                d.config.hud.show_gpu_power = is_checked(662);
-                                d.config.hud.show_vram = is_checked(663);
-                                d.config.hud.corner = match combo_sel(635) {
+                                config.hud.show_fps = is_checked(640);
+                                config.hud.show_low_1pct = is_checked(641);
+                                config.hud.show_frame_ms = is_checked(642);
+                                config.hud.show_cpu = is_checked(643);
+                                config.hud.show_gpu = is_checked(644);
+                                config.hud.show_ram = is_checked(645);
+                                config.hud.show_dpc_delay = is_checked(646);
+                                config.hud.show_gpu_temp = is_checked(660);
+                                config.hud.show_gpu_clock = is_checked(661);
+                                config.hud.show_gpu_power = is_checked(662);
+                                config.hud.show_vram = is_checked(663);
+                                config.hud.corner = match combo_sel(635) {
                                     1 => crate::config::HudCorner::TopRight,
                                     2 => crate::config::HudCorner::BottomLeft,
                                     3 => crate::config::HudCorner::BottomRight,
                                     _ => crate::config::HudCorner::TopLeft,
                                 };
-                                d.config.collection.rate_mode = match combo_sel(636) {
+                                config.collection.rate_mode = match combo_sel(636) {
                                     1 => crate::config::RateMode::High,
                                     2 => crate::config::RateMode::Standard,
                                     _ => crate::config::RateMode::AutoGame,
                                 };
-                                d.config.hud.accent = match combo_sel(652) {
+                                config.hud.accent = match combo_sel(652) {
                                     1 => crate::config::HudAccent::Severity,
                                     2 => crate::config::HudAccent::Cyan,
                                     3 => crate::config::HudAccent::Green,
@@ -949,27 +961,25 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                                 };
                                 let mut sync_gw = None;
                                 if let Some(gw) = gw_edit
-                                    && d.config.hud.graph_width != gw
+                                    && config.hud.graph_width != gw
                                 {
-                                    d.config.hud.graph_width = gw;
+                                    config.hud.graph_width = gw;
                                     sync_gw = Some(gw);
                                 }
                                 if let Some(mx) = mx_edit {
-                                    d.config.hud.margin_x = mx;
+                                    config.hud.margin_x = mx;
                                 }
                                 if let Some(my) = my_edit {
-                                    d.config.hud.margin_y = my;
+                                    config.hud.margin_y = my;
                                 }
-                                (sync_gw, d.config_path.clone(), d.config.clone())
+                                (sync_gw, before, config)
                             };
                             if let Some(gw) = sync_slider_gw
                                 && let Ok(sl) = GetDlgItem(Some(hwnd), 647)
                             {
                                 send(sl, TBM_SETPOS, WPARAM(1), LPARAM(gw as isize));
                             }
-                            if !cfg_path.as_os_str().is_empty() {
-                                let _ = cfg_snap.save(&cfg_path);
-                            }
+                            submit_config(hwnd, s, before, cfg_snap);
                         }
                         701 => {
                             let config_path = s
@@ -982,16 +992,12 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                             update_banner_ui(hwnd, s);
                         }
                         702 => {
-                            if let Some(version) = s.updater.dismiss() {
-                                let mut updates_cfg = s
-                                    .shared
-                                    .lock()
-                                    .unwrap_or_else(|p| p.into_inner())
-                                    .config
-                                    .updates
-                                    .clone();
-                                updates_cfg.dismissed_version = version;
-                                let _ = s.sender.try_send(Command::SaveUpdates(updates_cfg));
+                            if let Some(version) = s.updater.dismiss()
+                                && let Err(error) = s.sender.try_send(Command::SaveUpdates(
+                                    crate::tray::UpdateSetting::Dismiss(version),
+                                ))
+                            {
+                                show_config_error(hwnd, s, &error.to_string());
                             }
                             update_banner_ui(hwnd, s);
                             layout(hwnd, s);

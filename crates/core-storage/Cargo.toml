@@ -6,10 +6,10 @@ license = "GPL-3.0-only"
 
 [dependencies]
 anyhow = "1"
-core-model = { path = "../core-model" }
+core-model = { path = "../core-model", version = "0.6.21" }
 lz4_flex = { version = "0.14", default-features = false, features = ["std", "frame"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["float_roundtrip"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 libc = "0.2"

@@ -104,6 +104,20 @@ class RecordingLifecycleTest {
             assertFalse(metadata.getBoolean("complete"))
             assertFalse(metadata.getBoolean("window_complete"))
             assertTrue(metadata.getBoolean("protected"))
+            val empty = traces.resolve("trace-${now+1}.partial").apply { createNewFile();setLastModified(now-20_000) }
+            TraceArchive.protectActive(empty)
+            TraceArchive.recoverInterrupted(isolated)
+            val recoveredEmpty = traces.resolve(empty.name.removeSuffix(".partial")+".perfetto-trace")
+            assertTrue(recoveredEmpty.exists());assertEquals(0L,recoveredEmpty.length())
+            assertTrue(TraceArchive.isProtected(recoveredEmpty))
+            assertFalse(org.json.JSONObject(recoveredEmpty.resolveSibling(recoveredEmpty.name+".meta.json").readText()).getBoolean("complete"))
+            // Only a stale temporary with an established owned trace may go.
+            val established = traces.resolve("trace-43.perfetto-trace").apply { writeText("synthetic") }
+            established.resolveSibling(established.name+".meta.json").writeText(org.json.JSONObject().put("schema_version",2).toString())
+            val ownedTemporary = established.resolveSibling(established.name+".gzip.tmp").apply { writeText("partial");setLastModified(now-86_400_001) }
+            val unknownTemporary = traces.resolve("trace-44.perfetto-trace.gzip.tmp").apply { writeText("keep");setLastModified(now-86_400_001) }
+            TraceArchive.recoverTemporaries(traces,now)
+            assertFalse(ownedTemporary.exists());assertTrue(established.exists());assertTrue(unknownTemporary.exists())
         } finally {
             TraceArchive.stopped(partial)
             directory.deleteRecursively()

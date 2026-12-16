@@ -21,7 +21,10 @@ use crate::{model::*, session_library::CaptureMetadata};
 use anyhow::{Result, ensure};
 use findings::{finding, reduce_timeline};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    sync::Arc,
+};
 
 pub(super) const MAX_BYTES: u64 = 512 * 1024 * 1024;
 pub(super) const MAX_LINE: u64 = 4 * 1024 * 1024;
@@ -254,9 +257,39 @@ pub(super) struct SeriesKey {
     pub(super) sampling: FrameSampling,
 }
 
+/// Compact working representation: the source and stream stay in `SeriesKey`, and repeated OS
+/// frame classifications share one allocation per series.
+#[derive(Default)]
+pub(super) struct CompactObservationSeries {
+    pub observations: Vec<CompactObservation>,
+    pub jank_types: Vec<Arc<str>>,
+    jank_type_indices: HashMap<Arc<str>, u32>,
+}
+
+pub(super) struct CompactObservation {
+    pub timestamp_ms: f64,
+    pub duration_ms: f64,
+    pub completeness: FrameCompleteness,
+    pub lost_events: u64,
+    pub jank_type_index: Option<u32>,
+}
+
+impl CompactObservationSeries {
+    pub(super) fn intern_jank_type(&mut self, value: &str) -> u32 {
+        if let Some(index) = self.jank_type_indices.get(value) {
+            return *index;
+        }
+        let index = self.jank_types.len() as u32;
+        let value: Arc<str> = Arc::from(value);
+        self.jank_type_indices.insert(Arc::clone(&value), index);
+        self.jank_types.push(value);
+        index
+    }
+}
+
 pub(super) struct Builder<'a> {
     pub(super) options: &'a AnalysisOptions,
-    pub(super) observations: BTreeMap<SeriesKey, Vec<FrameObservation>>,
+    pub(super) observations: BTreeMap<SeriesKey, CompactObservationSeries>,
     pub(super) timeline: Vec<TimelinePoint>,
     pub(super) findings: Vec<Finding>,
     pub(super) count: usize,

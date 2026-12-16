@@ -12,6 +12,7 @@ pub(super) fn refresh(s: &mut State) {
             observed_seconds: d.observed_seconds,
             warnings: d.warnings.clone(),
             samples: d.samples,
+            game_decision: d.game_decision.clone(),
         }
     };
     if let Some((btn, _)) = s
@@ -180,6 +181,18 @@ pub(super) fn refresh(s: &mut State) {
             if !d.recording.error.is_empty() {
                 lines.push(s.text.recording_issue(&d.recording.error));
             }
+            if let Some(decision) = &d.game_decision {
+                lines.push(s.text.format(
+                    "game_score_summary",
+                    &[("score", decision.score.to_string())],
+                ));
+                lines.extend(
+                    decision
+                        .reasons
+                        .iter()
+                        .map(|reason| s.text.get(reason).to_owned()),
+                );
+            }
             unsafe {
                 details_text(s.details_edit, &lines.join("\r\n"));
             }
@@ -290,18 +303,25 @@ pub(super) fn update_banner_ui(hwnd: HWND, s: &mut State) {
 
 pub(super) fn poll_updates(hwnd: HWND, s: &mut State) {
     use stutter_watch::updater::{InstallOutcome, UpdateEvent};
-    let (dismissed, mut updates_cfg) = {
-        let d = s.shared.lock().unwrap_or_else(|p| p.into_inner());
-        (
-            d.config.updates.dismissed_version.clone(),
-            d.config.updates.clone(),
-        )
-    };
+    let dismissed = s
+        .shared
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .config
+        .updates
+        .dismissed_version
+        .clone();
     if let Some(event) = s.updater.poll(&dismissed) {
         match event {
             UpdateEvent::Checked(ts) => {
-                updates_cfg.last_checked_epoch_s = ts;
-                let _ = s.sender.try_send(Command::SaveUpdates(updates_cfg));
+                if let Err(error) =
+                    s.sender
+                        .try_send(Command::SaveUpdates(crate::tray::UpdateSetting::Checked(
+                            ts,
+                        )))
+                {
+                    show_config_error(hwnd, s, &error.to_string());
+                }
             }
             UpdateEvent::InstallSucceeded(outcome) => {
                 if matches!(
@@ -332,12 +352,13 @@ pub(super) unsafe fn draft_tray(s: &State) -> crate::config::TrayDisplay {
 }
 pub(super) unsafe fn apply(s: &mut State) -> Result<()> {
     unsafe {
-        let mut config = s
+        let before = s
             .shared
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .config
             .clone();
+        let mut config = before.clone();
         let mut flags = [false; 14];
         for (i, c) in s.checks.iter().enumerate() {
             flags[i] = send(*c, BM_GETCHECK, WPARAM(0), LPARAM(0)).0 == 1;
@@ -367,7 +388,7 @@ pub(super) unsafe fn apply(s: &mut State) -> Result<()> {
             .validate()
             .map_err(|_| anyhow::anyhow!(s.text.get("invalid_settings").to_owned()))?;
         s.sender
-            .try_send(Command::Apply(Box::new(config)))
+            .try_send(Command::Apply(Box::new(before), Box::new(config)))
             .map_err(|_| anyhow::anyhow!(s.text.get("operation_failed").to_owned()))?;
         Ok(())
     }
@@ -882,5 +903,34 @@ pub(super) unsafe fn poll_save_png_and_timers(hwnd: HWND, s: &mut State) {
         if relayout {
             layout(hwnd, s);
         }
+    }
+}
+
+pub(super) fn show_config_error(hwnd: HWND, s: &State, error: &str) {
+    let message = wide(error);
+    let title = wide(s.text.get("operation_failed"));
+    unsafe {
+        let _ = MessageBoxW(
+            Some(hwnd),
+            PCWSTR(message.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            MB_OK | MB_ICONERROR,
+        );
+    }
+}
+
+pub(super) fn submit_config(
+    hwnd: HWND,
+    s: &State,
+    before: crate::config::Config,
+    after: crate::config::Config,
+) {
+    let result = after.validate().and_then(|()| {
+        s.sender
+            .try_send(Command::Apply(Box::new(before), Box::new(after)))
+            .map_err(anyhow::Error::new)
+    });
+    if let Err(error) = result {
+        show_config_error(hwnd, s, &format!("{error:#}"));
     }
 }

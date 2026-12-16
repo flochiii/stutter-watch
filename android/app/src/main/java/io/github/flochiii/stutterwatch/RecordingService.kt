@@ -27,11 +27,11 @@ class RecordingService : Service() {
     private var loop: Job?=null
     private var screenOffAt=0L
     private var sleeping=false
-    private var closing=false
+    @Volatile private var closing=false
     private var pendingManualAccess=false
-    private var failed=false
+    @Volatile private var failed=false
     private val wake=Channel<Unit>(Channel.CONFLATED)
-    private var connectedAccess=Access.Standard
+    @Volatile private var connectedAccess=Access.Standard
     private var notificationState=""
     private val screenReceiver=object : BroadcastReceiver() {
         override fun onReceive(context: Context?,intent: Intent?) { wake.trySend(Unit) }
@@ -87,13 +87,15 @@ class RecordingService : Service() {
             store.save(prefs.copy(paused=!prefs.paused))
             scope.launch { runCatching { traces.stop(helper.remote); NativeCore.request("gap","paused") } }
         }
-        if(action==MARK) scope.launch { runCatching { NativeCore.request("mark"); traces.protect(); MonitorRuntime.refresh() } }
+        if(action==MARK) scope.launch { runCatching { NativeCore.request("mark"); traces.protect(); MonitorRuntime.refresh() }.onFailure(::controlFailure) }
         if(action==RECONNECT) {
             scope.launch {
+                runCatching {
                 val access=PreferenceStore(this@RecordingService).read().access
                 traces.stop(helper.remote)
                 helper.resetAndReconnect(access)
                 connectedAccess=access
+                }.onFailure(::controlFailure)
             }
             return START_STICKY
         }
@@ -107,9 +109,13 @@ class RecordingService : Service() {
                     traces.stop(helper.remote); NativeCore.request("gap","access_changed")
                     helper.connect(access,intent?.getBooleanExtra("manual_access",false)==true); connectedAccess=access
                 }
-            }
+            }.onFailure(::controlFailure)
         }
         return START_STICKY
+    }
+    private fun controlFailure(error: Throwable) {
+        DiagnosticLog.error("RecordingService", "Recorder control failed", error)
+        MonitorRuntime.update { it.copy(detail=error.message.orEmpty()) }
     }
     private suspend fun runRecorder(prompt: Boolean) {
         try {
@@ -122,7 +128,7 @@ class RecordingService : Service() {
                 if(!prefs.desired) break
                 val interactive=collector.interactive
                 if(interactive) screenOffAt=0L else if(screenOffAt==0L) screenOffAt=SystemClock.elapsedRealtime()
-                val ecoSleep=prefs.energy==Energy.Eco && screenOffAt>0 && SystemClock.elapsedRealtime()-screenOffAt>=30_000
+                val ecoSleep=LifecycleRules.ecoSleep(prefs.energy,interactive,screenOffAt,SystemClock.elapsedRealtime())
                 if(!ecoSleep) helper.maintain(prefs.access)
                 if(ecoSleep!=sleeping) {
                     sleeping=ecoSleep

@@ -9,10 +9,19 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::path::Path;
 
+#[path = "export_retention.rs"]
+mod export_retention;
+pub use export_retention::{
+    ExportCleanupReport, ExportLease, lease_export, maintain_exports, preserve_destination,
+};
+
 /// All capture references are library IDs; callers choose one private recording root.
 pub fn command(root: &Path, operation: &str, payload: &str) -> Result<Value> {
     ensure!(payload.len() <= 1024 * 1024, "Request exceeds limit");
     let request: Value = serde_json::from_str(payload)?;
+    if operation == "cleanup_exports" {
+        return Ok(serde_json::to_value(maintain_exports(root)?)?);
+    }
     let library = SessionLibrary::new(root)?;
     let id =
         |key: &str| -> Result<&str> { request[key].as_str().context("Capture ID is required") };
@@ -28,8 +37,21 @@ pub fn command(root: &Path, operation: &str, payload: &str) -> Result<Value> {
                 target: request["target"].as_str().map(str::to_owned),
                 scene: request["scene"].as_str().map(str::to_owned),
             };
+            let offset = request
+                .get("offset")
+                .map(|v| v.as_u64().context("Invalid page offset"))
+                .transpose()?
+                .unwrap_or(0);
+            let limit = request
+                .get("limit")
+                .map(|v| v.as_u64().context("Invalid page size"))
+                .transpose()?
+                .unwrap_or(200);
+            let page =
+                library.list_page(&filter, usize::try_from(offset)?, usize::try_from(limit)?)?;
             Ok(
-                json!({"schema_version":1,"captures":library.list(&filter)?,"profiles":library.profiles()?}),
+                json!({"schema_version":1,"captures":page.captures,"profiles":library.profiles()?,
+                "total":page.total,"next_offset":page.next_offset,"indexing_count":page.indexing_count,"offset":offset}),
             )
         }
         "analyze" => {
@@ -110,7 +132,11 @@ pub fn command(root: &Path, operation: &str, payload: &str) -> Result<Value> {
                 target: request["target"].as_str().map(str::to_owned),
                 scene: request["scene"].as_str().map(str::to_owned),
             };
-            Ok(json!({"deleted":true,"id":capture_id,"captures":library.list(&filter)?}))
+            let page = library.list_page(&filter, 0, 200)?;
+            Ok(
+                json!({"deleted":true,"id":capture_id,"captures":page.captures,
+                "total":page.total,"next_offset":page.next_offset,"indexing_count":page.indexing_count,"offset":0}),
+            )
         }
         "profiles" => Ok(json!({"profiles":library.profiles()?})),
         "save_profile" => {
@@ -126,11 +152,11 @@ pub fn command(root: &Path, operation: &str, payload: &str) -> Result<Value> {
                 .unwrap_or(256 * 1024 * 1024);
             let destination = crate::capture_import::import(source, root, reserve)?;
             // Rebuild the bounded index so the new capture is immediately selectable.
-            let captures = library.list(&LibraryFilter::default())?;
-            let imported = captures
-                .iter()
-                .find(|capture| library.resolve(&capture.id).is_ok_and(|p| p == destination));
-            Ok(json!({"imported":imported,"captures":captures}))
+            let imported_id = crate::session_library::capture_id(&destination)?;
+            let imported = library.entry(&imported_id)?;
+            let page = library.list_page(&LibraryFilter::default(), 0, 200)?;
+            Ok(json!({"imported":imported,"captures":page.captures,
+                "total":page.total,"next_offset":page.next_offset,"indexing_count":page.indexing_count,"offset":0}))
         }
         "export" => {
             let format = id("format")?;
@@ -179,21 +205,9 @@ pub fn command(root: &Path, operation: &str, payload: &str) -> Result<Value> {
                 "md" => markdown.as_bytes().to_vec(),
                 _ => crate::analysis_card::render_for_language(markdown, &result, lang)?,
             };
-            let directory = root.join("exports");
-            std::fs::create_dir_all(&directory)?;
-            let name = format!("analysis-{}.{}", crate::model::now_ms(), format);
-            let path = directory.join(&name);
-            use std::io::Write;
-            let mut output = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)?;
-            if let Err(error) = output.write_all(&bytes).and_then(|_| output.sync_all()) {
-                drop(output);
-                let _ = std::fs::remove_file(&path);
-                return Err(error.into());
-            }
-            Ok(json!({"exported":true,"filename":name}))
+            let saved = export_retention::save(root, format, &bytes)?;
+            Ok(json!({"exported":true,"filename":saved.filename,
+                "retention":{"max_bytes":100_000_000,"max_age_days":7,"removed_copies":saved.removed_copies}}))
         }
         _ => bail!("Unknown analysis operation"),
     }
@@ -315,5 +329,65 @@ mod tests {
         let after_delete = command(&root, "delete", &json!({"id":ids[0]}).to_string()).unwrap();
         assert_eq!(after_delete["deleted"], true);
         assert_eq!(after_delete["captures"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn android_export_lease_rpc_defers_cleanup_until_copy_is_released() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("recordings");
+        let csv = temporary.path().join("lease-input.csv");
+        std::fs::write(
+            &csv,
+            "ProcessID,TimeInSeconds,MsBetweenPresents,MsInPresentAPI\n42,0.025,16,2\n42,0.050,25,2\n",
+        )
+        .unwrap();
+        command(
+            &root,
+            "import",
+            &json!({"path":csv,"reserve_bytes":0}).to_string(),
+        )
+        .unwrap();
+        let captures = command(&root, "list", "{}").unwrap();
+        let id = captures["captures"][0]["id"].as_str().unwrap();
+        let saved = command(
+            &root,
+            "export",
+            &json!({"id":id,"format":"png"}).to_string(),
+        )
+        .unwrap();
+        let filename = saved["filename"].as_str().unwrap();
+        let path = root.join("exports").join(filename);
+        let lease_request = |operation: &str, payload: Value| {
+            crate::mobile::offline_command(
+                &json!({"directory":root,"command":operation,"payload":payload}).to_string(),
+            )
+        };
+        let leased: Value = serde_json::from_str(
+            &lease_request("lease_export", json!({"filename":filename})).unwrap(),
+        )
+        .unwrap();
+
+        let manifest_path = root.join("exports/.owned-exports.json");
+        let mut manifest: Value =
+            serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+        manifest["entries"][0]["created_ms"] = json!(0);
+        std::fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+
+        let deferred = maintain_exports(&root).unwrap();
+        assert_eq!(deferred.removed_copies, 0);
+        assert_eq!(deferred.deferred_copies, 1);
+        assert!(path.is_file());
+
+        let released: Value = serde_json::from_str(
+            &lease_request(
+                "release_export_lease",
+                json!({"lease_id":leased["lease_id"]}),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(released["released"], true);
+        assert_eq!(maintain_exports(&root).unwrap().removed_copies, 1);
+        assert!(!path.exists());
     }
 }

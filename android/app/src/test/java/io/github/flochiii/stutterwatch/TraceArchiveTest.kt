@@ -6,6 +6,19 @@ import java.nio.file.Files
 import java.util.zip.GZIPInputStream
 
 class TraceArchiveTest {
+    @Test fun explicitUnprotectWorksForLegacyProtectedFilenames() {
+        val directory = Files.createTempDirectory("trace-protection-test").toFile()
+        try {
+            val file = directory.resolve("trace-1-protected.perfetto-trace.gz").apply { writeText("protected data") }
+            assertTrue(TraceArchive.isProtected(file))
+            TraceArchive.markProtection(file, false)
+            assertFalse(TraceArchive.isProtected(file))
+            TraceArchive.markProtection(file, true)
+            assertTrue(TraceArchive.isProtected(file))
+            TraceArchive.rotate(directory, 0, Long.MAX_VALUE)
+            assertTrue(file.exists())
+        } finally { directory.deleteRecursively() }
+    }
     @Test fun rotationKeepsNewerHistoryAndEveryProtectedCapture() {
         val directory=Files.createTempDirectory("trace-retention-test").toFile()
         try {

@@ -1,8 +1,13 @@
+#[cfg(any(target_os = "linux", all(unix, test)))]
+pub(super) use super::appimage::replace_appimage_with_launch;
 #[cfg(windows)]
 use super::recovery::{
     ReceiptPhase, UPDATE_RECEIPT_FILE, UPDATE_RECEIPT_SCHEMA_VERSION, UpdateReceipt,
-    UpdateReceiptEntry, relative_receipt_path, write_update_receipt,
+    UpdateReceiptEntry, acquire_update_recovery_lock, clear_receipt_after_local_rollback,
+    relative_receipt_path, restore_backup_over_dest, write_update_receipt,
 };
+#[cfg(any(windows, target_os = "linux", test))]
+use super::recovery::{ensure_plain_directory, ensure_plain_file, regular_file_sha256};
 #[cfg(any(windows, test))]
 use super::verify::MAX_STAGE_DIR_ATTEMPTS;
 #[cfg(any(windows, target_os = "linux"))]
@@ -58,6 +63,12 @@ pub(super) fn install_windows_portable(
     let payload_dir = find_portable_root(&extract_dir)?;
     let exe = std::env::current_exe()?;
     let target_dir = exe.parent().context("Missing executable parent")?;
+    ensure_plain_directory(target_dir)?;
+    let _update_lock = acquire_update_recovery_lock(target_dir)?;
+    ensure!(
+        !target_dir.join(UPDATE_RECEIPT_FILE).try_exists()?,
+        "A pending update must be recovered or confirmed before installing another update"
+    );
     let pid = std::process::id();
     let probe_old_exe = target_dir.join(format!(".stutter-watch-old-{}.exe", "0".repeat(32)));
     let _ = build_windows_relaunch_spec(pid, &exe, config_path, stage_dir, Some(&probe_old_exe))?;
@@ -84,7 +95,13 @@ pub(super) fn install_windows_portable(
                 .as_deref()
                 .map(|path| relative_receipt_path(target_dir, path))
                 .transpose()?;
-            Ok(UpdateReceiptEntry { dest, backup })
+            Ok(UpdateReceiptEntry {
+                dest,
+                backup,
+                old_sha256: item.old_sha256.clone(),
+                new_sha256: Some(item.new_sha256.clone()),
+                staged: Some(relative_receipt_path(target_dir, &item.tmp_path)?),
+            })
         })
         .collect::<Result<Vec<_>>>();
     let entries = match entries {
@@ -95,13 +112,16 @@ pub(super) fn install_windows_portable(
         }
     };
 
-    let mut receipt = UpdateReceipt {
+    let receipt = UpdateReceipt {
         schema_version: UPDATE_RECEIPT_SCHEMA_VERSION,
         from_version: env!("CARGO_PKG_VERSION").to_string(),
         to_version: to_version.to_string(),
         started_ms: crate::model::now_ms(),
         phase: ReceiptPhase::Replacing,
         entries,
+        executable: Some(relative_receipt_path(target_dir, &exe)?),
+        launch_pid: None,
+        launch_process_created: None,
     };
     if let Err(err) = write_update_receipt(target_dir, &receipt)
         .context("Aborting update before file replacement: failed to write update receipt")
@@ -116,63 +136,95 @@ pub(super) fn install_windows_portable(
             Err(err) => {
                 let full = format!("{err:#}");
                 if !full.contains("Rollback encountered errors") {
-                    let _ = fs::remove_file(target_dir.join(UPDATE_RECEIPT_FILE));
+                    let _ = clear_receipt_after_local_rollback(target_dir, &receipt);
                 }
                 return Err(err);
             }
         };
 
-    receipt.phase = ReceiptPhase::Done;
-    if let Err(err) =
-        write_update_receipt(target_dir, &receipt).context("Failed to finalize update receipt")
-    {
-        let rb_errors = applied_payload.rollback();
-        let _ = fs::remove_file(target_dir.join(UPDATE_RECEIPT_FILE));
-        return if rb_errors.is_empty() {
-            Err(err)
-        } else {
-            Err(err.context(format!(
-                "Rollback encountered errors: {}",
-                rb_errors.join("; ")
-            )))
-        };
-    }
+    finish_portable_update_with(
+        target_dir,
+        receipt,
+        &applied_payload,
+        write_update_receipt,
+        || {
+            let spec = build_windows_relaunch_spec(
+                pid,
+                &exe,
+                config_path,
+                stage_dir,
+                applied_payload.old_exe.as_deref(),
+            )?;
+            let mut cmd = Command::new("powershell.exe");
+            cmd.args(&spec.args)
+                .env_remove("STUTTER_WATCH_OLD_EXE")
+                .creation_flags(0x08000000)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            for (key, val) in &spec.envs {
+                cmd.env(key, val);
+            }
+            cmd.spawn().context("Failed to spawn PowerShell relaunch")?;
+            Ok(())
+        },
+    )
+}
 
-    let spawn_res: Result<()> = (|| {
-        let spec = build_windows_relaunch_spec(
-            pid,
-            &exe,
-            config_path,
-            stage_dir,
-            applied_payload.old_exe.as_deref(),
-        )?;
-        let mut cmd = Command::new("powershell.exe");
-        cmd.args(&spec.args)
-            .env_remove("STUTTER_WATCH_OLD_EXE")
-            .creation_flags(0x08000000)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        for (key, val) in &spec.envs {
-            cmd.env(key, val);
+#[cfg(windows)]
+pub(super) fn finish_portable_update_with<W, F>(
+    target_dir: &Path,
+    mut receipt: UpdateReceipt,
+    applied: &PortablePayloadApplied,
+    mut write_receipt: W,
+    launch: F,
+) -> Result<()>
+where
+    W: FnMut(&Path, &UpdateReceipt) -> Result<()>,
+    F: FnOnce() -> Result<()>,
+{
+    receipt.phase = ReceiptPhase::AwaitingStartup;
+    if let Err(err) = write_receipt(target_dir, &receipt) {
+        let failures = applied.rollback();
+        if failures.is_empty() {
+            let _ = clear_receipt_after_local_rollback(target_dir, &receipt);
         }
-        cmd.spawn().context("Failed to spawn PowerShell relaunch")?;
-        Ok(())
-    })();
-    if let Err(err) = spawn_res {
-        let rb_errors = applied_payload.rollback();
-        let _ = fs::remove_file(target_dir.join(UPDATE_RECEIPT_FILE));
-        return if rb_errors.is_empty() {
-            Err(err)
+        return if failures.is_empty() {
+            Err(err.context("Failed to persist pending startup; original payload restored"))
         } else {
             Err(err.context(format!(
                 "Rollback encountered errors: {}",
-                rb_errors.join("; ")
+                failures.join("; ")
             )))
         };
     }
-
-    applied_payload.cleanup_non_exe_backups();
+    if let Err(err) = launch() {
+        // Persist the rollback intent before moving files back. Never mistake a
+        // failed relaunch for a payload awaiting successful initialization.
+        receipt.phase = ReceiptPhase::Replacing;
+        let receipt_error = write_receipt(target_dir, &receipt).err();
+        let mut failures = applied.rollback();
+        if let Some(write_error) = receipt_error {
+            failures.push(format!(
+                "could not persist rollback intent: {write_error:#}"
+            ));
+        }
+        if failures.is_empty()
+            && let Err(recovery_error) = clear_receipt_after_local_rollback(target_dir, &receipt)
+        {
+            failures.push(format!(
+                "rollback verification or receipt cleanup failed: {recovery_error:#}"
+            ));
+        }
+        return if failures.is_empty() {
+            Err(err.context("Relaunch failed; original payload restored"))
+        } else {
+            Err(err.context(format!(
+                "Rollback encountered errors: {}",
+                failures.join("; ")
+            )))
+        };
+    }
     Ok(())
 }
 
@@ -252,6 +304,8 @@ pub(super) struct StagedReplacement {
     pub(super) dest_path: PathBuf,
     backup_path: Option<PathBuf>,
     pub(super) is_current_exe: bool,
+    old_sha256: Option<String>,
+    new_sha256: String,
 }
 
 #[cfg(windows)]
@@ -260,6 +314,9 @@ pub(super) struct AppliedReplacement {
     dest_path: PathBuf,
     backup_path: Option<PathBuf>,
     is_current_exe: bool,
+    old_sha256: Option<String>,
+    new_sha256: String,
+    staged_path: PathBuf,
 }
 
 #[cfg(windows)]
@@ -275,6 +332,7 @@ impl PortablePayloadApplied {
         rollback_applied_replacements(&self.applied)
     }
 
+    #[cfg(test)]
     pub(super) fn cleanup_non_exe_backups(&self) {
         for entry in &self.applied {
             if !entry.is_current_exe
@@ -294,7 +352,9 @@ pub(super) fn allocate_backup_path(dest_dir: &Path, is_current_exe: bool) -> Res
         } else {
             dest_dir.join(format!(".stutter-watch-bak-{}", random_hex(16)?))
         };
-        if !candidate.exists() {
+        if fs::symlink_metadata(&candidate)
+            .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
+        {
             return Ok(candidate);
         }
     }
@@ -318,26 +378,49 @@ pub(super) fn cleanup_staged_and_dirs(staged: &[StagedReplacement], created_dirs
 fn rollback_applied_replacements(applied: &[AppliedReplacement]) -> Vec<String> {
     let mut errors = Vec::new();
     for entry in applied.iter().rev() {
-        match &entry.backup_path {
-            Some(backup_path) => {
-                if let Err(err) = fs::rename(backup_path, &entry.dest_path) {
-                    errors.push(format!(
-                        "failed to restore {} from {}: {err}",
-                        entry.dest_path.display(),
-                        backup_path.display()
-                    ));
+        let result = (|| -> Result<()> {
+            ensure_plain_file(&entry.dest_path, true)?;
+            let exists = entry.dest_path.try_exists()?;
+            if let Some(backup) = &entry.backup_path {
+                ensure_plain_file(backup, true)?;
+                if !backup.try_exists()? {
+                    ensure!(
+                        exists && Some(regular_file_sha256(&entry.dest_path)?) == entry.old_sha256,
+                        "Original and backup are both unavailable or changed"
+                    );
+                } else {
+                    ensure!(
+                        Some(regular_file_sha256(backup)?) == entry.old_sha256,
+                        "Original backup checksum conflict"
+                    );
+                    if exists {
+                        let current = regular_file_sha256(&entry.dest_path)?;
+                        ensure!(
+                            current == entry.new_sha256 || Some(current) == entry.old_sha256,
+                            "Update target changed during rollback"
+                        );
+                    }
+                    restore_backup_over_dest(
+                        backup,
+                        &entry.dest_path,
+                        entry.dest_path.parent().context("Missing target parent")?,
+                        Some(&entry.staged_path),
+                    )?;
                 }
+            } else if exists {
+                ensure!(
+                    regular_file_sha256(&entry.dest_path)? == entry.new_sha256,
+                    "New target changed during rollback"
+                );
+                fs::remove_file(&entry.dest_path)?;
             }
-            None => {
-                if let Err(err) = fs::remove_file(&entry.dest_path)
-                    && err.kind() != std::io::ErrorKind::NotFound
-                {
-                    errors.push(format!(
-                        "failed to remove newly placed {}: {err}",
-                        entry.dest_path.display()
-                    ));
-                }
-            }
+            Ok(())
+        })();
+        if let Err(err) = result {
+            errors.push(format!(
+                "failed to restore {}: {err:#}",
+                entry.dest_path.display()
+            ));
         }
     }
     errors
@@ -351,6 +434,8 @@ pub(super) fn collect_and_stage_portable_payload(
     staged: &mut Vec<StagedReplacement>,
     created_dirs: &mut Vec<PathBuf>,
 ) -> Result<()> {
+    ensure_plain_directory(src_dir)?;
+    ensure_plain_directory(dest_dir)?;
     for entry in fs::read_dir(src_dir)? {
         let entry = entry?;
         let name = entry.file_name();
@@ -388,6 +473,8 @@ pub(super) fn collect_and_stage_portable_payload(
         } else if meta.is_file() {
             let (dest_path, is_current_exe) =
                 resolve_portable_file_target(dest_dir, &name, current_exe);
+            ensure_plain_file(&src_path, false)?;
+            ensure_plain_file(&dest_path, true)?;
             let backup_path = match fs::symlink_metadata(&dest_path) {
                 Ok(_) => Some(allocate_backup_path(dest_dir, is_current_exe)?),
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
@@ -397,12 +484,26 @@ pub(super) fn collect_and_stage_portable_payload(
                     });
                 }
             };
+            let old_sha256 = if backup_path.is_some() {
+                Some(regular_file_sha256(&dest_path)?)
+            } else {
+                None
+            };
             let tmp_path = create_exclusive_temp_copy(&src_path, dest_dir)?;
+            let new_sha256 = match regular_file_sha256(&tmp_path) {
+                Ok(hash) => hash,
+                Err(err) => {
+                    let _ = fs::remove_file(&tmp_path);
+                    return Err(err);
+                }
+            };
             staged.push(StagedReplacement {
                 tmp_path,
                 dest_path,
                 backup_path,
                 is_current_exe,
+                old_sha256,
+                new_sha256,
             });
         }
     }
@@ -454,79 +555,68 @@ fn apply_staged_portable_payload_with<F>(
 where
     F: FnMut(&Path, usize) -> Result<()>,
 {
-    let mut applied: Vec<AppliedReplacement> = Vec::with_capacity(staged.len());
+    let mut applied = Vec::with_capacity(staged.len());
     for (idx, item) in staged.iter().enumerate() {
-        let step_res: Result<()> = (|| {
+        let step = (|| -> Result<()> {
             before_replace(&item.dest_path, idx)?;
-            match &item.backup_path {
-                Some(backup_path) => {
-                    fs::rename(&item.dest_path, backup_path).with_context(|| {
-                        format!(
-                            "Failed to move existing target {} aside",
-                            item.dest_path.display()
-                        )
-                    })?;
-                    if let Err(err) = fs::rename(&item.tmp_path, &item.dest_path) {
-                        let mut rb_errors = Vec::new();
-                        if let Err(rb_err) = fs::rename(backup_path, &item.dest_path) {
-                            rb_errors.push(format!(
-                                "failed to restore {} from {}: {rb_err}",
-                                item.dest_path.display(),
-                                backup_path.display()
-                            ));
-                        }
-                        rb_errors.extend(rollback_applied_replacements(&applied));
-                        cleanup_staged_and_dirs(&staged[idx..], created_dirs);
-                        let base_err = anyhow::Error::new(err).context(format!(
-                            "Failed to place updated file at {}",
-                            item.dest_path.display()
-                        ));
-                        return if rb_errors.is_empty() {
-                            Err(base_err)
-                        } else {
-                            Err(base_err.context(format!(
-                                "Rollback encountered errors: {}",
-                                rb_errors.join("; ")
-                            )))
-                        };
-                    }
-                    applied.push(AppliedReplacement {
-                        dest_path: item.dest_path.clone(),
-                        backup_path: Some(backup_path.clone()),
-                        is_current_exe: item.is_current_exe,
-                    });
-                }
-                None => {
-                    fs::rename(&item.tmp_path, &item.dest_path).with_context(|| {
-                        format!(
-                            "Failed to place new update file at {}",
-                            item.dest_path.display()
-                        )
-                    })?;
-                    applied.push(AppliedReplacement {
-                        dest_path: item.dest_path.clone(),
-                        backup_path: None,
-                        is_current_exe: item.is_current_exe,
-                    });
-                }
+            ensure_plain_file(&item.tmp_path, false)?;
+            ensure_plain_file(&item.dest_path, true)?;
+            ensure!(
+                regular_file_sha256(&item.tmp_path)? == item.new_sha256,
+                "Staged update file changed"
+            );
+            if let Some(backup) = &item.backup_path {
+                ensure_plain_file(backup, true)?;
+                ensure!(!backup.try_exists()?, "Backup path already exists");
+                ensure!(
+                    Some(regular_file_sha256(&item.dest_path)?) == item.old_sha256,
+                    "Update target changed during staging"
+                );
+                fs::rename(&item.dest_path, backup)
+                    .context("Failed to move original target to backup")?;
+                // Record the move before placing the new file, so a failed placement
+                // restores this original through the same idempotent rollback path.
+                applied.push(AppliedReplacement {
+                    dest_path: item.dest_path.clone(),
+                    backup_path: Some(backup.clone()),
+                    is_current_exe: item.is_current_exe,
+                    old_sha256: item.old_sha256.clone(),
+                    new_sha256: item.new_sha256.clone(),
+                    staged_path: item.tmp_path.clone(),
+                });
+                fs::rename(&item.tmp_path, &item.dest_path)
+                    .context("Failed to place updated file")?;
+            } else {
+                ensure!(
+                    !item.dest_path.try_exists()?,
+                    "New update target already exists"
+                );
+                fs::rename(&item.tmp_path, &item.dest_path)
+                    .context("Failed to place new update file")?;
+                applied.push(AppliedReplacement {
+                    dest_path: item.dest_path.clone(),
+                    backup_path: None,
+                    is_current_exe: item.is_current_exe,
+                    old_sha256: None,
+                    new_sha256: item.new_sha256.clone(),
+                    staged_path: item.tmp_path.clone(),
+                });
             }
             Ok(())
         })();
-
-        if let Err(err) = step_res {
-            let rb_errors = rollback_applied_replacements(&applied);
-            cleanup_staged_and_dirs(&staged[idx..], created_dirs);
-            return if rb_errors.is_empty() {
+        if let Err(err) = step {
+            let failures = rollback_applied_replacements(&applied);
+            cleanup_staged_and_dirs(staged, created_dirs);
+            return if failures.is_empty() {
                 Err(err)
             } else {
                 Err(err.context(format!(
                     "Rollback encountered errors: {}",
-                    rb_errors.join("; ")
+                    failures.join("; ")
                 )))
             };
         }
     }
-
     let old_exe = applied
         .iter()
         .find(|entry| entry.is_current_exe)
@@ -566,7 +656,7 @@ pub(super) const MAX_WINDOWS_COMMAND_LINE_UTF16: usize = 32_000;
 pub(super) struct PowerShellRelaunchSpec {
     #[cfg(test)]
     pub(super) script: String,
-    pub(super) args: [String; 6],
+    pub(super) args: [String; 4],
     pub(super) envs: Vec<(&'static str, std::ffi::OsString)>,
 }
 
@@ -593,8 +683,8 @@ pub(super) fn validate_windows_command_line_length(
 }
 
 #[cfg(any(windows, test))]
-fn build_windows_relaunch_script(pid: u32, has_old_exe: bool) -> String {
-    let mut script = format!(
+fn build_windows_relaunch_script(pid: u32) -> String {
+    format!(
         "$ErrorActionPreference = 'Stop'\n\
          $pidToWait = {pid}\n\
          $deadline = [DateTime]::UtcNow.AddSeconds(90)\n\
@@ -611,13 +701,7 @@ fn build_windows_relaunch_script(pid: u32, has_old_exe: bool) -> String {
          $relaunchArgs = '--config \"' + $env:STUTTER_WATCH_CONFIG + '\" --panel'\n\
          Start-Process -FilePath $env:STUTTER_WATCH_EXE -ArgumentList $relaunchArgs\n\
          Remove-Item -LiteralPath $env:STUTTER_WATCH_STAGE_DIR -Recurse -Force -ErrorAction SilentlyContinue\n",
-    );
-    if has_old_exe {
-        script.push_str(
-            "Remove-Item -LiteralPath $env:STUTTER_WATCH_OLD_EXE -Force -ErrorAction SilentlyContinue\n",
-        );
-    }
-    script
+    )
 }
 
 #[cfg(any(windows, test))]
@@ -630,12 +714,10 @@ fn encode_powershell_encoded_command(script: &str) -> String {
 }
 
 #[cfg(any(windows, test))]
-fn build_powershell_relaunch_args(script: &str) -> [String; 6] {
+fn build_powershell_relaunch_args(script: &str) -> [String; 4] {
     [
         "-NoProfile".to_owned(),
         "-NonInteractive".to_owned(),
-        "-ExecutionPolicy".to_owned(),
-        "Bypass".to_owned(),
         "-EncodedCommand".to_owned(),
         encode_powershell_encoded_command(script),
     ]
@@ -647,9 +729,9 @@ pub(super) fn build_windows_relaunch_spec(
     exe: &Path,
     config_path: &Path,
     stage_dir: &Path,
-    old_exe: Option<&Path>,
+    _old_exe: Option<&Path>,
 ) -> Result<PowerShellRelaunchSpec> {
-    let mut envs = vec![
+    let envs = vec![
         ("STUTTER_WATCH_EXE", exe.as_os_str().to_os_string()),
         (
             "STUTTER_WATCH_CONFIG",
@@ -660,9 +742,6 @@ pub(super) fn build_windows_relaunch_spec(
             stage_dir.as_os_str().to_os_string(),
         ),
     ];
-    if let Some(old) = old_exe {
-        envs.push(("STUTTER_WATCH_OLD_EXE", old.as_os_str().to_os_string()));
-    }
     for (key, val) in &envs {
         let val_str = val.to_string_lossy();
         ensure!(
@@ -676,7 +755,7 @@ pub(super) fn build_windows_relaunch_spec(
         );
     }
 
-    let script = build_windows_relaunch_script(pid, old_exe.is_some());
+    let script = build_windows_relaunch_script(pid);
     let args = build_powershell_relaunch_args(&script);
     validate_windows_command_line_length("powershell.exe", &args)?;
     Ok(PowerShellRelaunchSpec {
@@ -795,19 +874,18 @@ pub(super) fn install_linux_appimage(
         random_hex(16)?
     ));
     stage_verified_appimage(downloaded, expected_hash, &staged)?;
-    fs::rename(&staged, &appimage).with_context(|| {
-        format!(
-            "Failed to replace AppImage {} with staged update",
-            appimage.display()
-        )
+    replace_appimage_with_launch(&staged, &appimage, |token, lock_fd| {
+        Command::new(&appimage)
+            .arg("--config")
+            .arg(config_path)
+            .env("STUTTER_WATCH_APPIMAGE_UPDATE_TOKEN", token)
+            .env("STUTTER_WATCH_APPIMAGE_UPDATE_LOCK_FD", lock_fd.to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .context("Failed to launch updated AppImage")?;
+        Ok(())
     })?;
-    drop(_linux_stage_guard);
-    Command::new(&appimage)
-        .arg("--config")
-        .arg(config_path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
     Ok(())
 }

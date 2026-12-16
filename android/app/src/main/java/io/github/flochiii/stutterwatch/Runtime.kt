@@ -161,6 +161,12 @@ object NativeCore {
         if (result.has("error")) throw IOException(result.getString("error"))
         return result
     }
+    fun verifyReleaseManifest(manifest: ByteArray, signature: ByteArray) {
+        require(manifest.size <= 64 * 1024 && signature.size <= UpdateHttp.SIGNATURE_LIMIT)
+        fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        request("verify_release_manifest", JSONObject()
+            .put("manifest_hex", hex(manifest)).put("signature_hex", hex(signature)).toString())
+    }
     fun open(context: Context) {
         configure(context,"open")
     }
@@ -186,6 +192,8 @@ data class ViewState(
     val traces: org.json.JSONArray = org.json.JSONArray(),
     val traceOrdinaryBytes: Long = 0,
     val traceProtectedBytes: Long = 0,
+    val traceOffset: Int = 0,
+    val traceTotal: Int = 0,
 )
 
 object MonitorRuntime {
@@ -195,9 +203,21 @@ object MonitorRuntime {
     val io = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     fun update(transform: (ViewState) -> ViewState) { mutable.update(transform) }
     private var incidentsAt = 0L
+    private val chartHistory = ChartHistory<JSONObject>()
+    @Synchronized
     fun refresh(force: Boolean = false) {
         val visible = force || mutable.subscriptionCount.value > 0
-        val snapshot = NativeCore.request(if(visible) "snapshot" else "latest")
+        // The overlay already retains its own 180-point graph. Only the main
+        // panel needs chart history; background and overlay polls need latest.
+        val snapshot = if (visible) {
+            val delta = NativeCore.request("delta", JSONObject().put("generation", chartHistory.generation)
+                .put("cursor", chartHistory.cursor).toString())
+            val points = delta.getJSONArray("points")
+            val retained = chartHistory.append(delta.getString("generation"), delta.getLong("cursor"),
+                delta.getLong("oldest_cursor"), delta.getBoolean("reset"),
+                (0 until points.length()).map { points.getJSONObject(it) })
+            delta.put("points", org.json.JSONArray(retained))
+        } else NativeCore.request("latest")
         val now = android.os.SystemClock.elapsedRealtime()
         val incidents = if(visible && (force || now-incidentsAt >= 5000)) {
             incidentsAt = now
@@ -206,8 +226,7 @@ object MonitorRuntime {
         update { it.copy(snapshot = snapshot, incidents = incidents) }
     }
     fun load(context: Context) = io.launch {
-        TraceArchive.recover(context.applicationContext)
-        runCatching { NativeCore.open(context); refresh(true) }.onFailure { e ->
+        runCatching { TraceArchive.recover(context.applicationContext); NativeCore.open(context); refresh(true) }.onFailure { e ->
             DiagnosticLog.error("MonitorRuntime", "NativeCore.open failed", e)
             update { it.copy(detail = e.message ?: "", status = "recorder_error") }
         }
@@ -226,6 +245,9 @@ object MonitorRuntime {
         runCatching {
             if (action == RecordingService.START) ContextCompat.startForegroundService(context, intent)
             else if (view.value.running || action == RecordingService.STOP) context.startService(intent)
+        }.onFailure { error ->
+            DiagnosticLog.error("MonitorRuntime", "Recorder action failed", error)
+            update { it.copy(detail = error.message.orEmpty()) }
         }
     }
 }
@@ -235,6 +257,35 @@ class MonitorApplication : Application() {
         super.onCreate()
         DiagnosticLog.installCrashHandler(this)
         DiagnosticLog.info("App", "MonitorApplication started v${BuildConfig.VERSION_NAME}")
+        MonitorRuntime.io.launch {
+            val retentionPrefs = getSharedPreferences("monitor", Context.MODE_PRIVATE)
+            val intervalMs = 24L * 60 * 60 * 1000
+            while (isActive) {
+                val now = System.currentTimeMillis()
+                val lastSuccess = retentionPrefs.getLong("lastExportCleanupMs", 0L)
+                val due = lastSuccess == 0L || now < lastSuccess || now - lastSuccess >= intervalMs
+                if (!due) {
+                    delay((intervalMs - (now - lastSuccess)).coerceAtLeast(1L))
+                    continue
+                }
+                val result = runCatching { NativeCore.workbench(this@MonitorApplication, "cleanup_exports") }
+                result.onSuccess { report ->
+                    retentionPrefs.edit().putLong("lastExportCleanupMs", now).apply()
+                    val removed = report.optInt("removed_copies")
+                    val deferred = report.optInt("deferred_copies")
+                    if (removed > 0 || deferred > 0) {
+                        DiagnosticLog.info(
+                            "ExportRetention",
+                            "Removed $removed expired internal exports; deferred $deferred in-use copies",
+                        )
+                    }
+                }.onFailure { error ->
+                    DiagnosticLog.warn("ExportRetention", "Could not maintain internal exports", error)
+                }
+                // Persist only successful checks; failures retry after one hour.
+                delay(if (result.isSuccess) intervalMs else 60L * 60 * 1000)
+            }
+        }
         val store = PreferenceStore(this)
         store.respectUserStop()
         MonitorRuntime.preferences.value = store.read()
