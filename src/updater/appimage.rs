@@ -397,7 +397,6 @@ fn sync_directory(directory: &Path) -> Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
 pub(super) fn confirm_in_dir(
     directory: &Path,
     appimage: &Path,

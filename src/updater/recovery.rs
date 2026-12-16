@@ -1,7 +1,9 @@
+#[cfg(windows)]
+use super::verify::write_new_file;
 #[cfg(any(windows, test))]
 use super::{
     install::allocate_backup_path,
-    verify::{MAX_STAGE_DIR_ATTEMPTS, random_hex, write_new_file},
+    verify::{MAX_STAGE_DIR_ATTEMPTS, random_hex},
 };
 #[cfg(any(windows, target_os = "linux", test))]
 use anyhow::{Context, Result, ensure};
@@ -1301,7 +1303,7 @@ fn verify_rolled_back_targets(exe_dir: &Path, receipt: &UpdateReceipt) -> Result
     Ok(())
 }
 
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 pub(super) fn clear_receipt_after_local_rollback(
     exe_dir: &Path,
     receipt: &UpdateReceipt,
