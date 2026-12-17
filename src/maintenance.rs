@@ -22,6 +22,14 @@ struct Receipt {
 fn canonical(path: &Path) -> Result<PathBuf> {
     Ok(path.canonicalize()?)
 }
+fn signal_failure(error: anyhow::Error, process_active: bool) -> Result<bool> {
+    if process_active {
+        Err(error)
+            .context("Could not stop the existing recorder; close Stutter Watch before updating")
+    } else {
+        Ok(true)
+    }
+}
 fn stop(config: &Path) -> Result<bool> {
     let endpoint = config.with_file_name("config.toml.instance.json");
     let Some(pid) = std::fs::read(&endpoint)
@@ -44,8 +52,12 @@ fn stop(config: &Path) -> Result<bool> {
     let result = (|| {
         // Hold the process handle before signaling: a quick clean exit must not
         // race OpenProcess. signal validates HWND, PID and window class.
-        if crate::tray::signal(config, true).is_err() {
-            return Ok(false);
+        if let Err(error) = crate::tray::signal(config, true) {
+            let mut code = 0;
+            unsafe { GetExitCodeProcess(handle, &mut code) }?;
+            // The recorder may have finished saving and removed its endpoint
+            // before the signal. An active process still needs a confirmed stop.
+            return signal_failure(error, code == STILL_ACTIVE.0 as u32);
         }
         loop {
             let mut code = 0;
@@ -168,6 +180,15 @@ pub fn execute(operation: &str, directory: &Path, receipt_path: &Path) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_shutdown_signal_blocks_a_live_recorder_but_accepts_an_exited_one() {
+        let active = signal_failure(anyhow::anyhow!("invalid endpoint"), true);
+        assert!(active.is_err());
+        assert!(active.unwrap_err().to_string().contains("Could not stop"));
+
+        assert!(signal_failure(anyhow::anyhow!("stale endpoint"), false).unwrap());
+    }
 
     #[test]
     fn stale_instance_file_is_ignored_and_removed() {

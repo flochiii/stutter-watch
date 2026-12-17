@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import struct
 import subprocess
@@ -20,6 +21,7 @@ import zipfile
 import checksums
 
 ROOT = Path(__file__).resolve().parents[1]
+PUBLIC_REPOSITORY_URL = "https://github.com/flochiii/stutter-watch.git"
 ARCH_SPECS = {
     "x64": ("x86_64-pc-windows-msvc", 0x8664, "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS"),
     "arm64": ("aarch64-pc-windows-msvc", 0xAA64, "CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS"),
@@ -35,6 +37,67 @@ def command(*args, **kwargs):
     return subprocess.check_output(args, cwd=ROOT, text=True, **kwargs).strip()
 
 
+def require_clean_source():
+    status = command(
+        "git", "status", "--porcelain=v1", "--untracked-files=all", "--ignored=no"
+    )
+    if status:
+        raise RuntimeError("Commit tracked changes and remove untracked source files before packaging")
+
+
+def verify_published_source(commit, version):
+    event = os.environ.get("GITHUB_EVENT_NAME")
+    ref = os.environ.get("GITHUB_REF")
+    github_sha = os.environ.get("GITHUB_SHA")
+    if github_sha and github_sha != commit:
+        raise RuntimeError("Checked-out commit does not match the GitHub Actions event commit")
+
+    # Pull request artifacts are built only for CI smoke checks; they are never
+    # release inputs. Record their real ref while still verifying the checkout SHA.
+    if event == "pull_request":
+        if not ref or not re.fullmatch(r"refs/pull/[0-9]+/merge", ref):
+            raise RuntimeError("Pull request packaging requires the Actions merge ref")
+        return ref
+
+    if event == "workflow_dispatch":
+        if not ref or not re.fullmatch(r"refs/(heads|tags)/[^/]+", ref):
+            raise RuntimeError("Manual packaging requires a branch or tag ref")
+        return ref
+
+    if event:
+        if ref == "refs/heads/main":
+            source_ref = ref
+        elif event == "push" and ref == f"refs/tags/v{version}":
+            source_ref = ref
+        else:
+            raise RuntimeError("Windows packaging is allowed only from main, its release tags, or pull request CI")
+    else:
+        if command("git", "branch", "--show-current") != "main":
+            raise RuntimeError("Local Windows packaging requires the main branch")
+        source_ref = "refs/heads/main"
+
+    try:
+        published_main = command(
+            "git", "ls-remote", PUBLIC_REPOSITORY_URL, "refs/heads/main"
+        ).split()[0]
+        fetched_main = command("git", "rev-parse", "refs/remotes/origin/main")
+    except (IndexError, subprocess.CalledProcessError) as error:
+        raise RuntimeError("Unable to verify the published main source commit") from error
+    if not re.fullmatch(r"[0-9a-f]{40}", published_main):
+        raise RuntimeError("GitHub returned an invalid published main commit")
+    if fetched_main != published_main:
+        raise RuntimeError("Fetched origin/main is stale; refresh the checkout before packaging")
+
+    ancestry = subprocess.run(
+        ["git", "merge-base", "--is-ancestor", commit, published_main], cwd=ROOT
+    )
+    if ancestry.returncode:
+        raise RuntimeError("Windows package source is not a published commit on main")
+    if not event and commit != published_main:
+        raise RuntimeError("Local Windows packaging requires the published main tip")
+    return source_ref
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--arch", choices=sorted(ARCH_SPECS), default=default_arch())
@@ -42,11 +105,17 @@ def main():
     args = parser.parse_args()
     if os.name != "nt":
         parser.error("Windows MSVC build tools are required")
-    if subprocess.run(["git", "diff", "--quiet", "HEAD", "--"], cwd=ROOT).returncode:
-        parser.error("Commit tracked source changes before packaging")
+    try:
+        require_clean_source()
+    except RuntimeError as error:
+        parser.error(str(error))
     target, machine_code, rustflags_env = ARCH_SPECS[args.arch]
     version = tomllib.loads((ROOT / "Cargo.toml").read_text("utf-8"))["package"]["version"]
     commit = command("git", "rev-parse", "HEAD")
+    try:
+        source_ref = verify_published_source(commit, version)
+    except RuntimeError as error:
+        parser.error(str(error))
     name = f"stutter-watch-{version}-windows-{args.arch}"
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -62,9 +131,9 @@ def main():
     env[rustflags_env] = "-C target-feature=+crt-static"
     subprocess.run(["cargo", "build", "--locked", "--release", "--target", target],
                    cwd=ROOT, env=env, check=True)
-    if (command("git", "rev-parse", "HEAD") != commit or
-            subprocess.run(["git", "diff", "--quiet", "HEAD", "--"], cwd=ROOT).returncode):
+    if command("git", "rev-parse", "HEAD") != commit:
         raise RuntimeError("Source changed during the build; package a committed, frozen checkout")
+    require_clean_source()
     binary = ROOT / "target" / target / "release/stutter-watch.exe"
     data = binary.read_bytes()
     pe = struct.unpack_from("<I", data, 0x3C)[0]
@@ -133,7 +202,8 @@ def main():
         (stage / "licenses/dependencies.json").write_text(
             json.dumps(inventory, indent=2) + "\n", encoding="utf-8")
         build = {"product": "Stutter Watch", "version": version, "commit": commit,
-                 "target": target, "rustc": command("rustc", "--version"),
+                 "source_ref": source_ref, "target": target,
+                 "rustc": command("rustc", "--version"),
                  "crt": "static", "exe_sha256": hashlib.sha256(data).hexdigest(),
                  "license": "GPL-3.0-only",
                  "source": f"https://github.com/flochiii/stutter-watch/tree/{commit}"}
