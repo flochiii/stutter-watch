@@ -6,7 +6,7 @@ use super::recovery::{
     UpdateReceiptEntry, acquire_update_recovery_lock, clear_receipt_after_local_rollback,
     relative_receipt_path, restore_backup_over_dest, write_update_receipt,
 };
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 use super::recovery::{ensure_plain_directory, ensure_plain_file, regular_file_sha256};
 #[cfg(any(windows, test))]
 use super::verify::MAX_STAGE_DIR_ATTEMPTS;

@@ -17,6 +17,7 @@ use std::{
 pub(super) const UPDATE_RECEIPT_FILE: &str = ".stutter-watch-update.json";
 #[cfg(any(windows, test))]
 pub(super) const UPDATE_RECEIPT_TEMP_PREFIX: &str = ".stutter-watch-update.json.tmp-";
+#[cfg(any(windows, test))]
 const UPDATE_RECOVERY_LOCK_FILE: &str = ".stutter-watch-update.lock";
 #[cfg(any(windows, test))]
 pub(super) const UPDATE_RECEIPT_SCHEMA_VERSION: u32 = 3;
