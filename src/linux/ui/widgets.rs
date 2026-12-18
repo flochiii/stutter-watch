@@ -112,7 +112,7 @@ pub(super) fn chart(
     let painter = ui.painter().clone();
     painter.rect_filled(rect, 0.0, color(design::BACKGROUND));
     let plot = egui::Rect::from_min_max(
-        rect.min + Vec2::new(42.0, 0.0),
+        rect.min + Vec2::new(42.0, 8.0),
         rect.max - Vec2::new(8.0, 22.0),
     );
     let end = points.last().map(|p| p.ts).unwrap_or(now_ms());
