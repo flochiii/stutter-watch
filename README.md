@@ -6,7 +6,7 @@
   <a href="https://github.com/flochiii/stutter-watch/actions/workflows/ci.yml"><img src="https://github.com/flochiii/stutter-watch/actions/workflows/ci.yml/badge.svg?branch=main" alt="Windows CI"></a>
   <a href="https://github.com/flochiii/stutter-watch/actions/workflows/linux.yml"><img src="https://github.com/flochiii/stutter-watch/actions/workflows/linux.yml/badge.svg?branch=main" alt="Linux CI"></a>
   <a href="https://github.com/flochiii/stutter-watch/actions/workflows/android.yml"><img src="https://github.com/flochiii/stutter-watch/actions/workflows/android.yml/badge.svg?branch=main" alt="Android CI"></a>
-  <a href="https://github.com/flochiii/stutter-watch/releases"><img src="https://img.shields.io/badge/Release-v0.6.21-4f93e6" alt="Release v0.6.21"></a>
+  <a href="https://github.com/flochiii/stutter-watch/releases"><img src="https://img.shields.io/badge/Release-v0.7.0-4f93e6" alt="Release v0.7.0"></a>
   <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-1.97.1-orange?logo=rust" alt="Rust 1.97.1"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPLv3-6a9ed8" alt="License"></a>
 </p>
@@ -17,7 +17,7 @@
 
 **Stutter Watch** runs quietly in the background with an LZ4-compressed rolling ring buffer and overlays a click-through ~60 Hz FPS HUD using standard read-only OS APIs. Press **`Ctrl+Shift+F12`** after a hitch to lock **30 seconds before + 10 seconds after**, inspect coinciding `.sys` drivers and top processes in **Incidents**, and copy a privacy-safe report or PNG card in one click.
 
-<p align="center"><img src="docs/images/demo.gif" alt="Stutter Watch workflow demo"></p>
+<p align="center"><video controls muted loop playsinline preload="metadata" poster="docs/images/windows-monitor.png" aria-label="Stutter Watch workflow demo"><source src="docs/images/demo.mp4" type="video/mp4"></video></p>
 
 ## Why Stutter Watch
 

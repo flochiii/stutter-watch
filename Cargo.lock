@@ -543,7 +543,7 @@ dependencies = [
 
 [[package]]
 name = "core-model"
-version = "0.6.21"
+version = "0.7.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -551,7 +551,7 @@ dependencies = [
 
 [[package]]
 name = "core-storage"
-version = "0.6.21"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "core-model",
@@ -2881,7 +2881,7 @@ checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 
 [[package]]
 name = "stutter-watch"
-version = "0.6.21"
+version = "0.7.0"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -2915,7 +2915,7 @@ dependencies = [
 
 [[package]]
 name = "stutter-watch-android"
-version = "0.6.21"
+version = "0.7.0"
 dependencies = [
  "jni 0.21.1",
  "serde",

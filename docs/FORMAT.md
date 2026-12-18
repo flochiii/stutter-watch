@@ -7,7 +7,7 @@ Capture files (`.jsonl` and `.jsonl.lz4`) store one JSON-serialized [`Record`](.
 Every capture file written by current builds starts with a `format` record:
 
 ```json
-{"type":"format","schema_version":1,"app_version":"0.6.21"}
+{"type":"format","schema_version":1,"app_version":"0.7.0"}
 ```
 
 `RECORD_SCHEMA_VERSION` is currently `1`.

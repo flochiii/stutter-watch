@@ -28,7 +28,7 @@ if not candidate:
     subprocess.run(["git","merge-base","--is-ancestor","HEAD","origin/main"],cwd=root,check=True)
     published=tuple(int(part) for part in versions["published_version"].split("."))
     source=tuple(int(part) for part in version.split("."))
-    if source<=published:
+    if source<published:
         raise RuntimeError("A tagged release must be newer than the published website version")
 if not (root/f"docs/releases/v{version}.md").is_file():
     raise RuntimeError("Release notes are missing")

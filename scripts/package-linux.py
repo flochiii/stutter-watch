@@ -59,7 +59,9 @@ def main():
     if command("uname", "-m") not in spec_info["uname"]:
         parser.error(f"Build on Linux {'/'.join(spec_info['uname'])}")
     target = spec_info["target"]
-    run("git", "diff", "--exit-code", "HEAD", "--")
+    status = command("git", "status", "--porcelain=v1", "--untracked-files=all", "--ignored=no")
+    if status:
+        parser.error("Commit tracked changes and remove untracked source files before packaging")
     commit = command("git", "rev-parse", "HEAD")
     version = tomllib.loads((ROOT / "Cargo.toml").read_text("utf-8"))["package"]["version"]
     output = args.output.resolve()
@@ -67,7 +69,8 @@ def main():
     if any(output.iterdir()):
         parser.error("Use a fresh output directory")
     run("cargo", "build", "--locked", "--release", "--target", target)
-    run("git", "diff", "--exit-code", "HEAD", "--")
+    status = command("git", "status", "--porcelain=v1", "--untracked-files=all", "--ignored=no")
+    assert not status, "Source changed during build"
     assert commit == command("git", "rev-parse", "HEAD"), "Source changed during build"
     exe = ROOT / "target" / target / "release/stutter-watch"
     spec = importlib.util.spec_from_file_location("package_notices", ROOT / "scripts/package-notices.py")

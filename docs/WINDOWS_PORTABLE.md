@@ -23,14 +23,14 @@ English is the initial language. Ten interface languages are included. Ordinary 
 Download `SHA256SUMS.txt` alongside the installer or ZIP. In PowerShell, compare the package digest with the matching line in `SHA256SUMS.txt`:
 
 ```powershell
-Get-FileHash .\stutter-watch-0.6.21-windows-x64-setup.exe -Algorithm SHA256
+Get-FileHash .\stutter-watch-0.7.0-windows-x64-setup.exe -Algorithm SHA256
 Select-String -Path .\SHA256SUMS.txt -Pattern "windows-x64-setup.exe"
 ```
 
 The hashes must match. Build identity, source commit, and executable checksum are in `BUILD.json`. GitHub build provenance is attached to official release archives; with GitHub CLI installed, verify it using:
 
 ```powershell
-gh attestation verify .\stutter-watch-0.6.21-windows-x64-setup.exe --repo flochiii/stutter-watch
+gh attestation verify .\stutter-watch-0.7.0-windows-x64-setup.exe --repo flochiii/stutter-watch
 ```
 
 ## Update

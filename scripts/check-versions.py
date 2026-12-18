@@ -46,7 +46,10 @@ def check_versions(root=ROOT):
     require(links == {published[0]}, "Website download links disagree with its published release")
     readme = (root / "README.md").read_text("utf-8")
     badges = re.findall(r"badge/Release-v([0-9]+\.[0-9]+\.[0-9]+)-", readme)
-    require(badges == published, "README release badge disagrees with the published website release")
+    dynamic_badges = re.findall(r"img\.shields\.io/github/v/release/flochiii/stutter-watch\?color=", readme)
+    require((badges == published and not dynamic_badges) or
+            (not badges and len(dynamic_badges) == 1),
+            "README must show either the published release badge or one dynamic latest-release badge")
     require((root / f"docs/releases/v{version}.md").is_file(), f"Release notes for source version {version} are missing")
     return {"version": version, "android_version_code": code, "published_version": published[0], "packages_checked": len(PACKAGES)}
 

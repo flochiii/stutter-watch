@@ -6,21 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-17
+
 ### Added
 - Segment time-range index (`index.jsonl`) with atomic updates, conservative fallback, `verify --rebuild-index`, and `report --since` / `--until` range selection.
 - On-disk `Record::Format` (`schema_version = 1`) marker, honest unknown loss reporting for legacy/newer captures, `verify` format reporting, and `schema/record.schema.json` envelope schema with `docs/FORMAT.md`.
 - Tolerant capture reading in `analyze`/`compare`/`summarize` (with `--strict` to fail on the first damaged record) and a read-only `verify` CLI command (`--json`, exit code `3` on damaged captures).
-- Root `CHANGELOG.md` and `CODE_OF_CONDUCT.md`.
-- `.github/dependabot.yml` and suspect-attribution issue template (`false_positive_suspect.yml`).
-- Dedicated `website/` source for GitHub Pages deployment via GitHub Actions.
+- Added GitHub Actions-based Linux, Windows, Android, and website validation and release-candidate workflows, including package lifecycle smoke checks and provenance attestations.
+- Added dependency update and security scanning workflows, a suspect-attribution issue template, and public contribution and conduct guidance.
+- Added Minisign verification for Windows release updates and recovery for interrupted Windows updates.
 
 ### Changed
 - Unified summary and analyzer metric keys via `MetricKey`, renamed `Stats.min_ts_ms`/`max_ts_ms` to `min_value_ts_ms`/`max_value_ts_ms` with legacy serde aliases, and extracted `Record::Summary` timeline points in `analyze`.
 - Added PresentMon v2 `QPCFrequency` conversion and `CPUStartTime` clock-basis validation, MangoHud per-frame auto-detection (`PerFrame` vs `Sampled`), and a unified `capture_import::import` path for `import-mangohud`.
 - Unified `1% low` / `0.1% low` calculation across HUD, ETW collector, and analyzer, stopped overwriting the 2s HUD `1% low` with 30s sample values, and labeled measurement windows (`2s` vs `full window`).
-- Moved Windows manifest template to `packaging/windows/app.manifest` and marked `scripts/**` and `packaging/**` as `linguist-vendored` in `.gitattributes`.
-- Updated `Cargo.toml` description and keywords (`stutter`, `frametime`, `etw`, `fps`, `latency`).
-- Hardened `scripts/smoke-linux.py` window polling and added `paths-ignore` to CI workflows for docs/website-only changes.
+- Split large Windows, Linux, Android, updater, storage, analysis, and ETW modules into smaller components with focused regression coverage.
+- Hardened recording verification, update installation and recovery, release identity checks, packaging validation, and desktop shutdown behavior.
+- Added public Linux and Android packages, setup guides, release verification instructions, and a dedicated GitHub Pages site.
+- Kept recordings and configuration files local while adding explicit package provenance and dependency notices.
+- Details: [docs/releases/v0.7.0.md](docs/releases/v0.7.0.md)
 
 ## [0.6.21] - 2026-12-08
 - Restored **System Access** and **Collection Sources** to the **Data** tab across Windows, Linux, and Android.
