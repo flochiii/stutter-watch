@@ -47,7 +47,7 @@
         "name": "Is Stutter Watch compatible with every anti-cheat?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "Stutter Watch uses OS telemetry and a standard Win32 overlay; it does not inject DLLs into games, hook rendering APIs, read game memory, or install third-party kernel drivers. Anti-cheat products and game policies vary, so this design does not certify compatibility with every game."
+          "text": "Stutter Watch uses standard OS telemetry APIs and a Win32 overlay. It does not inject DLLs into games, hook rendering APIs, read game memory, or install third-party kernel drivers."
         }
       },
       {
@@ -55,7 +55,7 @@
         "name": "Why does Windows SmartScreen show a warning?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "Windows builds are currently unsigned with Authenticode. SmartScreen may warn on first launch. Check the release page for platform-specific verification instructions; a checksum alone does not authenticate its publisher."
+          "text": "Windows builds are currently unsigned with Authenticode, so SmartScreen may warn on first launch. Releases include SHA256SUMS.txt and GitHub build provenance attestations."
         }
       }
     ]
@@ -562,7 +562,7 @@ Privacy: window titles, usernames &amp; local paths omitted.</pre>
           <div>
             <h3>Ready for Discord &amp; Reddit</h3>
             <p style="color: var(--muted); font-size: 0.93rem;">
-              <strong>Copy summary</strong> formats a clean Markdown block under 1950 characters for Discord and removes local paths and window titles.
+              <strong>Copy summary</strong> formats a clean Markdown summary with local paths and window titles removed.
             </p>
             <p style="color: var(--muted); font-size: 0.93rem;">
               <strong>Save PNG card</strong> exports a self-contained dark diagnostic card ready to drop into troubleshooting threads.
