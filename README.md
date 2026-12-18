@@ -17,7 +17,7 @@
 
 **Stutter Watch** keeps a rolling local history around every hitch so you never miss what happened before a freeze. Press **`Ctrl+Shift+F12`** after a stutter to save the window with frame timing, CPU, disk, process, and driver data in one report.
 
-<p align="center"><img src="docs/images/demo.gif" alt="Stutter Watch workflow demo"></p>
+https://github.com/user-attachments/assets/ce6b4055-cbff-490a-82ce-cd3d8ab6ef30
 
 ## What it does
 
