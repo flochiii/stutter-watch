@@ -84,8 +84,8 @@ def versions_from_source():
 def require_new_release_version(version, version_code, published_version):
     current = tuple(int(part) for part in version.split("."))
     published = tuple(int(part) for part in published_version.split("."))
-    if current <= published:
-        raise RuntimeError("Android release source version must be newer than the published website version")
+    if current < published:
+        raise RuntimeError("Android release source version must not be older than the published website version")
     if version_code <= MAX_DISTRIBUTED_VERSION_CODE:
         raise RuntimeError("Android release versionCode must exceed all currently distributed APKs")
 

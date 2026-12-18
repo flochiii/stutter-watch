@@ -204,21 +204,6 @@
       height: auto;
       border-radius: 4px;
     }
-    .preview-frame video {
-      display: block;
-      width: 100%;
-      height: auto;
-      border-radius: 4px;
-      background: #0d1117;
-    }
-    .showcase-media video {
-      display: block;
-      width: 100%;
-      height: auto;
-      border-radius: 6px;
-      border: 1px solid var(--border);
-      background: #0d1117;
-    }
     .section { margin-top: 52px; }
     h2 {
       margin: 0 0 14px;
@@ -465,7 +450,7 @@
       </div>
       <nav class="nav">
         <a href="#features">Features</a>
-        <a href="#comparison">Compare</a>
+        <a href="#fit">How it fits</a>
         <a href="#downloads">Downloads</a>
         <a href="#verify">Verify</a>
         <a href="https://github.com/flochiii/stutter-watch/blob/main/docs/README.md">Docs</a>
@@ -476,26 +461,26 @@
     <section class="hero">
       <div>
         <span class="pill" id="release-pill">v0.7.0 · Native Rust · GPL-3.0-only · Windows / Linux / Android</span>
-        <h1>Investigate PC &amp; Android stutters with one hotkey.</h1>
+        <h1>Diagnose stutters with the tools you already use.</h1>
         <p class="lead">
-          Stutter Watch records to a compressed rolling ring buffer and overlays an FPS HUD using OS APIs. Press <strong>Ctrl+Shift+F12</strong> after a freeze to lock <strong>30s before + 10s after</strong>, inspect driver, process and frame evidence, and export a privacy-safe report.
+          Stutter Watch keeps a local history around a hitch. Press <strong>Ctrl+Shift+F12</strong> after a freeze to save the surrounding window, inspect the evidence, and export a privacy-safe report.
         </p>
         <div class="cta-row">
-          <a class="btn primary" id="primary-dl" href="https://github.com/flochiii/stutter-watch/releases/download/v0.7.0/stutter-watch-0.7.0-windows-x64-setup.exe">Download for Windows x64 (.exe · 4.2 MB)</a>
+          <a class="btn primary" id="primary-dl" href="https://github.com/flochiii/stutter-watch/releases/download/v0.7.0/stutter-watch-0.7.0-windows-x64-setup.exe">Download for Windows x64</a>
           <a class="btn" href="#downloads">All Platforms &amp; Checksums</a>
         </div>
         <div class="submeta" id="hero-submeta">
-          <a href="https://github.com/flochiii/stutter-watch">View source on GitHub</a> · Portable ZIP, Linux .deb/.rpm/AppImage &amp; Android APK available below
+          <a href="https://github.com/flochiii/stutter-watch">View source on GitHub</a> · Portable Windows, Linux packages, and Android APKs are below
         </div>
         <div class="trust-strip">
-          <span>✓ Read-only OS APIs (no DLL hooks)</span>
+          <span>✓ Read-only OS APIs</span>
           <span>✓ No analytics or recording uploads</span>
           <span>✓ No Electron or WebView2</span>
         </div>
       </div>
 
       <div class="preview-frame">
-        <video controls muted loop playsinline preload="metadata" poster="images/windows-monitor.png" aria-label="Stutter Watch live monitor, incident capture, and analysis preview"><source src="images/demo.mp4" type="video/mp4"></video>
+        <img src="images/demo.gif" alt="Stutter Watch workflow demo" class="zoomable">
       </div>
     </section>
 
@@ -539,10 +524,10 @@
           <div>
             <h3>Correlated evidence</h3>
             <p style="color: var(--muted); font-size: 0.93rem;">
-              <strong>Incidents</strong> puts frame delays beside kernel DPC/ISR driver activity (such as <code>nvlddmkm.sys</code> or storage drivers), disk queue depth, page reads, GPU wake transitions, and resource-consuming processes. These are measured correlations to inspect, not proof of a single cause.
+              <strong>Incidents</strong> puts frame delays beside kernel DPC and ISR driver activity, disk queue depth, page reads, GPU wake transitions, and resource-consuming processes. These are measured correlations to inspect, not proof of a single cause.
             </p>
             <p style="color: var(--muted); font-size: 0.93rem;">
-              Also includes a click-through <strong>~60 Hz ETW FPS HUD</strong> with automatic game detection and a visual <strong>Node Graph Builder</strong> (up to 16 live charts) without DLL injection.
+              It also includes a click-through <strong>60 Hz ETW FPS HUD</strong>, automatic game detection, and a visual <strong>Node Graph Builder</strong> with up to 16 live charts.
             </p>
           </div>
         </div>
@@ -552,12 +537,13 @@
         <div class="showcase-box">
           <div>
             <pre class="md-preview">Stutter Watch Incident — 2026-12-08 21:14:32 UTC
-Window: -30s .. +10s (Protected) | Trigger: Manual (Ctrl+Shift+F12)
-Target: game_dx12.exe (DXGI / Fullscreen Borderless)
+Window: -30s .. +10s | Trigger: Manual via Ctrl+Shift+F12
+Target: game_dx12.exe
 
-Frame Pacing (40s window):
-• Avg: 138.4 FPS (7.2 ms) | 1% Low: 64.2 FPS | 0.1% Low: 11.8 FPS
-• Peak frame time: 184.6 ms | Stutters (&gt;33ms): 2
+Frame pacing over 40 seconds:
+• Average: 138.4 FPS, frame time 7.2 ms
+• 1% low: 64.2 FPS | 0.1% low: 11.8 FPS
+• Peak frame time: 184.6 ms | Stutters over 33 ms: 2
 
 Top Correlated Suspects:
 1. [DPC/ISR]  nvlddmkm.sys      peak 6.84 ms
@@ -569,7 +555,7 @@ Privacy: window titles, usernames &amp; local paths omitted.</pre>
           <div>
             <h3>Ready for Discord &amp; Reddit</h3>
             <p style="color: var(--muted); font-size: 0.93rem;">
-              <strong>Copy summary</strong> formats a clean, privacy-safe Markdown block (&le; 1950 characters so it fits Discord limits without truncation), stripping local paths and window titles automatically.
+              <strong>Copy summary</strong> formats a clean Markdown block under 1950 characters for Discord and removes local paths and window titles.
             </p>
             <p style="color: var(--muted); font-size: 0.93rem;">
               <strong>Save PNG card</strong> exports a self-contained dark diagnostic card ready to drop into troubleshooting threads.
@@ -602,84 +588,22 @@ Privacy: window titles, usernames &amp; local paths omitted.</pre>
             <img src="images/android-collage.png" alt="Stutter Watch Android telemetry, Shizuku access, and incidents" class="zoomable">
           </div>
           <div>
-            <h3>Native on Linux &amp; Android too</h3>
+            <h3>Native apps for Linux and Android</h3>
             <p style="color: var(--muted); font-size: 0.93rem;">
-              <strong>Linux:</strong> Background daemon + native <code>egui</code> desktop for X11 and Wayland with PSI pressure stalls, task delays, DRM GPU counters, and MangoHud CSV import. Wayland controls overlay placement and foreground-window access; those features depend on compositor support.
+              <strong>Linux:</strong> A background recorder and native desktop app for X11 and Wayland, with PSI pressure, task delays, DRM GPU data, and MangoHud import. Overlay placement and foreground window access depend on the Wayland compositor.
             </p>
             <p style="color: var(--muted); font-size: 0.93rem;">
-              <strong>Android 10+:</strong> Start recording in Standard mode, or use <strong>Shizuku</strong> (no root) or optional Root for deeper FrameTimeline / Perfetto data. Source availability varies by Android release, device, and helper permissions.
+              <strong>Android:</strong> Start in Standard mode, or use <strong>Shizuku</strong> and Root access for deeper FrameTimeline and Perfetto data.
             </p>
           </div>
         </div>
       </div>
     </section>
 
-    <section class="section" id="comparison">
-      <h2>How tools compare</h2>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Capability</th>
-              <th>Task Manager</th>
-              <th>LatencyMon</th>
-              <th>Intel PresentMon</th>
-              <th>CapFrameX</th>
-              <th>Stutter Watch</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td>Recording model</td>
-              <td class="no">Live view only</td>
-              <td class="no">Manual session</td>
-              <td class="no">Timed capture</td>
-              <td class="no">Timed benchmark</td>
-              <td class="yes">24/7 rolling ring (-30s/+10s)</td>
-            </tr>
-            <tr>
-              <td>System &amp; driver timing</td>
-              <td class="no">Basic counters</td>
-              <td class="yes">DPC/ISR stats</td>
-              <td class="no">GPU/frame focus</td>
-              <td class="no">Hardware sensors</td>
-              <td class="yes">System, DPC/ISR, disk &amp; GPU</td>
-            </tr>
-            <tr>
-              <td>Game-safe read-only APIs</td>
-              <td class="yes">Yes</td>
-              <td class="yes">Yes (ETW)</td>
-              <td class="yes">Yes (ETW)</td>
-              <td class="no">Optional (uses RTSS/hooks)</td>
-              <td class="yes">Always (no DLL hooks)</td>
-            </tr>
-            <tr>
-              <td>Live HUD &amp; custom graphs</td>
-              <td class="no">No</td>
-              <td class="no">No</td>
-              <td class="yes">Overlay graphs</td>
-              <td class="yes">Full overlay</td>
-              <td class="yes">~60 Hz HUD + 16-node graph editor</td>
-            </tr>
-            <tr>
-              <td>1-click Discord/PNG report</td>
-              <td class="no">No</td>
-              <td class="no">Text report</td>
-              <td class="no">CSV export</td>
-              <td class="no">Screenshots</td>
-              <td class="yes">Redacted Markdown + PNG card</td>
-            </tr>
-            <tr>
-              <td>Platforms</td>
-              <td class="no">Windows</td>
-              <td class="no">Windows</td>
-              <td class="no">Windows</td>
-              <td class="no">Windows (.NET 10)</td>
-              <td class="yes">Windows, Linux &amp; Android</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+    <section class="section" id="fit">
+      <h2>Works with your existing tools</h2>
+      <p class="section-sub">Stutter Watch is a local companion for Task Manager, LatencyMon, PresentMon, CapFrameX, and MangoHud. Keep using the tool that shows the metric you need, then preserve the moment around a hitch in one local report.</p>
+      <p class="section-sub">Import PresentMon or MangoHud logs for side by side review. Export a redacted report when you need to share evidence with a support thread or a developer.</p>
     </section>
 
     <section class="section" id="downloads">
@@ -687,8 +611,8 @@ Privacy: window titles, usernames &amp; local paths omitted.</pre>
       <p class="section-sub">Direct links to the published GitHub Release. Check its assets for the checksum manifest and platform-specific build provenance; a matching checksum alone does not establish publisher identity.</p>
 
       <div class="tabs" data-tab-group="dl">
-        <button class="tab-btn active" data-tab="windows">Windows (x64 &amp; ARM64)</button>
-        <button class="tab-btn" data-tab="linux">Linux (x64 &amp; ARM64)</button>
+          <button class="tab-btn active" data-tab="windows">Windows</button>
+          <button class="tab-btn" data-tab="linux">Linux</button>
         <button class="tab-btn" data-tab="android">Android 10+</button>
       </div>
 
@@ -708,7 +632,7 @@ Privacy: window titles, usernames &amp; local paths omitted.</pre>
 
       <div class="tab-panel" data-panel="linux" data-tab-group="dl">
         <div class="card">
-          <h3>Linux (X11 &amp; Wayland · x64 &amp; ARM64)</h3>
+          <h3>Linux on X11 and Wayland</h3>
           <p>Background daemon + native <code>egui</code> desktop, PSI pressure stalls, DRM GPU counters, MangoHud CSV import. <a href="https://github.com/flochiii/stutter-watch/blob/main/docs/LINUX.md">Linux guide →</a></p>
           <div class="grid-2" style="margin-top: 10px;">
             <ul class="dl-list" style="margin-top: 0;">
@@ -730,7 +654,7 @@ Privacy: window titles, usernames &amp; local paths omitted.</pre>
       <div class="tab-panel" data-panel="android" data-tab-group="dl">
         <div class="card">
           <h3>Android 10+</h3>
-          <p>Standard, Shizuku (recommended, no root), or optional Root modes, floating HUD, FrameTimeline &amp; Perfetto traces, Quick Settings tile. <a href="https://github.com/flochiii/stutter-watch/blob/main/docs/ANDROID.md">Android &amp; Shizuku guide →</a></p>
+          <p>Standard, Shizuku, or Root access, with a floating HUD, FrameTimeline, Perfetto traces, and a Quick Settings tile. <a href="https://github.com/flochiii/stutter-watch/blob/main/docs/ANDROID.md">Android and Shizuku guide →</a></p>
           <ul class="dl-list">
             <li><a href="https://github.com/flochiii/stutter-watch/releases/download/v0.7.0/stutter-watch-android-v0.7.0-arm64.apk" data-asset-suffix="-arm64.apk"><span>Android ARM64 (.apk)</span><span class="dl-tag">28.1 MB · Recommended</span></a></li>
             <li><a href="https://github.com/flochiii/stutter-watch/releases/download/v0.7.0/stutter-watch-android-v0.7.0-universal.apk" data-asset-suffix="-universal.apk"><span>Android Universal ARM32 + ARM64 (.apk)</span><span class="dl-tag">34.7 MB</span></a></li>
@@ -982,7 +906,7 @@ Select-String -Path .\SHA256SUMS.txt -Pattern "windows-x64-setup.exe"</pre>
           }
           if (suffix === osInfo.suffix && primaryDl) {
             primaryDl.href = match.browser_download_url;
-            primaryDl.textContent = `${osInfo.label.replace(')', '')} · ${mb} MB)`;
+            primaryDl.textContent = `${osInfo.label.replace(/\s*\([^)]*\)/, '')} · ${mb} MB`;
           }
         }
       });
