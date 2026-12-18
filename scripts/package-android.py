@@ -255,7 +255,7 @@ def verify_github_attestation(path, commit):
         "--repo", REPOSITORY,
         "--signer-workflow", SIGNER_WORKFLOW,
         "--source-ref", "refs/heads/main",
-        "--source-digest", f"sha1:{commit}",
+        "--source-digest", commit,
     ]
     result = subprocess.run(args, cwd=ROOT, text=True, encoding="utf-8", capture_output=True)
     if result.returncode:
