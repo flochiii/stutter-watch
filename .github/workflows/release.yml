@@ -216,7 +216,11 @@ jobs:
           retention-days: 30
 
   checksums:
-    needs: [windows, linux]
+    # Build the unified manifest only after the clean distro install,
+    # reinstall, removal, and AppImage checks have passed for every Linux
+    # package matrix entry. A checksum artifact must never make a failed
+    # package candidate look releasable.
+    needs: [windows, linux, linux-packages]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -261,5 +265,11 @@ jobs:
         with:
           name: release-checksums
           path: target/release-stage/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: release-desktop
+          path: target/release-stage/*
           if-no-files-found: error
           retention-days: 30
