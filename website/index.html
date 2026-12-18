@@ -487,7 +487,10 @@
       </div>
 
       <div class="preview-frame">
-        <img src="images/demo.gif" alt="Stutter Watch workflow demo">
+        <video id="demo-video" autoplay muted loop playsinline preload="auto" poster="images/windows-monitor.png" aria-label="Stutter Watch workflow demo">
+          <source src="images/demo.mp4" type="video/mp4">
+          <img src="images/demo.gif" alt="Stutter Watch workflow demo">
+        </video>
       </div>
     </section>
 
@@ -764,6 +767,12 @@ Select-String -Path .\SHA256SUMS.txt -Pattern "windows-x64-setup.exe"</pre>
   </div>
 
   <script>
+    const demoVideo = document.getElementById('demo-video');
+    if (demoVideo && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      demoVideo.autoplay = false;
+      demoVideo.pause();
+    }
+
     // Tab groups
     document.querySelectorAll('.tabs').forEach((group) => {
       const gid = group.getAttribute('data-tab-group');
