@@ -414,6 +414,7 @@ pub fn export_bundle(dest: &Path, logs_dir: &Path, os_summary: &str) -> Result<(
             out.push('\n');
         }
     }
+    let out = crate::control::redact::redact_string(&out);
     if let Some(parent) = dest.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
     }

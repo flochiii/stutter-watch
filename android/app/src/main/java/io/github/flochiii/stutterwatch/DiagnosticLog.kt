@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import java.io.File
 import java.io.PrintWriter
+import java.io.RandomAccessFile
 import java.io.StringWriter
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -118,7 +119,7 @@ object DiagnosticLog {
         val prefs = runCatching { PreferenceStore(appCtx).read() }.getOrNull()
         val state = MonitorRuntime.view.value
         val target = appCtx.filesDir.resolve("diagnostics")
-        return buildString {
+        val raw = buildString {
             appendLine("=== Stutter Watch Android Diagnostic & Crash Report ===")
             appendLine("Generated UTC: ${utcNow()}")
             appendLine("Version: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
@@ -141,10 +142,33 @@ object DiagnosticLog {
             }?.sortedBy { it.lastModified() }?.takeLast(12).orEmpty()
             for (f in files) {
                 appendLine("--- ${f.name} ---")
-                val text = runCatching { f.readText() }.getOrDefault("")
-                if (text.length > 512 * 1024) appendLine(text.takeLast(512 * 1024)) else appendLine(text)
+                appendLine(readTail(f, 512L * 1024L))
             }
         }
+        return redactPaths(appCtx, raw)
+    }
+
+    private fun readTail(file: File, maxBytes: Long): String = runCatching {
+        RandomAccessFile(file, "r").use { raf ->
+            val len = raf.length()
+            val start = (len - maxBytes).coerceAtLeast(0L)
+            val count = (len - start).toInt()
+            val buffer = ByteArray(count)
+            raf.seek(start)
+            raf.readFully(buffer)
+            String(buffer, Charsets.UTF_8)
+        }
+    }.getOrDefault("[Diagnostic file could not be read]")
+
+    internal fun redactPaths(context: Context, text: String): String {
+        var out = text
+        val pkg = context.packageName
+        for (prefix in listOf(context.filesDir.absolutePath, context.cacheDir.absolutePath)) {
+            if (prefix.isNotBlank()) out = out.replace(prefix, "<APP_DIR>")
+        }
+        out = out.replace(Regex("/data/user/\\d+/${Regex.escape(pkg)}"), "<APP_DIR>")
+        out = out.replace("/data/data/$pkg", "<APP_DIR>")
+        return out
     }
 
     fun exportReportFile(context: Context): File {

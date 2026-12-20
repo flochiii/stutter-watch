@@ -29,6 +29,9 @@ struct Cli {
     self_test: Option<u64>,
     #[arg(long, global = true)]
     no_tray: bool,
+    /// Disable GPU NVML and HUD overlays for troubleshooting.
+    #[arg(long, global = true)]
+    safe_mode: bool,
     #[arg(long)]
     panel: bool,
     #[arg(long, hide = true)]
@@ -82,6 +85,7 @@ mod runtime_tests {
 }
 #[derive(Subcommand)]
 enum Action {
+    Mcp(stutter_watch::mcp::McpArgs),
     Doctor {
         #[arg(long)]
         json: bool,
@@ -517,8 +521,36 @@ pub fn main() -> Result<()> {
         config.logs_dir = xdg("XDG_STATE_HOME", ".local/state")?.join("logs");
         config.save(&path)?;
     }
+    if cli.safe_mode {
+        config.nvml = false;
+        config.collection.gpu_details = false;
+        config.hud.enabled = false;
+        config.hud.auto_show_in_game = false;
+    }
     let path = path.canonicalize()?;
     match cli.command {
+        Some(Action::Mcp(args)) => {
+            struct LinuxLiveBridge<'a>(&'a Path);
+            impl stutter_watch::control::LiveBridge for LinuxLiveBridge<'_> {
+                fn request(
+                    &self,
+                    op: &str,
+                    _args: &serde_json::Value,
+                ) -> Result<serde_json::Value> {
+                    let cmd = match op {
+                        "mark" => "mark",
+                        "shutdown" => "shutdown",
+                        other => {
+                            anyhow::bail!("Live Linux IPC operation `{other}` is not available")
+                        }
+                    };
+                    rpc(self.0, cmd)?;
+                    Ok(serde_json::json!({"ok": true, "op": cmd}))
+                }
+            }
+            let bridge = LinuxLiveBridge(&path);
+            stutter_watch::mcp::run(&args, &path, &bridge)
+        }
         Some(Action::Doctor { .. }) => unreachable!(),
         Some(Action::Analyze(args)) => stutter_watch::analysis_cli::analyze(&args),
         Some(Action::Compare(args)) => stutter_watch::analysis_cli::compare(&args),

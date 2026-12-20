@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/flochiii/stutter-watch/schema/verdict.schema.json",
+  "title": "Stutter Watch Deterministic Analysis Verdict",
+  "description": "Traceable, deterministic root-cause hypothesis verdict generated from local telemetry evidence.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "status", "summary_eli5", "coverage", "facts", "hypotheses"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "status": { "type": "string", "enum": ["likely_cause", "multiple_candidates", "insufficient_data", "no_significant_stutter"] },
+    "summary_eli5": { "type": "string" },
+    "coverage": {
+      "type": "object",
+      "required": ["frame_samples", "system_samples", "has_dpc", "has_gpu", "has_disk", "corrupt_lines", "dropped_events_known", "gaps"],
+      "properties": {
+        "frame_samples": { "type": "integer", "minimum": 0 },
+        "system_samples": { "type": "integer", "minimum": 0 },
+        "has_dpc": { "type": "boolean" },
+        "has_gpu": { "type": "boolean" },
+        "has_disk": { "type": "boolean" },
+        "corrupt_lines": { "type": "integer", "minimum": 0 },
+        "dropped_events_known": { "type": "boolean" },
+        "dropped_events": { "type": ["integer", "null"], "minimum": 0 },
+        "gaps": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "facts": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "hypotheses": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "title", "confidence", "evidence", "contradictions", "actions"],
+        "properties": {
+          "id": { "type": "string" },
+          "title": { "type": "string" },
+          "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["metric", "detail"],
+              "properties": {
+                "metric": { "type": "string" },
+                "ts_ms": { "type": ["number", "null"] },
+                "value": { "type": ["number", "null"] },
+                "detail": { "type": "string" }
+              }
+            }
+          },
+          "contradictions": { "type": "array", "items": { "type": "string" } },
+          "actions": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    }
+  }
+}

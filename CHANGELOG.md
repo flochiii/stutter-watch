@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-20
+
+### Added
+- Global opt-in MCP server (`stutter-watch mcp`) disabled by default (`mcp.enabled = false`) with shared `control` layer (38 tools, T0–T3 scopes, elevation guard, weighted rate limiter, hash-chained audit log, privacy redaction, resources, prompts), loopback HTTP opt-in, `print-config`, `docs/AGENTS.md`, and **AI Access** controls on Windows and Linux.
+- Deterministic hypothesis verdict engine (`src/analysis/verdict.rs`, `schema/verdict.schema.json`) wired into `workflow` and Android `CaptureWorkbench`.
+- Deterministic bootstrap 95% CI, MDE, and `within_noise` statistical comparison helpers (`src/analysis/findings.rs`).
+- Report templates (`personal`, `discord`, `support`, `studio`), self-contained HTML report export, `--safe-mode` with crash-loop breaker, `docs/ANTI_CHEAT.md`, and `docs/METHODOLOGY.md`.
+
+### Fixed
+- Redacted private local paths in desktop diagnostic bundles (`src/diag_log.rs`) and Android exported diagnostic reports (`DiagnosticLog.kt`).
+- Replaced full-file `readText()` with bounded `RandomAccessFile` tail reads in Android `DiagnosticLog.kt`.
+- Details: [docs/releases/v0.8.0.md](docs/releases/v0.8.0.md)
+
 ## [0.7.0] - 2026-12-17
 
 ### Added

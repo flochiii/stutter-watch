@@ -5,9 +5,11 @@ mod reader;
 mod render;
 #[cfg(test)]
 mod tests;
+pub mod verdict;
 
 pub use findings::{
-    ComparisonResult, MetricChange, RunSpread, RunSummary, compare, summarize_runs,
+    ComparisonResult, MetricChange, RunSpread, RunSummary, StatisticalVerdict, bootstrap_ci_median,
+    compare, evaluate_run_difference, summarize_runs,
 };
 pub use reader::{
     ReadStats, analyze, analyze_many, analyze_many_strict, analyze_records, read_records_tolerant,
@@ -15,6 +17,9 @@ pub use reader::{
 pub use render::{
     render_comparison_markdown, render_localized_comparison_markdown, render_localized_markdown,
     render_markdown,
+};
+pub use verdict::{
+    CoverageReport, EvidenceItem, Hypothesis, Verdict, VerdictStatus, build_verdict_from_json,
 };
 
 use crate::{model::*, session_library::CaptureMetadata};

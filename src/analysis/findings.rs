@@ -416,3 +416,87 @@ pub fn summarize_runs(runs: &[AnalysisResult]) -> RunSummary {
         warnings: warnings.into_iter().collect(),
     }
 }
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct StatisticalVerdict {
+    pub before_median: f64,
+    pub after_median: f64,
+    pub delta: f64,
+    pub ci_low: f64,
+    pub ci_high: f64,
+    pub mde: f64,
+    pub within_noise: bool,
+}
+
+/// Deterministic bootstrap 95% confidence interval for the median difference using an LCG PRNG.
+pub fn bootstrap_ci_median(before: &[f64], after: &[f64], iterations: usize) -> (f64, f64) {
+    if before.is_empty() || after.is_empty() || iterations == 0 {
+        return (0.0, 0.0);
+    }
+    let median = |vals: &mut Vec<f64>| -> f64 {
+        vals.sort_by(f64::total_cmp);
+        let n = vals.len();
+        if n.is_multiple_of(2) {
+            (vals[n / 2 - 1] + vals[n / 2]) / 2.0
+        } else {
+            vals[n / 2]
+        }
+    };
+    let mut state: u64 = 0x5EED_CAFE_BABE_1234;
+    let mut next_idx = |len: usize| -> usize {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((state >> 33) as usize) % len
+    };
+    let mut diffs = Vec::with_capacity(iterations);
+    let mut sa = Vec::with_capacity(before.len());
+    let mut sb = Vec::with_capacity(after.len());
+    for _ in 0..iterations {
+        sa.clear();
+        sb.clear();
+        for _ in 0..before.len() {
+            sa.push(before[next_idx(before.len())]);
+        }
+        for _ in 0..after.len() {
+            sb.push(after[next_idx(after.len())]);
+        }
+        diffs.push(median(&mut sb) - median(&mut sa));
+    }
+    diffs.sort_by(f64::total_cmp);
+    let lo = diffs[(diffs.len() * 25 / 1000).min(diffs.len() - 1)];
+    let hi = diffs[(diffs.len() * 975 / 1000).min(diffs.len() - 1)];
+    (lo, hi)
+}
+
+/// Evaluate whether two sets of repeated run values differ beyond measurement noise.
+pub fn evaluate_run_difference(before: &[f64], after: &[f64]) -> Option<StatisticalVerdict> {
+    if before.is_empty() || after.is_empty() {
+        return None;
+    }
+    let median = |input: &[f64]| -> f64 {
+        let mut vals = input.to_vec();
+        vals.sort_by(f64::total_cmp);
+        let n = vals.len();
+        if n.is_multiple_of(2) {
+            (vals[n / 2 - 1] + vals[n / 2]) / 2.0
+        } else {
+            vals[n / 2]
+        }
+    };
+    let before_median = median(before);
+    let after_median = median(after);
+    let delta = after_median - before_median;
+    let (ci_low, ci_high) = bootstrap_ci_median(before, after, 400);
+    let mde = (ci_high - ci_low) * 0.5;
+    let within_noise = ci_low <= 0.0 && ci_high >= 0.0;
+    Some(StatisticalVerdict {
+        before_median,
+        after_median,
+        delta,
+        ci_low,
+        ci_high,
+        mde,
+        within_noise,
+    })
+}

@@ -501,6 +501,29 @@ private val MutedInk = Color(0xff9ca7b7)
         }
 
         result?.let { data ->
+            data.optJSONObject("verdict")?.let { verdict ->
+                val summary = verdict.optString("summary_eli5")
+                if (summary.isNotBlank()) {
+                    item {
+                        Surface(
+                            color = CardSurface,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, AccentAmber),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("Verdict", color = AccentAmber, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                Text(summary, color = Color.White, fontSize = 13.sp)
+                                val topHyp = verdict.optJSONArray("hypotheses")?.optJSONObject(0)
+                                val action = topHyp?.optJSONArray("actions")?.optString(0).orEmpty()
+                                if (action.isNotBlank()) {
+                                    Text(action, color = MutedInk, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             if (data.has("before")) item { ComparisonTable(data, tr) }
             item { AnalysisCharts(data, tr) }
             val md = data.optString("markdown")

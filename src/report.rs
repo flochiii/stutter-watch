@@ -511,6 +511,79 @@ fn render(a: &Analysis, start: u64, end: u64, language: &str) -> String {
     out
 }
 
+/// Render a report markdown body into a template flavor (`personal`, `discord`, `support`, `studio`).
+pub fn render_template(template: &str, markdown: &str) -> String {
+    match template {
+        "discord" => {
+            let trimmed: String = markdown.lines().take(28).collect::<Vec<_>>().join("\n");
+            format!("**Stutter Watch Summary**\n```md\n{trimmed}\n```\n")
+        }
+        "support" => {
+            format!(
+                "# Technical Support Report\n\n> Generated locally by Stutter Watch with privacy redaction.\n\n{markdown}\n"
+            )
+        }
+        "studio" => {
+            format!(
+                "# Developer / Studio Performance Report\n\n> Deterministic local capture; verify methodology before comparing across hardware.\n\n{markdown}\n"
+            )
+        }
+        _ => markdown.to_owned(),
+    }
+}
+
+/// Render a self-contained single-file interactive HTML report (no external assets or server).
+pub fn render_html_report(capture_id: &str, markdown: &str, data: &serde_json::Value) -> String {
+    let esc = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+    };
+    let verdict_summary = data
+        .pointer("/verdict/summary_eli5")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("See detailed metrics below.");
+    let json_pretty = serde_json::to_string_pretty(data).unwrap_or_else(|_| "{}".into());
+    format!(
+        r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Stutter Watch Report — {title}</title>
+<style>
+  :root {{ color-scheme: dark; }}
+  body {{ font-family: system-ui, -apple-system, sans-serif; background:#0f1115; color:#e6e8ec; margin:0; padding:24px; line-height:1.5; }}
+  .card {{ max-width:960px; margin:0 auto 16px; background:#171a21; border:1px solid #2a2f3a; border-radius:10px; padding:18px 20px; }}
+  .verdict {{ border-left:4px solid #f59e0b; }}
+  pre {{ background:#0b0d11; padding:12px; border-radius:8px; overflow:auto; max-height:420px; font-size:12px; }}
+  button {{ background:#2563eb; color:#fff; border:none; border-radius:6px; padding:6px 12px; cursor:pointer; }}
+</style>
+</head>
+<body>
+  <div class="card verdict">
+    <h1 style="margin:0 0 8px">Stutter Watch — {title}</h1>
+    <p style="margin:0"><strong>Verdict:</strong> {verdict}</p>
+  </div>
+  <div class="card">
+    <h2 style="margin-top:0">Summary</h2>
+    <pre>{md}</pre>
+  </div>
+  <div class="card">
+    <h2 style="margin-top:0">Raw JSON Evidence <button onclick="const p=document.getElementById('raw');p.hidden=!p.hidden;">Toggle</button></h2>
+    <pre id="raw" hidden>{json}</pre>
+  </div>
+</body>
+</html>
+"#,
+        title = esc(capture_id),
+        verdict = esc(verdict_summary),
+        md = esc(markdown),
+        json = esc(&json_pretty)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

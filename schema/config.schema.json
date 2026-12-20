@@ -84,6 +84,7 @@
         "window_response": { "type": "boolean", "default": false }
       }
     },
+    "UpdateChannel": { "type": "string", "enum": ["stable", "beta"] },
     "Updates": {
       "type": "object",
       "additionalProperties": false,
@@ -91,7 +92,33 @@
         "auto_check": { "type": "boolean", "default": true },
         "check_interval_hours": { "type": "integer", "minimum": 1, "maximum": 720, "default": 12 },
         "last_checked_epoch_s": { "type": "integer", "minimum": 0, "maximum": 18446744073709551615, "default": 0 },
-        "dismissed_version": { "type": "string", "default": "" }
+        "dismissed_version": { "type": "string", "default": "" },
+        "channel": { "$ref": "#/$defs/UpdateChannel", "default": "stable" }
+      }
+    },
+    "McpScopes": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "read": { "type": "boolean", "default": true },
+        "additive": { "type": "boolean", "default": false },
+        "configure": { "type": "boolean", "default": false },
+        "destructive": { "type": "boolean", "default": false }
+      }
+    },
+    "McpConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean", "default": false },
+        "allow_stdio": { "type": "boolean", "default": true },
+        "allow_http": { "type": "boolean", "default": false },
+        "http_port": { "type": "integer", "minimum": 1024, "maximum": 65535, "default": 47821 },
+        "bearer_token": { "type": "string", "maxLength": 256, "default": "" },
+        "scopes": { "$ref": "#/$defs/McpScopes", "default": { "read": true, "additive": false, "configure": false, "destructive": false } },
+        "redact_private": { "type": "boolean", "default": true },
+        "audit_log": { "type": "boolean", "default": true },
+        "import_allowlist": { "type": "array", "maxItems": 32, "items": { "type": "string" }, "default": [] }
       }
     },
     "HudGraphConfig": {
@@ -156,7 +183,8 @@
         "history": { "$ref": "#/$defs/History", "default": { "mode": "lossless", "ordinary_budget_bytes": 500000000, "retention_hours": 24, "summary_seconds": 5, "reserve_free_bytes": 256000000 } },
         "privacy": { "$ref": "#/$defs/Privacy", "default": { "window_titles": false } },
         "tray_display": { "$ref": "#/$defs/TrayDisplay", "default": { "status": true, "cpu": true, "memory": true, "gpu": false, "disk_latency": false, "dpc": false, "window_response": false } },
-        "updates": { "$ref": "#/$defs/Updates", "default": { "auto_check": true, "check_interval_hours": 12, "last_checked_epoch_s": 0, "dismissed_version": "" } },
+        "updates": { "$ref": "#/$defs/Updates", "default": { "auto_check": true, "check_interval_hours": 12, "last_checked_epoch_s": 0, "dismissed_version": "", "channel": "stable" } },
+        "mcp": { "$ref": "#/$defs/McpConfig", "default": { "enabled": false, "allow_stdio": true, "allow_http": false, "http_port": 47821, "bearer_token": "", "scopes": { "read": true, "additive": false, "configure": false, "destructive": false }, "redact_private": true, "audit_log": true, "import_allowlist": [] } },
         "game_profiles": { "type": "object", "maxProperties": 256, "propertyNames": { "minLength": 1, "maxLength": 128 }, "additionalProperties": { "$ref": "#/$defs/GameProfile" }, "default": {} },
         "hud": { "$ref": "#/$defs/HudConfig", "default": { "enabled": false, "hotkey": "Ctrl+Shift+F11", "auto_show_in_game": false, "corner": "top_left", "layout": "stacked_graph", "opacity_pct": 85, "font_size": 11, "scale_pct": 100, "accent": "rtss_orange", "text_outline": true, "margin_x": 14, "margin_y": 14, "graph_width": 220, "graph_height": 42, "show_fps": true, "show_low_1pct": true, "show_frame_ms": true, "show_frametime_graph": true, "show_fps_graph": true, "show_cpu": true, "show_gpu": true, "show_gpu_temp": true, "show_gpu_clock": false, "show_gpu_power": false, "show_vram": false, "show_ram": true, "show_dpc_delay": false, "graphs": [{ "id": "g1", "style": "line", "metrics": ["frametime_ms"] }, { "id": "g2", "style": "line", "metrics": ["fps"] }] } },
         "language": { "type": "string", "enum": ["uk", "en", "pl", "de", "fr", "es", "pt", "ru", "zh", "ja"], "default": "en" },

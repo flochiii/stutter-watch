@@ -73,3 +73,56 @@ fn record(name: &str, error: Option<&str>) {
         }
     }
 }
+
+/// Crash-loop breaker state stored alongside config as `<config>.crash-loop.json`.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct CrashLoopState {
+    consecutive_failures: u32,
+    last_ts_ms: u64,
+}
+
+fn crash_loop_path(config: &Path) -> PathBuf {
+    let mut name = config.file_name().unwrap_or_default().to_os_string();
+    name.push(".crash-loop.json");
+    config.with_file_name(name)
+}
+
+/// Record a startup attempt and return `true` if recent rapid failures suggest safe mode.
+pub fn check_and_arm_crash_breaker(config: &Path) -> bool {
+    let path = crash_loop_path(config);
+    let now = crate::model::now_ms();
+    let mut state: CrashLoopState = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    if now.saturating_sub(state.last_ts_ms) > 120_000 {
+        state.consecutive_failures = 0;
+    }
+    state.consecutive_failures = state.consecutive_failures.saturating_add(1);
+    state.last_ts_ms = now;
+    if let Ok(bytes) = serde_json::to_vec_pretty(&state) {
+        let _ = std::fs::write(&path, bytes);
+    }
+    state.consecutive_failures >= 3
+}
+
+/// Clear the crash-loop counter after a healthy run or controlled shutdown.
+pub fn clear_crash_breaker(config: &Path) {
+    let _ = std::fs::remove_file(crash_loop_path(config));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crash_breaker_triggers_on_third_consecutive_failure_and_clears() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("config.toml");
+        assert!(!check_and_arm_crash_breaker(&cfg));
+        assert!(!check_and_arm_crash_breaker(&cfg));
+        assert!(check_and_arm_crash_breaker(&cfg));
+        clear_crash_breaker(&cfg);
+        assert!(!check_and_arm_crash_breaker(&cfg));
+    }
+}

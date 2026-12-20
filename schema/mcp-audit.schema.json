@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/flochiii/stutter-watch/schema/mcp-audit.schema.json",
+  "title": "Stutter Watch MCP Audit Log Entry",
+  "description": "Append-only hash-chained audit entry recorded for MCP tool invocations.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "seq",
+    "ts_ms",
+    "client",
+    "tool",
+    "tier",
+    "outcome",
+    "duration_ms",
+    "args_summary",
+    "prev_hash",
+    "hash"
+  ],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "seq": { "type": "integer", "minimum": 1 },
+    "ts_ms": { "type": "integer", "minimum": 0 },
+    "client": { "type": "string", "maxLength": 128 },
+    "tool": { "type": "string", "maxLength": 128 },
+    "tier": { "type": "string", "enum": ["T0", "T1", "T2", "T3"] },
+    "outcome": { "type": "string", "enum": ["allowed", "denied", "rate_limited", "error", "dry_run", "disabled"] },
+    "duration_ms": { "type": "integer", "minimum": 0 },
+    "args_summary": { "type": "string", "maxLength": 512 },
+    "error": { "type": ["string", "null"], "maxLength": 512 },
+    "prev_hash": { "type": "string", "minLength": 64, "maxLength": 64 },
+    "hash": { "type": "string", "minLength": 64, "maxLength": 64 }
+  }
+}

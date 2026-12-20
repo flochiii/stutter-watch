@@ -342,6 +342,80 @@ impl App {
                     ui.label(self.update_status_text(t));
                 });
                 right.add_space(12.0);
+                right.colored_label(color(design::BLUE), "AI Access (MCP)");
+                right.add_space(6.0);
+                let mut mcp_changed = false;
+                mcp_changed |= check_row(
+                    right,
+                    &mut self.config.mcp.enabled,
+                    "Enable local MCP server (disabled by default)",
+                    360.0,
+                    22.0,
+                )
+                .changed();
+                if self.config.mcp.enabled {
+                    mcp_changed |= check_row(
+                        right,
+                        &mut self.config.mcp.scopes.read,
+                        "T0: Read-only status, captures, and analysis",
+                        360.0,
+                        22.0,
+                    )
+                    .changed();
+                    mcp_changed |= check_row(
+                        right,
+                        &mut self.config.mcp.scopes.additive,
+                        "T1: Additive mark, metadata, and exports",
+                        360.0,
+                        22.0,
+                    )
+                    .changed();
+                    mcp_changed |= check_row(
+                        right,
+                        &mut self.config.mcp.scopes.configure,
+                        "T2: Config & HUD changes (dry-run default)",
+                        360.0,
+                        22.0,
+                    )
+                    .changed();
+                    mcp_changed |= check_row(
+                        right,
+                        &mut self.config.mcp.scopes.destructive,
+                        "T3: Destructive actions (confirm token required)",
+                        360.0,
+                        22.0,
+                    )
+                    .changed();
+                    mcp_changed |= check_row(
+                        right,
+                        &mut self.config.mcp.redact_private,
+                        "Redact private paths and window titles",
+                        360.0,
+                        22.0,
+                    )
+                    .changed();
+                    right.horizontal(|ui| {
+                        if ui.button("Copy MCP config").clicked() {
+                            let exe = std::env::current_exe()
+                                .unwrap_or_else(|_| std::path::PathBuf::from("stutter-watch"));
+                            let snippet = stutter_watch::mcp::format_client_config(
+                                stutter_watch::mcp::McpClient::Claude,
+                                &exe,
+                                &self.config_path,
+                            );
+                            ui.ctx().copy_text(snippet);
+                        }
+                        if ui.button("Revoke / Disable").clicked() {
+                            self.config.mcp.enabled = false;
+                            self.config.mcp.scopes = stutter_watch::config::McpScopes::default();
+                            mcp_changed = true;
+                        }
+                    });
+                }
+                if mcp_changed {
+                    self.save_updates();
+                }
+                right.add_space(12.0);
                 right.colored_label(color(design::BLUE), t.get("settings_hud"));
                 right.add_space(6.0);
                 let mut hud_changed = false;

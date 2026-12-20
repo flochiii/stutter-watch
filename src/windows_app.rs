@@ -37,6 +37,9 @@ struct Cli {
     boot_trace: bool,
     #[arg(long, global = true)]
     no_tray: bool,
+    /// Disable ETW, NVML, and HUD overlays for troubleshooting.
+    #[arg(long, global = true)]
+    safe_mode: bool,
     /// Open the native live panel on startup. Closing it leaves the recorder running.
     #[arg(long)]
     panel: bool,
@@ -45,6 +48,8 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Run the local MCP server (stdio default, opt-in loopback HTTP, or client config helper).
+    Mcp(stutter_watch::mcp::McpArgs),
     /// Analyze a finished local capture without starting recording.
     Analyze(stutter_watch::analysis_cli::AnalyzeArgs),
     /// Compare measured captures or selected time regions.
@@ -289,6 +294,32 @@ fn execute(cli: Cli, update_recovery: &stutter_watch::updater::UpdateRecoveryRep
             directory,
             receipt,
         }) => crate::maintenance::execute(&operation, &directory, &receipt),
+        Some(Command::Mcp(args)) => {
+            struct WinLiveBridge<'a>(&'a Path);
+            impl stutter_watch::control::LiveBridge for WinLiveBridge<'_> {
+                fn request(
+                    &self,
+                    op: &str,
+                    _args: &serde_json::Value,
+                ) -> Result<serde_json::Value> {
+                    match op {
+                        "show_panel" => {
+                            tray::signal(self.0, false)?;
+                            Ok(serde_json::json!({"ok": true}))
+                        }
+                        "shutdown" => {
+                            tray::signal(self.0, true)?;
+                            Ok(serde_json::json!({"shutdown": true}))
+                        }
+                        other => anyhow::bail!(
+                            "Live Windows IPC operation `{other}` requires the panel UI"
+                        ),
+                    }
+                }
+            }
+            let bridge = WinLiveBridge(&cli.config);
+            stutter_watch::mcp::run(&args, &cli.config, &bridge)
+        }
         Some(Command::Show) => tray::signal(&cli.config, false),
         Some(Command::Shutdown) => tray::signal(&cli.config, true),
         Some(Command::Status) => {
@@ -364,14 +395,28 @@ fn execute(cli: Cli, update_recovery: &stutter_watch::updater::UpdateRecoveryRep
             if cli.no_tray {
                 config.tray = false;
             }
-            run(
+            if cli.safe_mode || stutter_watch::startup::check_and_arm_crash_breaker(&cli.config) {
+                config.etw = false;
+                config.kernel_etw = false;
+                config.nvml = false;
+                config.collection.frames = false;
+                config.collection.dpc_events = false;
+                config.collection.gpu_details = false;
+                config.hud.enabled = false;
+                config.hud.auto_show_in_game = false;
+            }
+            let result = run(
                 config,
                 &cli.config,
                 cli.self_test,
                 cli.boot_trace,
                 cli.panel,
                 update_recovery,
-            )
+            );
+            if result.is_ok() {
+                stutter_watch::startup::clear_crash_breaker(&cli.config);
+            }
+            result
         }
     }
 }

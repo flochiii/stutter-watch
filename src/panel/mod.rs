@@ -180,6 +180,10 @@ pub(super) struct State {
     pub(super) updater: stutter_watch::updater::UpdateController,
     pub(super) autostart_check: HWND,
     pub(super) auto_update_check: HWND,
+    pub(super) mcp_enabled_check: HWND,
+    pub(super) mcp_additive_check: HWND,
+    pub(super) mcp_configure_check: HWND,
+    pub(super) mcp_destructive_check: HWND,
     pub(super) update_status_label: HWND,
     pub(super) banner_label: HWND,
     pub(super) banner_action: HWND,
@@ -274,6 +278,10 @@ pub fn open(shared: Arc<Mutex<Dashboard>>, sender: SyncSender<Command>) -> Resul
             updater: stutter_watch::updater::UpdateController::default(),
             autostart_check: HWND::default(),
             auto_update_check: HWND::default(),
+            mcp_enabled_check: HWND::default(),
+            mcp_additive_check: HWND::default(),
+            mcp_configure_check: HWND::default(),
+            mcp_destructive_check: HWND::default(),
             update_status_label: HWND::default(),
             banner_label: HWND::default(),
             banner_action: HWND::default(),
@@ -789,6 +797,17 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                             cfg.tray_display = display.clone();
                             cfg.language = next_lang.to_owned();
                             cfg.updates.auto_check = auto_check;
+                            cfg.mcp.enabled =
+                                send(s.mcp_enabled_check, BM_GETCHECK, WPARAM(0), LPARAM(0)).0 == 1;
+                            cfg.mcp.scopes.additive =
+                                send(s.mcp_additive_check, BM_GETCHECK, WPARAM(0), LPARAM(0)).0
+                                    == 1;
+                            cfg.mcp.scopes.configure =
+                                send(s.mcp_configure_check, BM_GETCHECK, WPARAM(0), LPARAM(0)).0
+                                    == 1;
+                            cfg.mcp.scopes.destructive =
+                                send(s.mcp_destructive_check, BM_GETCHECK, WPARAM(0), LPARAM(0)).0
+                                    == 1;
                             submit_config(hwnd, s, before, cfg);
                         }
                         621 => {
@@ -812,6 +831,27 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                         626 => {
                             s.updater.check_now();
                             update_banner_ui(hwnd, s);
+                        }
+                        671..=674 => {
+                            let before = s
+                                .shared
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .config
+                                .clone();
+                            let mut cfg = before.clone();
+                            cfg.mcp.enabled =
+                                send(s.mcp_enabled_check, BM_GETCHECK, WPARAM(0), LPARAM(0)).0 == 1;
+                            cfg.mcp.scopes.additive =
+                                send(s.mcp_additive_check, BM_GETCHECK, WPARAM(0), LPARAM(0)).0
+                                    == 1;
+                            cfg.mcp.scopes.configure =
+                                send(s.mcp_configure_check, BM_GETCHECK, WPARAM(0), LPARAM(0)).0
+                                    == 1;
+                            cfg.mcp.scopes.destructive =
+                                send(s.mcp_destructive_check, BM_GETCHECK, WPARAM(0), LPARAM(0)).0
+                                    == 1;
+                            submit_config(hwnd, s, before, cfg);
                         }
                         631..=663 => {
                             let cid = wp.0 & 0xffff;

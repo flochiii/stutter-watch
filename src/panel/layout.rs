@@ -541,6 +541,75 @@ pub(super) unsafe fn setup(hwnd: HWND, s: &mut State) {
         control(
             hwnd,
             s,
+            w!("STATIC"),
+            "AI Access (MCP)",
+            670,
+            WINDOW_STYLE(0),
+            3,
+        );
+        s.mcp_enabled_check = control(
+            hwnd,
+            s,
+            w!("BUTTON"),
+            "Enable local MCP server",
+            671,
+            WINDOW_STYLE(BS_AUTOCHECKBOX as u32) | WS_TABSTOP,
+            3,
+        );
+        send(
+            s.mcp_enabled_check,
+            BM_SETCHECK,
+            WPARAM(usize::from(config.mcp.enabled)),
+            LPARAM(0),
+        );
+        s.mcp_additive_check = control(
+            hwnd,
+            s,
+            w!("BUTTON"),
+            "T1: Mark & Export",
+            672,
+            WINDOW_STYLE(BS_AUTOCHECKBOX as u32) | WS_TABSTOP,
+            3,
+        );
+        send(
+            s.mcp_additive_check,
+            BM_SETCHECK,
+            WPARAM(usize::from(config.mcp.scopes.additive)),
+            LPARAM(0),
+        );
+        s.mcp_configure_check = control(
+            hwnd,
+            s,
+            w!("BUTTON"),
+            "T2: Config & HUD",
+            673,
+            WINDOW_STYLE(BS_AUTOCHECKBOX as u32) | WS_TABSTOP,
+            3,
+        );
+        send(
+            s.mcp_configure_check,
+            BM_SETCHECK,
+            WPARAM(usize::from(config.mcp.scopes.configure)),
+            LPARAM(0),
+        );
+        s.mcp_destructive_check = control(
+            hwnd,
+            s,
+            w!("BUTTON"),
+            "T3: Destructive",
+            674,
+            WINDOW_STYLE(BS_AUTOCHECKBOX as u32) | WS_TABSTOP,
+            3,
+        );
+        send(
+            s.mcp_destructive_check,
+            BM_SETCHECK,
+            WPARAM(usize::from(config.mcp.scopes.destructive)),
+            LPARAM(0),
+        );
+        control(
+            hwnd,
+            s,
             w!("BUTTON"),
             labels.get("updates_check_now"),
             626,
@@ -1181,6 +1250,11 @@ pub(super) unsafe fn layout(hwnd: HWND, s: &mut State) {
                     (settings_x + col * 145, 514 + b + row * 22, 140, 20)
                 }
                 656 => (settings_x, 604 + b, 230, 28),
+                670 => (settings_x, 642 + b, (width - settings_x - 18).max(200), 20),
+                671 => (settings_x, 664 + b, 230, 22),
+                672 => (settings_x, 688 + b, 150, 22),
+                673 => (settings_x + 155, 688 + b, 150, 22),
+                674 => (settings_x + 310, 688 + b, 150, 22),
                 400..=407 => legend_geometry(s, id - 400, width, height),
                 _ => (0, 0, 0, 0),
             };

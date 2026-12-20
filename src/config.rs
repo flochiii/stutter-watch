@@ -16,6 +16,7 @@ pub struct Config {
     pub privacy: Privacy,
     pub tray_display: TrayDisplay,
     pub updates: Updates,
+    pub mcp: McpConfig,
     #[serde(default)]
     pub game_profiles: BTreeMap<String, crate::game_profile::GameProfile>,
     pub hud: HudConfig,
@@ -61,6 +62,7 @@ impl Default for Config {
             privacy: Privacy::default(),
             tray_display: TrayDisplay::default(),
             updates: Updates::default(),
+            mcp: McpConfig::default(),
             game_profiles: BTreeMap::new(),
             hud: HudConfig::default(),
             language: "en".into(),
@@ -120,6 +122,14 @@ impl Default for Linux {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateChannel {
+    #[default]
+    Stable,
+    Beta,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Updates {
@@ -127,6 +137,7 @@ pub struct Updates {
     pub check_interval_hours: u64,
     pub last_checked_epoch_s: u64,
     pub dismissed_version: String,
+    pub channel: UpdateChannel,
 }
 impl Default for Updates {
     fn default() -> Self {
@@ -135,6 +146,56 @@ impl Default for Updates {
             check_interval_hours: 12,
             last_checked_epoch_s: 0,
             dismissed_version: String::new(),
+            channel: UpdateChannel::Stable,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct McpScopes {
+    pub read: bool,
+    pub additive: bool,
+    pub configure: bool,
+    pub destructive: bool,
+}
+impl Default for McpScopes {
+    fn default() -> Self {
+        Self {
+            read: true,
+            additive: false,
+            configure: false,
+            destructive: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct McpConfig {
+    /// Disabled by default; users explicitly enable MCP in Settings -> AI Access.
+    pub enabled: bool,
+    pub allow_stdio: bool,
+    pub allow_http: bool,
+    pub http_port: u16,
+    pub bearer_token: String,
+    pub scopes: McpScopes,
+    pub redact_private: bool,
+    pub audit_log: bool,
+    pub import_allowlist: Vec<PathBuf>,
+}
+impl Default for McpConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            allow_stdio: true,
+            allow_http: false,
+            http_port: 47821,
+            bearer_token: String::new(),
+            scopes: McpScopes::default(),
+            redact_private: true,
+            audit_log: true,
+            import_allowlist: Vec::new(),
         }
     }
 }
@@ -379,6 +440,22 @@ impl Config {
         ensure!(
             (1..=720).contains(&self.updates.check_interval_hours),
             "updates.check_interval_hours must be 1..720"
+        );
+        ensure!(
+            self.mcp.http_port >= 1024,
+            "mcp.http_port must be 1024..65535"
+        );
+        ensure!(
+            self.mcp.bearer_token.len() <= 256,
+            "mcp.bearer_token must be at most 256 bytes"
+        );
+        ensure!(
+            !self.mcp.allow_http || self.mcp.bearer_token.len() >= 16,
+            "mcp.bearer_token must be at least 16 characters when mcp.allow_http is enabled"
+        );
+        ensure!(
+            self.mcp.import_allowlist.len() <= 32,
+            "mcp.import_allowlist may contain at most 32 paths"
         );
         ensure!(
             self.hud.opacity_pct <= 100,
