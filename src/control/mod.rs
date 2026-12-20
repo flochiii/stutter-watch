@@ -70,6 +70,25 @@ impl ControlEngine {
         config: &Config,
         bridge: &dyn LiveBridge,
     ) -> Result<CallResult> {
+        self.call_with_elevation(
+            client,
+            tool_name,
+            args,
+            config,
+            bridge,
+            policy::current_process_is_elevated(),
+        )
+    }
+
+    pub fn call_with_elevation(
+        &self,
+        client: &str,
+        tool_name: &str,
+        args: &Value,
+        config: &Config,
+        bridge: &dyn LiveBridge,
+        is_elevated: bool,
+    ) -> Result<CallResult> {
         let start = Instant::now();
         let def =
             registry::find(tool_name).with_context(|| format!("Unknown MCP tool: {tool_name}"))?;
@@ -98,9 +117,7 @@ impl ControlEngine {
             audit_record(AuditOutcome::Denied, Some(e.to_string()));
             return Err(e);
         }
-        if let Err(e) =
-            policy::check_elevation_guard(def.tier, policy::current_process_is_elevated())
-        {
+        if let Err(e) = policy::check_elevation_guard(def.tier, is_elevated) {
             audit_record(AuditOutcome::Denied, Some(e.to_string()));
             return Err(e);
         }

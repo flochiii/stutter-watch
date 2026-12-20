@@ -401,7 +401,7 @@ impl App {
                             let snippet = stutter_watch::mcp::format_client_config(
                                 stutter_watch::mcp::McpClient::Claude,
                                 &exe,
-                                &self.config_path,
+                                &self.path,
                             );
                             ui.ctx().copy_text(snippet);
                         }

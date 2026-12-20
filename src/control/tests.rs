@@ -68,24 +68,26 @@ fn config_patch_refuses_self_modifying_mcp_block_and_respects_dry_run() {
 
     let engine = ControlEngine::new(cfg_path.clone(), dir.path().to_path_buf());
     let dry = engine
-        .call(
+        .call_with_elevation(
             "test-client",
             "config.patch",
             &json!({"patch": {"sample_ms": 250}}),
             &cfg,
             &NoLiveBridge,
+            false,
         )
         .unwrap();
     assert!(dry.dry_run);
     assert_eq!(dry.data["applied"], json!(false));
 
     let err = engine
-        .call(
+        .call_with_elevation(
             "test-client",
             "config.patch",
             &json!({"patch": {"mcp": {"enabled": true}}, "dryRun": false}),
             &cfg,
             &NoLiveBridge,
+            false,
         )
         .unwrap_err();
     assert!(err.to_string().contains("mcp"));
