@@ -320,5 +320,14 @@
   "windowed_no_fullscreen_signal": "Windowed; no fullscreen signal",
   "foreground_source_unavailable": "Foreground-app source unavailable",
   "foreground_source_partial": "Foreground-app source is partial",
-  "program_identity_unknown": "Program identity unknown"
+  "program_identity_unknown": "Program identity unknown",
+  "mcp_heading": "AI Access (MCP)",
+  "mcp_enable": "Enable local MCP server",
+  "mcp_t1": "T1: Mark & Export",
+  "mcp_t2": "T2: Config & HUD",
+  "mcp_t3": "T3: Destructive",
+  "mcp_t1_tip": "T1 (Additive): create manual marks, update capture metadata/regions, import CSVs, export reports/cards, and open the panel. Never deletes data or edits config.",
+  "mcp_t2_tip": "T2 (Configure): patch configuration, privacy, HUD, and autostart settings. Uses dryRun=true by default and refuses elevated contexts.",
+  "mcp_t3_tip": "T3 (Destructive): delete captures, prune exports, compress history, or shut down the recorder. Requires dryRun=false and an explicit confirm token.",
+  "defender_tip": "Defender tip: excluding '{path}' can reduce scan I/O spikes."
 }

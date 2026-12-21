@@ -419,7 +419,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                     let info = &mut *(lp.0 as *mut MINMAXINFO);
                     info.ptMinTrackSize = POINT {
                         x: 940 * s.dpi / 96,
-                        y: 780 * s.dpi / 96,
+                        y: 860 * s.dpi / 96,
                     };
                     return LRESULT(0);
                 }

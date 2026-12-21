@@ -320,5 +320,14 @@
   "windowed_no_fullscreen_signal": "Modo ventana; sin señal de pantalla completa",
   "foreground_source_unavailable": "Fuente de ventana activa no disponible",
   "foreground_source_partial": "Datos de ventana activa parciales",
-  "program_identity_unknown": "Identidad del programa desconocida"
+  "program_identity_unknown": "Identidad del programa desconocida",
+  "mcp_heading": "Acceso IA (MCP)",
+  "mcp_enable": "Activar servidor MCP local",
+  "mcp_t1": "T1: Marcar y exportar",
+  "mcp_t2": "T2: Config y HUD",
+  "mcp_t3": "T3: Destructivo",
+  "mcp_t1_tip": "T1 (Aditivo): crear marcas manuales, actualizar metadatos/regiones, importar CSV, exportar informes y abrir el panel.",
+  "mcp_t2_tip": "T2 (Configuración): modificar configuración, privacidad, HUD e inicio automático. Usa dryRun=true por defecto.",
+  "mcp_t3_tip": "T3 (Destructivo): eliminar capturas, limpiar exportaciones, comprimir historial o detener el grabador. Requiere dryRun=false y token confirm.",
+  "defender_tip": "Consejo Defender: excluir «{path}» puede reducir picos de E/S por escaneo."
 }

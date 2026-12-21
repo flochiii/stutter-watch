@@ -320,5 +320,14 @@
   "windowed_no_fullscreen_signal": "Mode fenêtré ; aucun signal plein écran",
   "foreground_source_unavailable": "Source de la fenêtre au premier plan indisponible",
   "foreground_source_partial": "Données de la fenêtre au premier plan partielles",
-  "program_identity_unknown": "Identité du programme inconnue"
+  "program_identity_unknown": "Identité du programme inconnue",
+  "mcp_heading": "Accès IA (MCP)",
+  "mcp_enable": "Activer le serveur MCP local",
+  "mcp_t1": "T1 : Marquer et exporter",
+  "mcp_t2": "T2 : Config et HUD",
+  "mcp_t3": "T3 : Destructif",
+  "mcp_t1_tip": "T1 (Additif) : créer des repères manuels, mettre à jour métadonnées/régions, importer CSV, exporter des rapports et ouvrir le panneau.",
+  "mcp_t2_tip": "T2 (Configuration) : modifier configuration, confidentialité, HUD et démarrage auto. dryRun=true par défaut.",
+  "mcp_t3_tip": "T3 (Destructif) : supprimer des captures, purger les exports, compresser l’historique ou arrêter l’enregistreur. Requiert dryRun=false et un jeton confirm.",
+  "defender_tip": "Astuce Defender : exclure « {path} » peut réduire les pics d’E/S liés au scan."
 }

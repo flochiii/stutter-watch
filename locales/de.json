@@ -320,5 +320,14 @@
   "windowed_no_fullscreen_signal": "Fenstermodus; kein Vollbildsignal",
   "foreground_source_unavailable": "Quelle des Vordergrundfensters nicht verfügbar",
   "foreground_source_partial": "Daten zum Vordergrundfenster sind unvollständig",
-  "program_identity_unknown": "Programmidentität unbekannt"
+  "program_identity_unknown": "Programmidentität unbekannt",
+  "mcp_heading": "KI-Zugriff (MCP)",
+  "mcp_enable": "Lokalen MCP-Server aktivieren",
+  "mcp_t1": "T1: Markieren & Export",
+  "mcp_t2": "T2: Konfig & HUD",
+  "mcp_t3": "T3: Destruktiv",
+  "mcp_t1_tip": "T1 (Additiv): manuelle Marken setzen, Metadaten/Regionen aktualisieren, CSV importieren, Berichte exportieren und Panel öffnen.",
+  "mcp_t2_tip": "T2 (Konfiguration): Konfiguration, Datenschutz, HUD und Autostart ändern. Standardmäßig dryRun=true; mit Admin-Rechten gesperrt.",
+  "mcp_t3_tip": "T3 (Destruktiv): Aufnahmen löschen, Exporte bereinigen, Verlauf komprimieren oder Recorder stoppen. Erfordert dryRun=false und confirm-Token.",
+  "defender_tip": "Defender-Tipp: Ausschluss von „{path}“ kann Scan-I/O-Spitzen reduzieren."
 }

@@ -320,5 +320,14 @@
   "windowed_no_fullscreen_signal": "Tryb okienkowy; brak sygnału pełnego ekranu",
   "foreground_source_unavailable": "Źródło aktywnego okna niedostępne",
   "foreground_source_partial": "Dane o aktywnym oknie są niepełne",
-  "program_identity_unknown": "Nieznana tożsamość programu"
+  "program_identity_unknown": "Nieznana tożsamość programu",
+  "mcp_heading": "Dostęp AI (MCP)",
+  "mcp_enable": "Włącz lokalny serwer MCP",
+  "mcp_t1": "T1: Znaczniki i eksport",
+  "mcp_t2": "T2: Konfig. i HUD",
+  "mcp_t3": "T3: Usuwanie",
+  "mcp_t1_tip": "T1 (Dodawanie): ręczne znaczniki, aktualizacja metadanych/regionów, import CSV, eksport raportów i otwieranie panelu.",
+  "mcp_t2_tip": "T2 (Konfiguracja): zmiana ustawień, prywatności, HUD i autostartu. Domyślnie dryRun=true.",
+  "mcp_t3_tip": "T3 (Destrukcyjne): usuwanie nagrań, czyszczenie eksportów, kompresja historii lub zatrzymanie rejestratora. Wymaga dryRun=false i tokenu confirm.",
+  "defender_tip": "Wskazówka Defender: wykluczenie „{path}” może ograniczyć skoki I/O skanera."
 }

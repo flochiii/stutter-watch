@@ -542,7 +542,7 @@ pub(super) unsafe fn setup(hwnd: HWND, s: &mut State) {
             hwnd,
             s,
             w!("STATIC"),
-            "AI Access (MCP)",
+            labels.get("mcp_heading"),
             670,
             WINDOW_STYLE(0),
             3,
@@ -551,7 +551,7 @@ pub(super) unsafe fn setup(hwnd: HWND, s: &mut State) {
             hwnd,
             s,
             w!("BUTTON"),
-            "Enable local MCP server",
+            labels.get("mcp_enable"),
             671,
             WINDOW_STYLE(BS_AUTOCHECKBOX as u32) | WS_TABSTOP,
             3,
@@ -566,7 +566,7 @@ pub(super) unsafe fn setup(hwnd: HWND, s: &mut State) {
             hwnd,
             s,
             w!("BUTTON"),
-            "T1: Mark & Export",
+            labels.get("mcp_t1"),
             672,
             WINDOW_STYLE(BS_AUTOCHECKBOX as u32) | WS_TABSTOP,
             3,
@@ -581,7 +581,7 @@ pub(super) unsafe fn setup(hwnd: HWND, s: &mut State) {
             hwnd,
             s,
             w!("BUTTON"),
-            "T2: Config & HUD",
+            labels.get("mcp_t2"),
             673,
             WINDOW_STYLE(BS_AUTOCHECKBOX as u32) | WS_TABSTOP,
             3,
@@ -596,7 +596,7 @@ pub(super) unsafe fn setup(hwnd: HWND, s: &mut State) {
             hwnd,
             s,
             w!("BUTTON"),
-            "T3: Destructive",
+            labels.get("mcp_t3"),
             674,
             WINDOW_STYLE(BS_AUTOCHECKBOX as u32) | WS_TABSTOP,
             3,
@@ -607,23 +607,11 @@ pub(super) unsafe fn setup(hwnd: HWND, s: &mut State) {
             WPARAM(usize::from(config.mcp.scopes.destructive)),
             LPARAM(0),
         );
-        for (idx, (id, tip)) in [
-            (
-                675usize,
-                "T1 (Additive): create manual marks, update capture metadata/regions, import CSVs, export reports/cards, and open the panel. Never deletes data or edits config.",
-            ),
-            (
-                676usize,
-                "T2 (Configure): patch configuration, privacy, HUD, and autostart settings. Uses dryRun=true by default and refuses elevated contexts.",
-            ),
-            (
-                677usize,
-                "T3 (Destructive): delete captures, prune exports, compress history, or shut down the recorder. Requires dryRun=false and an explicit confirm token.",
-            ),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        for (id, tip) in [
+            (675usize, labels.get("mcp_t1_tip")),
+            (676usize, labels.get("mcp_t2_tip")),
+            (677usize, labels.get("mcp_t3_tip")),
+        ] {
             let help = control(
                 hwnd,
                 s,
@@ -643,7 +631,6 @@ pub(super) unsafe fn setup(hwnd: HWND, s: &mut State) {
                 lpszText: PWSTR(s.help_texts[text_idx].as_mut_ptr()),
                 ..Default::default()
             };
-            let _ = idx;
             send(
                 s.tooltip,
                 TTM_ADDTOOLW,
@@ -655,9 +642,9 @@ pub(super) unsafe fn setup(hwnd: HWND, s: &mut State) {
             hwnd,
             s,
             w!("STATIC"),
-            &format!(
-                "Defender tip: excluding '{}' can reduce scan I/O spikes.",
-                config.logs_dir.display()
+            &labels.format(
+                "defender_tip",
+                &[("path", config.logs_dir.display().to_string())],
             ),
             678,
             WINDOW_STYLE(0),
@@ -956,7 +943,7 @@ pub(super) unsafe fn setup(hwnd: HWND, s: &mut State) {
     }
 }
 pub(super) fn banner_offset(s: &State) -> i32 {
-    if s.updater.banner_visible() { 40 } else { 0 }
+    if s.updater.banner_visible() { 46 } else { 0 }
 }
 pub(super) fn plot_geometry(s: &State, width: i32, height: i32) -> (f32, f32, f32) {
     let top = (if s.page == 2 {
@@ -1147,9 +1134,9 @@ pub(super) unsafe fn layout(hwnd: HWND, s: &mut State) {
                     crate::design::NAV_HEIGHT,
                 ),
                 31 => (18, height - 38, width - 36, 24),
-                700 => (18, 64, (width - 296).max(160), 24),
-                701 => (width - 266, 58, 126, 30),
-                702 => (width - 132, 58, 114, 30),
+                700 => (18, 74, (width - 296).max(160), 24),
+                701 => (width - 266, 70, 126, 30),
+                702 => (width - 132, 70, 114, 30),
                 40 => (18, 76 + b, width - 36, 24),
                 100..=113 => {
                     let i = id - 100;
@@ -1305,16 +1292,16 @@ pub(super) unsafe fn layout(hwnd: HWND, s: &mut State) {
                     let row = i / 3;
                     (settings_x + col * 145, 514 + b + row * 22, 140, 20)
                 }
-                656 => (settings_x, 604 + b, 230, 28),
-                670 => (settings_x, 642 + b, (width - settings_x - 18).max(200), 20),
-                671 => (settings_x, 664 + b, 230, 22),
-                672 => (settings_x, 688 + b, 130, 22),
-                675 => (settings_x + 132, 690 + b, 18, 18),
-                673 => (settings_x + 155, 688 + b, 130, 22),
-                676 => (settings_x + 287, 690 + b, 18, 18),
-                674 => (settings_x + 310, 688 + b, 130, 22),
-                677 => (settings_x + 442, 690 + b, 18, 18),
-                678 => (settings_x, 712 + b, (width - settings_x - 18).max(200), 20),
+                656 => (settings_x, 584 + b, 230, 28),
+                670 => (settings_x, 620 + b, (width - settings_x - 18).max(200), 20),
+                671 => (settings_x, 642 + b, (width - settings_x - 18).max(230), 22),
+                672 => (settings_x, 666 + b, 134, 22),
+                675 => (settings_x + 136, 668 + b, 18, 18),
+                673 => (settings_x + 162, 666 + b, 134, 22),
+                676 => (settings_x + 298, 668 + b, 18, 18),
+                674 => (settings_x + 324, 666 + b, 114, 22),
+                677 => (settings_x + 440, 668 + b, 18, 18),
+                678 => (settings_x, 692 + b, (width - settings_x - 18).max(200), 38),
                 400..=407 => legend_geometry(s, id - 400, width, height),
                 _ => (0, 0, 0, 0),
             };

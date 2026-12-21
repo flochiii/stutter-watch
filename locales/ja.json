@@ -320,5 +320,14 @@
   "windowed_no_fullscreen_signal": "ウィンドウ表示。全画面表示の信号なし",
   "foreground_source_unavailable": "前面ウィンドウの情報は利用できません",
   "foreground_source_partial": "前面ウィンドウの情報が不完全です",
-  "program_identity_unknown": "プログラムを特定できません"
+  "program_identity_unknown": "プログラムを特定できません",
+  "mcp_heading": "AI アクセス (MCP)",
+  "mcp_enable": "ローカル MCP サーバーを有効化",
+  "mcp_t1": "T1: マークとエクスポート",
+  "mcp_t2": "T2: 設定と HUD",
+  "mcp_t3": "T3: 破壊的操作",
+  "mcp_t1_tip": "T1（追加）：手動マーク作成、メタデータ/領域更新、CSV インポート、レポート出力、パネル表示。削除や設定変更は行いません。",
+  "mcp_t2_tip": "T2（設定）：設定、プライバシー、HUD、自動起動を変更。既定は dryRun=true で管理者権限下では拒否されます。",
+  "mcp_t3_tip": "T3（破壊的）：キャプチャ削除、エクスポート整理、履歴圧縮、レコーダー停止。dryRun=false と確認トークンが必須です。",
+  "defender_tip": "Defender ヒント：「{path}」を除外するとスキャンによる I/O スパイクを抑えられます。"
 }

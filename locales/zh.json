@@ -320,5 +320,14 @@
   "windowed_no_fullscreen_signal": "窗口模式；没有全屏信号",
   "foreground_source_unavailable": "前台窗口数据源不可用",
   "foreground_source_partial": "前台窗口数据不完整",
-  "program_identity_unknown": "程序身份未知"
+  "program_identity_unknown": "程序身份未知",
+  "mcp_heading": "AI 访问 (MCP)",
+  "mcp_enable": "启用本地 MCP 服务器",
+  "mcp_t1": "T1：标记与导出",
+  "mcp_t2": "T2：配置与 HUD",
+  "mcp_t3": "T3：破坏性操作",
+  "mcp_t1_tip": "T1（追加）：创建手动标记、更新元数据/区域、导入 CSV、导出报告/卡片以及打开面板。不会删除数据或修改配置。",
+  "mcp_t2_tip": "T2（配置）：修改配置、隐私、HUD 和开机启动。默认 dryRun=true，且拒绝管理员权限上下文。",
+  "mcp_t3_tip": "T3（破坏性）：删除记录、清理导出、压缩历史或停止记录器。需要 dryRun=false 和确认令牌。",
+  "defender_tip": "Defender 提示：排除“{path}”可减少扫描引起的 I/O 波动。"
 }
