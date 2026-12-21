@@ -161,6 +161,171 @@ pub fn runtime_status(config: &Config) -> Result<serde_json::Value> {
     )
 }
 
+/// Return up to `limit` most recent recorded incidents from disk (`incidents/` and `protected/`).
+pub fn recent_incidents(config: &Config, limit: usize) -> Result<Vec<serde_json::Value>> {
+    let mut files = managed_files(&config.logs_dir)?;
+    files.retain(|(p, _, _)| {
+        p.extension().is_some_and(|e| e == "lz4")
+            && p.parent()
+                .and_then(|d| d.file_name())
+                .is_some_and(|n| n == "incidents" || n == "protected")
+    });
+    files.sort_by_key(|(_, m, _)| std::cmp::Reverse(*m));
+    let mut out = Vec::new();
+    for (path, _, _) in files.into_iter().take(limit) {
+        let mut header: Option<Incident> = None;
+        let _ = read_records(&path, |record| {
+            if header.is_none()
+                && let Record::Incident(inc) = record
+            {
+                header = Some(inc);
+            }
+        });
+        if let Some(inc) = header {
+            let triggers: Vec<String> = inc.triggers.iter().map(|t| t.reason.clone()).collect();
+            let ts_ms = inc
+                .triggers
+                .first()
+                .map(|t| t.ts_ms)
+                .unwrap_or(inc.start_ms);
+            out.push(serde_json::json!({
+                "id": inc.id,
+                "ts_ms": ts_ms,
+                "start_ms": inc.start_ms,
+                "end_ms": inc.end_ms,
+                "complete": inc.complete,
+                "protected": inc.protected,
+                "triggers": triggers,
+            }));
+        }
+    }
+    Ok(out)
+}
+
+/// Return a bounded recent telemetry time series for the last `minutes`.
+pub fn recent_series(config: &Config, minutes: u64) -> Result<serde_json::Value> {
+    let end = now_ms();
+    let start = end.saturating_sub(minutes.saturating_mul(60_000));
+    let mut raw = Vec::new();
+    let mut files = managed_files(&config.logs_dir)?;
+    files.retain(|(p, _, _)| {
+        p.parent() == Some(config.logs_dir.as_path()) && p.extension().is_some_and(|e| e == "lz4")
+    });
+    files.sort_by_key(|(_, m, _)| std::cmp::Reverse(*m));
+    for (path, _, _) in files.into_iter().take(48) {
+        let _ = read_records(&path, |record| {
+            if let Record::Sample(s) = record
+                && s.ts_ms >= start
+                && s.ts_ms <= end
+            {
+                let ram_pct = if s.memory.total_bytes > 0 {
+                    Some(
+                        (s.memory.used_bytes as f64 * 100.0 / s.memory.total_bytes as f64 * 10.0)
+                            .round()
+                            / 10.0,
+                    )
+                } else {
+                    None
+                };
+                let disk_latency_ms = s
+                    .disk
+                    .devices
+                    .iter()
+                    .filter_map(|d| match (d.read_latency_ms, d.write_latency_ms) {
+                        (Some(r), Some(w)) => Some(r.max(w)),
+                        (Some(r), None) => Some(r),
+                        (None, Some(w)) => Some(w),
+                        (None, None) => None,
+                    })
+                    .reduce(f64::max);
+                let disk_queue = s
+                    .disk
+                    .devices
+                    .iter()
+                    .filter_map(|d| d.queue)
+                    .reduce(f64::max);
+                let gpu_pct = s
+                    .gpu
+                    .adapters
+                    .iter()
+                    .filter_map(|a| a.usage_pct)
+                    .reduce(f64::max);
+                raw.push(serde_json::json!({
+                    "ts_ms": s.ts_ms,
+                    "cpu_pct": s.cpu.usage_pct,
+                    "ram_pct": ram_pct,
+                    "gpu_pct": gpu_pct,
+                    "disk_latency_ms": disk_latency_ms,
+                    "disk_queue": disk_queue,
+                    "dpc_pct": s.dpc.time_pct,
+                    "frame_ms": s.frames.max_frame_time_ms.or(s.frames.frame_time_ms),
+                }));
+            }
+        });
+    }
+    raw.sort_by_key(|p| p.get("ts_ms").and_then(|v| v.as_u64()).unwrap_or(0));
+    const MAX_POINTS: usize = 120;
+    let total = raw.len();
+    let points: Vec<serde_json::Value> = if total > MAX_POINTS {
+        let step = (total as f64 / MAX_POINTS as f64).ceil() as usize;
+        raw.into_iter()
+            .step_by(step.max(1))
+            .take(MAX_POINTS)
+            .collect()
+    } else {
+        raw
+    };
+    Ok(serde_json::json!({
+        "minutes": minutes,
+        "start_ms": start,
+        "end_ms": end,
+        "sample_count": total,
+        "points": points,
+    }))
+}
+
+/// Generate a structured JSON summary matching `report --hours N`.
+pub fn report_summary_json(
+    config: &Config,
+    hours: u64,
+    language: &str,
+) -> Result<serde_json::Value> {
+    let hours = hours.clamp(1, 24 * 365);
+    let end_ms = now_ms();
+    let start_ms = end_ms.saturating_sub(hours * 3_600_000);
+    let mut analysis = Analysis::default();
+    for path in segments_for_range(&config.logs_dir, start_ms, end_ms)? {
+        analyze_file(&path, start_ms, end_ms, config, &mut analysis)?;
+    }
+    let recent: Vec<serde_json::Value> = analysis
+        .timeline
+        .iter()
+        .rev()
+        .take(20)
+        .map(|(ts, summary)| serde_json::json!({"ts_ms": ts, "summary": summary}))
+        .collect();
+    let mut warnings: Vec<String> = analysis.warnings.iter().cloned().collect();
+    warnings.sort();
+    Ok(serde_json::json!({
+        "hours": hours,
+        "start_ms": start_ms,
+        "end_ms": end_ms,
+        "language": language,
+        "incidents": analysis.incidents,
+        "manual": analysis.manual,
+        "tests": analysis.tests,
+        "incomplete": analysis.incomplete,
+        "malformed": analysis.malformed,
+        "samples": analysis.samples,
+        "reasons": analysis.reasons,
+        "suspects": analysis.suspects,
+        "correlations": analysis.correlations,
+        "recent": recent,
+        "warnings": warnings,
+        "markdown": render(&analysis, start_ms, end_ms, language),
+    }))
+}
+
 pub fn read_records(path: &Path, visit: impl FnMut(Record)) -> Result<usize> {
     let stats = crate::analysis::read_records_tolerant(path, visit)?;
     Ok(stats.corrupt_lines)

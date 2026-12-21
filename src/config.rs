@@ -832,8 +832,8 @@ impl Default for History {
     fn default() -> Self {
         Self {
             mode: HistoryMode::Lossless,
-            ordinary_budget_bytes: 500_000_000,
-            retention_hours: 24,
+            ordinary_budget_bytes: 1_000_000_000,
+            retention_hours: 168,
             summary_seconds: 5,
             reserve_free_bytes: 256_000_000,
         }
@@ -1141,11 +1141,11 @@ mod tests {
         );
     }
     #[test]
-    fn new_install_has_decimal_500mb_24h_and_private_titles() {
+    fn new_install_has_decimal_1gb_7d_and_private_titles() {
         let dir = tempfile::tempdir().unwrap();
         let c = Config::load(&dir.path().join("config.toml")).unwrap();
-        assert_eq!(c.history.ordinary_budget_bytes, 500_000_000);
-        assert_eq!(c.history.retention_hours, 24);
+        assert_eq!(c.history.ordinary_budget_bytes, 1_000_000_000);
+        assert_eq!(c.history.retention_hours, 168);
         assert!(!c.privacy.window_titles);
         assert!(!c.collection.gpu_details);
         assert_eq!(c.manual_post_seconds, 10);

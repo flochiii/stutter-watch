@@ -607,6 +607,62 @@ pub(super) unsafe fn setup(hwnd: HWND, s: &mut State) {
             WPARAM(usize::from(config.mcp.scopes.destructive)),
             LPARAM(0),
         );
+        for (idx, (id, tip)) in [
+            (
+                675usize,
+                "T1 (Additive): create manual marks, update capture metadata/regions, import CSVs, export reports/cards, and open the panel. Never deletes data or edits config.",
+            ),
+            (
+                676usize,
+                "T2 (Configure): patch configuration, privacy, HUD, and autostart settings. Uses dryRun=true by default and refuses elevated contexts.",
+            ),
+            (
+                677usize,
+                "T3 (Destructive): delete captures, prune exports, compress history, or shut down the recorder. Requires dryRun=false and an explicit confirm token.",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let help = control(
+                hwnd,
+                s,
+                w!("STATIC"),
+                "ⓘ",
+                id,
+                WINDOW_STYLE(windows::Win32::System::SystemServices::SS_NOTIFY.0),
+                3,
+            );
+            s.help_texts.push(wide(tip));
+            let text_idx = s.help_texts.len() - 1;
+            let info = TTTOOLINFOW {
+                cbSize: std::mem::size_of::<TTTOOLINFOW>() as u32,
+                uFlags: TTF_IDISHWND | TTF_SUBCLASS,
+                hwnd,
+                uId: help.0 as usize,
+                lpszText: PWSTR(s.help_texts[text_idx].as_mut_ptr()),
+                ..Default::default()
+            };
+            let _ = idx;
+            send(
+                s.tooltip,
+                TTM_ADDTOOLW,
+                WPARAM(0),
+                LPARAM((&info as *const TTTOOLINFOW) as isize),
+            );
+        }
+        control(
+            hwnd,
+            s,
+            w!("STATIC"),
+            &format!(
+                "Defender tip: excluding '{}' can reduce scan I/O spikes.",
+                config.logs_dir.display()
+            ),
+            678,
+            WINDOW_STYLE(0),
+            3,
+        );
         control(
             hwnd,
             s,
@@ -1252,9 +1308,13 @@ pub(super) unsafe fn layout(hwnd: HWND, s: &mut State) {
                 656 => (settings_x, 604 + b, 230, 28),
                 670 => (settings_x, 642 + b, (width - settings_x - 18).max(200), 20),
                 671 => (settings_x, 664 + b, 230, 22),
-                672 => (settings_x, 688 + b, 150, 22),
-                673 => (settings_x + 155, 688 + b, 150, 22),
-                674 => (settings_x + 310, 688 + b, 150, 22),
+                672 => (settings_x, 688 + b, 130, 22),
+                675 => (settings_x + 132, 690 + b, 18, 18),
+                673 => (settings_x + 155, 688 + b, 130, 22),
+                676 => (settings_x + 287, 690 + b, 18, 18),
+                674 => (settings_x + 310, 688 + b, 130, 22),
+                677 => (settings_x + 442, 690 + b, 18, 18),
+                678 => (settings_x, 712 + b, (width - settings_x - 18).max(200), 20),
                 400..=407 => legend_geometry(s, id - 400, width, height),
                 _ => (0, 0, 0, 0),
             };

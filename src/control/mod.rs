@@ -181,27 +181,33 @@ impl ControlEngine {
         match def.name {
             "status.get" => Ok(crate::report::runtime_status(config)?),
             "status.series" => {
-                let status = crate::report::runtime_status(config)?;
                 let minutes = args
                     .get("minutes")
                     .and_then(Value::as_u64)
                     .unwrap_or(10)
                     .clamp(1, 60);
-                Ok(json!({"minutes": minutes, "status": status}))
+                crate::report::recent_series(config, minutes)
             }
             "status.incidents" => {
-                let status = crate::report::runtime_status(config)?;
                 let limit = args
                     .get("limit")
                     .and_then(Value::as_u64)
                     .unwrap_or(20)
                     .clamp(1, 100) as usize;
-                let incidents = status
-                    .get("incidents")
-                    .and_then(Value::as_array)
-                    .map(|a| a.iter().take(limit).cloned().collect::<Vec<_>>())
-                    .unwrap_or_default();
-                Ok(json!({"incidents": incidents}))
+                let incidents = crate::report::recent_incidents(config, limit)?;
+                Ok(json!({"incidents": incidents, "count": incidents.len()}))
+            }
+            "status.report" => {
+                let hours = args
+                    .get("hours")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(24)
+                    .clamp(1, 720);
+                let language = args
+                    .get("language")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&config.language);
+                crate::report::report_summary_json(config, hours, language)
             }
             "sources.health" => {
                 let report = crate::doctor::inspect(&self.config_path)?;
@@ -232,8 +238,24 @@ impl ControlEngine {
                 let mut req = args.clone();
                 req["id"] = json!(id);
                 let mut out = workflow::command(root, "analyze", &req.to_string())?;
-                if let Some(res) = out.get("result") {
+                if let Some(res) = out.get_mut("result") {
                     let verdict = crate::analysis::build_verdict_from_json(res);
+                    // Bound verbose timeline array before MCP size limiting so verdict/metrics stay intact.
+                    if let Some(timeline) = res.get_mut("timeline").and_then(Value::as_array_mut)
+                        && timeline.len() > 60
+                    {
+                        let total = timeline.len();
+                        let step = (total as f64 / 60.0).ceil() as usize;
+                        let sampled: Vec<Value> = timeline
+                            .iter()
+                            .step_by(step.max(1))
+                            .take(60)
+                            .cloned()
+                            .collect();
+                        *timeline = sampled;
+                        res["timeline_truncated"] = json!(true);
+                        res["timeline_original_len"] = json!(total);
+                    }
                     out["verdict"] = serde_json::to_value(verdict)?;
                 }
                 Ok(out)

@@ -20,8 +20,10 @@ use std::{
     io::{BufRead, BufReader, BufWriter, Read, Write},
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
+
+const MAINTAIN_INTERVAL: Duration = Duration::from_secs(300);
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Usage {
@@ -53,6 +55,7 @@ pub struct Storage {
     mode: HistoryMode,
     summary_seconds: u64,
     protection_cache: HashMap<PathBuf, (SystemTime, u64, bool)>,
+    last_maintain: Option<Instant>,
     serial: u64,
     pub usage: Usage,
 }
@@ -79,6 +82,7 @@ impl Storage {
             mode: config.mode,
             summary_seconds: config.summary_seconds,
             protection_cache: HashMap::new(),
+            last_maintain: None,
             serial: 0,
             usage: Usage::default(),
         };
@@ -193,11 +197,11 @@ impl Storage {
                 }
             }
             let file = writer.finish()?;
-            file.sync_all()?;
             drop(file);
             fs::rename(&temp, &path)?;
             let meta = fs::metadata(&path)?;
             self.usage.written_bytes += meta.len();
+            self.usage.ordinary_bytes = self.usage.ordinary_bytes.saturating_add(meta.len());
             if let Some(rel) = relative_index_path(&self.root, &path) {
                 new_entries.push(SegmentIndexEntry {
                     path: rel,
@@ -218,7 +222,7 @@ impl Storage {
         {
             eprintln!("stutter-watch: failed to update segment index: {err:#}");
         }
-        self.maintain()
+        self.maybe_maintain()
     }
     pub fn incident(&mut self, header: &Incident, samples: &[Arc<Sample>]) -> Result<PathBuf> {
         self.check_space()?;
@@ -244,12 +248,18 @@ impl Storage {
         }
         let mut writer = writer.finish()?;
         writer.flush()?;
-        writer.get_ref().sync_all()?;
+        if header.protected {
+            writer.get_ref().sync_all()?;
+        }
         drop(writer);
         fs::rename(&tmp, &path)?;
         let meta = fs::metadata(&path)?;
-        if !header.protected {
-            self.usage.written_bytes += meta.len().saturating_sub(old_size);
+        let delta = meta.len().saturating_sub(old_size);
+        if header.protected {
+            self.usage.protected_bytes = self.usage.protected_bytes.saturating_add(delta);
+        } else {
+            self.usage.written_bytes += delta;
+            self.usage.ordinary_bytes = self.usage.ordinary_bytes.saturating_add(delta);
         }
         let mut first_ts = None;
         let mut last_ts = None;
@@ -275,10 +285,22 @@ impl Storage {
         if self.track_writes {
             self.written_files.insert(path.clone());
         }
-        self.maintain()?;
+        self.maybe_maintain()?;
         Ok(path)
     }
+
+    fn maybe_maintain(&mut self) -> Result<()> {
+        let overdue = self
+            .last_maintain
+            .is_none_or(|t| t.elapsed() >= MAINTAIN_INTERVAL);
+        if overdue || self.usage.ordinary_bytes > self.max_bytes {
+            self.maintain()?;
+        }
+        Ok(())
+    }
+
     pub fn maintain(&mut self) -> Result<()> {
+        self.last_maintain = Some(Instant::now());
         let now = SystemTime::now();
         let mut files = managed_files(&self.root)?;
         files.sort_by_key(|(_, modified, _)| *modified);

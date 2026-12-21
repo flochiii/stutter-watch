@@ -56,6 +56,8 @@
 - **Local only:** Recordings, profiles, and configs stay on your device. No accounts, analytics, or automatic uploads.
 - **No Electron or WebView2:** Lightweight native binaries. Closing the window minimizes to the tray; **Quit** stops recording.
 - **Permissions:** Runs as a standard user. Administrator (or `Performance Log Users`) on Windows adds kernel ETW, DPC/ISR, and cross-process frame data; **Shizuku** on Android unlocks deeper FrameTimeline and Perfetto traces.
+- **Local history & Defender:** Default ordinary history retains **7 days (168 h)** within a **1 GB** budget. On Windows, adding the local `logs` folder to Windows Defender exclusions can reduce real-time scan I/O spikes during heavy recording.
+- **Optional local MCP server:** Disabled by default (`[mcp] enabled = false`). When enabled, permissions are scoped by tier (**T0** read-only, **T1** additive, **T2** config/HUD with `dryRun`, **T3** destructive with confirm token).
 - **Windows SmartScreen:** Windows builds are currently unsigned, so SmartScreen may warn on first launch. Releases include `SHA256SUMS.txt` and GitHub build provenance attestations:
 
 ```sh

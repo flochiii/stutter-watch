@@ -1,28 +1,38 @@
 name: Bug report
-description: Report a reproducible problem with the recorder or native interface.
+description: Report a reproducible problem with the recorder, analysis, MCP server, or native interface.
 body:
   - type: markdown
     attributes:
       value: Please write in English. Review screenshots and diagnostic excerpts before sharing; do not upload your entire logs folder.
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Windows 11 / 10
+        - Linux (X11 / Wayland)
+        - Android 10+
+    validations:
+      required: true
   - type: input
     id: version
     attributes:
       label: Commit or version
-      placeholder: Commit hash or version shown by --version
+      placeholder: e.g. v0.8.0 or commit hash shown by --version
     validations:
       required: true
   - type: input
     id: environment
     attributes:
-      label: Windows and relevant hardware
-      placeholder: Windows version/build, CPU/GPU if relevant
+      label: OS version and relevant hardware
+      placeholder: Windows build / Linux distro & compositor / Android version & device, CPU/GPU
     validations:
       required: true
   - type: textarea
     id: sources
     attributes:
       label: Sources and permissions
-      description: Which collection sources were enabled? Was the recorder elevated? Include relevant Source details, with private paths removed.
+      description: Which collection sources were enabled? Windows (standard/Admin/ETW), Linux (procfs/PSI/taskstats), or Android (Standard/Shizuku/Root). Remove private paths.
     validations:
       required: true
   - type: textarea

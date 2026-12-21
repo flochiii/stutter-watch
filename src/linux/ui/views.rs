@@ -354,38 +354,39 @@ impl App {
                 )
                 .changed();
                 if self.config.mcp.enabled {
-                    mcp_changed |= check_row(
+                    let mcp_scope_row =
+                        |ui: &mut egui::Ui, value: &mut bool, label: &str, tip: &str| -> bool {
+                            ui.horizontal(|ui| {
+                                let changed = check_row(ui, value, label, 330.0, 22.0).changed();
+                                ui.small_button("ⓘ").on_hover_text(tip);
+                                changed
+                            })
+                            .inner
+                        };
+                    mcp_changed |= mcp_scope_row(
                         right,
                         &mut self.config.mcp.scopes.read,
                         "T0: Read-only status, captures, and analysis",
-                        360.0,
-                        22.0,
-                    )
-                    .changed();
-                    mcp_changed |= check_row(
+                        "T0 (Read-only): inspect status, series, incidents, captures, reports, config, and diagnostics. Never modifies files or settings.",
+                    );
+                    mcp_changed |= mcp_scope_row(
                         right,
                         &mut self.config.mcp.scopes.additive,
                         "T1: Additive mark, metadata, and exports",
-                        360.0,
-                        22.0,
-                    )
-                    .changed();
-                    mcp_changed |= check_row(
+                        "T1 (Additive): create manual marks, update capture metadata/regions, import CSVs, export reports/cards, and open the panel. Never deletes data or edits config.",
+                    );
+                    mcp_changed |= mcp_scope_row(
                         right,
                         &mut self.config.mcp.scopes.configure,
                         "T2: Config & HUD changes (dry-run default)",
-                        360.0,
-                        22.0,
-                    )
-                    .changed();
-                    mcp_changed |= check_row(
+                        "T2 (Configure): patch configuration, privacy, HUD, and autostart settings. Uses dryRun=true by default and refuses elevated contexts.",
+                    );
+                    mcp_changed |= mcp_scope_row(
                         right,
                         &mut self.config.mcp.scopes.destructive,
                         "T3: Destructive actions (confirm token required)",
-                        360.0,
-                        22.0,
-                    )
-                    .changed();
+                        "T3 (Destructive): delete captures, prune exports, compress history, or shut down the recorder. Requires dryRun=false and an explicit confirm token.",
+                    );
                     mcp_changed |= check_row(
                         right,
                         &mut self.config.mcp.redact_private,

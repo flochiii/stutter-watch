@@ -106,6 +106,17 @@ pub fn catalog() -> Vec<ToolDef> {
             json!({"type":"object","additionalProperties":false,"properties":{"limit":{"type":"integer","minimum":1,"maximum":100,"default":20}}}),
         ),
         tool(
+            "status.report",
+            "Generate an aggregated summary report over the last N hours.",
+            Tier::T0,
+            4,
+            false,
+            true,
+            true,
+            false,
+            json!({"type":"object","additionalProperties":false,"properties":{"hours":{"type":"integer","minimum":1,"maximum":720,"default":24},"language":{"type":"string","default":"en"}}}),
+        ),
+        tool(
             "sources.health",
             "Inspect health and warnings for local telemetry sources.",
             Tier::T0,

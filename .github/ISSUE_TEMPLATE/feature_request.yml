@@ -1,6 +1,18 @@
 name: Feature request
 description: Suggest an improvement with a concrete use case.
 body:
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Target platform(s)
+      options:
+        - All platforms
+        - Windows
+        - Linux
+        - Android
+        - MCP / CLI
+    validations:
+      required: true
   - type: textarea
     id: problem
     attributes:

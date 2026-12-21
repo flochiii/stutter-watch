@@ -1218,7 +1218,7 @@ mod configuration_tests {
         );
         drop(guard);
         assert_eq!(std::fs::read(&path).unwrap(), original);
-        assert_eq!(current.history.ordinary_budget_bytes, 500_000_000);
+        assert_eq!(current.history.ordinary_budget_bytes, 1_000_000_000);
         assert_eq!(recorder.root, current.logs_dir);
         recorder.append(Record::Event {
             ts_ms: now_ms(),

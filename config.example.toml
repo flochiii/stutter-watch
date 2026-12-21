@@ -48,10 +48,11 @@ sensors = false # Linux read-only hwmon; sleeping runtime-managed devices are sk
 
 [history]
 mode = "lossless" # or "summary" (lossy ordinary history, full incident data)
-ordinary_budget_bytes = 500000000
-retention_hours = 24
+ordinary_budget_bytes = 1000000000 # 1 GB default (decimal)
+retention_hours = 168 # 7 days default
 summary_seconds = 5
 reserve_free_bytes = 256000000 # engineering default, configurable; no RAM limit implied
+# Tip (Windows): adding logs_dir to Windows Defender exclusions can reduce scan I/O spikes.
 
 [privacy]
 window_titles = false
