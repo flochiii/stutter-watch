@@ -98,8 +98,8 @@ android {
         applicationId = "io.github.flochiii.stutterwatch"
         minSdk = 29
         targetSdk = 37
-        versionCode = 22
-        versionName = "0.8.0"
+        versionCode = 23
+        versionName = "0.8.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildFeatures { compose = true; aidl = true; buildConfig = true }

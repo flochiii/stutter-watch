@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-21
+
+### Changed
+- Updated default `[history]` retention to **7 days (`168` hours)** and ordinary budget to **1 GB (`1_000_000_000` bytes)** in `src/config.rs` and `config.example.toml`.
+- Added Windows / Linux / Android platform selectors to GitHub issue templates (`bug_report.yml`, `feature_request.yml`) and concise default-history, Windows Defender exclusion, and MCP tier notes to `README.md`.
+
+### Fixed
+- Raised warm-up threshold to `60.0` s and added a 10-minute rolling `RateTracker` in `src/capacity.rs` to eliminate bogus multi-GB/h write-rate spikes after startup.
+- Reduced background storage I/O and Defender scan churn by skipping `sync_all()` on ordinary flushes and non-protected incidents (retained for `protected` marks) and throttling full-directory `maintain()` scans to 5 minutes or budget overflow.
+- Backed MCP `status.incidents` and `status.series` with on-disk log readers, added read-only `T0` tool `status.report`, and bounded `analysis.run` timelines to keep structured verdicts intact instead of truncating mid-JSON.
+- Added `ⓘ` info tooltips explaining MCP `T0–T3` permission tiers on Windows and Linux plus a Defender exclusion hint showing `logs_dir` on Windows.
+- Details: [docs/releases/v0.8.1.md](docs/releases/v0.8.1.md)
+
 ## [0.8.0] - 2026-12-20
 
 ### Added
