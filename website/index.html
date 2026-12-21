@@ -3,10 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Stutter Watch — 24/7 PC &amp; Android Micro-Stutter, FPS HUD &amp; DPC Latency Recorder</title>
+  <title>Stutter Watch вЂ” 24/7 PC &amp; Android Micro-Stutter, FPS HUD &amp; DPC Latency Recorder</title>
   <meta name="description" content="Open-source stutter flight recorder, FPS HUD, and frame-time analyzer for Windows, Linux, and Android. Capture a marked time window, inspect measured system and frame evidence, and export privacy-safe reports.">
   <link rel="canonical" href="https://flochiii.github.io/stutter-watch/">
-  <meta property="og:title" content="Stutter Watch — 24/7 PC &amp; Android Micro-Stutter &amp; DPC Latency Recorder">
+  <meta property="og:title" content="Stutter Watch вЂ” 24/7 PC &amp; Android Micro-Stutter &amp; DPC Latency Recorder">
   <meta property="og:description" content="Press Ctrl+Shift+F12 after a freeze to lock a capture window, inspect measured driver and process evidence, use the FPS HUD, and export privacy-safe reports. Recordings stay local; optional update checks contact GitHub.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://flochiii.github.io/stutter-watch/">
@@ -14,7 +14,7 @@
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Stutter Watch — 24/7 PC &amp; Android Micro-Stutter Recorder">
+  <meta name="twitter:title" content="Stutter Watch вЂ” 24/7 PC &amp; Android Micro-Stutter Recorder">
   <meta name="twitter:description" content="Native Rust flight recorder, hook-free ~60 Hz FPS HUD, and frame-time analyzer for Windows, Linux, and Android.">
   <meta name="twitter:image" content="https://flochiii.github.io/stutter-watch/images/og-image.png">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='4' y='18' width='6' height='10' fill='%236a9ed8'/%3E%3Crect x='13' y='11' width='6' height='17' fill='%236a9ed8'/%3E%3Crect x='22' y='4' width='6' height='24' fill='%236a9ed8'/%3E%3C/svg%3E">
@@ -25,7 +25,7 @@
     "name": "Stutter Watch",
     "operatingSystem": "Windows 10, Windows 11, Linux, Android 10+",
     "applicationCategory": "UtilitiesApplication",
-    "softwareVersion": "0.8.0",
+    "softwareVersion": "0.8.1",
     "license": "https://www.gnu.org/licenses/gpl-3.0.html",
     "url": "https://flochiii.github.io/stutter-watch/",
     "downloadUrl": "https://github.com/flochiii/stutter-watch/releases/latest",
@@ -467,22 +467,22 @@
 
     <section class="hero">
       <div>
-        <span class="pill" id="release-pill">v0.8.0 · Native Rust · GPL-3.0-only · Windows / Linux / Android</span>
+        <span class="pill" id="release-pill">v0.8.1 В· Native Rust В· GPL-3.0-only В· Windows / Linux / Android</span>
         <h1>Diagnose stutters with the tools you already use.</h1>
         <p class="lead">
           Stutter Watch keeps a local history around a hitch. Press <strong>Ctrl+Shift+F12</strong> after a freeze to save the surrounding window, inspect the evidence, and export a privacy-safe report.
         </p>
         <div class="cta-row">
-          <a class="btn primary" id="primary-dl" href="https://github.com/flochiii/stutter-watch/releases/download/v0.8.0/stutter-watch-0.8.0-windows-x64-setup.exe">Download for Windows x64</a>
+          <a class="btn primary" id="primary-dl" href="https://github.com/flochiii/stutter-watch/releases/download/v0.8.1/stutter-watch-0.8.1-windows-x64-setup.exe">Download for Windows x64</a>
           <a class="btn" href="#downloads">All Platforms &amp; Checksums</a>
         </div>
         <div class="submeta" id="hero-submeta">
-          <a href="https://github.com/flochiii/stutter-watch">View source on GitHub</a> · Portable Windows, Linux packages, and Android APKs are below
+          <a href="https://github.com/flochiii/stutter-watch">View source on GitHub</a> В· Portable Windows, Linux packages, and Android APKs are below
         </div>
         <div class="trust-strip">
-          <span>✓ Read-only OS APIs</span>
-          <span>✓ No analytics or recording uploads</span>
-          <span>✓ No Electron or WebView2</span>
+          <span>вњ“ Read-only OS APIs</span>
+          <span>вњ“ No analytics or recording uploads</span>
+          <span>вњ“ No Electron or WebView2</span>
         </div>
       </div>
 
@@ -498,17 +498,17 @@
       <h2>How it works in 3 steps</h2>
       <div class="grid-3">
         <div class="card">
-          <span class="step-num">Step 1 · Background</span>
+          <span class="step-num">Step 1 В· Background</span>
           <h3>Leave the flight recorder running</h3>
           <p>Samples CPU, RAM, disk latency, GPU, ETW frame pacing, and DPC/ISR activity into an LZ4-compressed rolling ring buffer without touching game memory.</p>
         </div>
         <div class="card">
-          <span class="step-num">Step 2 · Hotkey</span>
+          <span class="step-num">Step 2 В· Hotkey</span>
           <h3>Press Ctrl+Shift+F12 after a hitch</h3>
           <p>Locks the <strong>30 seconds before and 10 seconds after</strong> your stutter from automatic rotation. On Android, tap the notification action or Quick Settings tile.</p>
         </div>
         <div class="card">
-          <span class="step-num">Step 3 · Forensics</span>
+          <span class="step-num">Step 3 В· Forensics</span>
           <h3>Inspect suspects &amp; share in 1 click</h3>
           <p>Review coinciding <code>.sys</code> drivers, top CPU/I/O/GPU processes, and 4-chart timelines, then copy a redacted Markdown summary or save a PNG incident card.</p>
         </div>
@@ -546,14 +546,14 @@
       <div class="tab-panel" data-panel="markdown" data-tab-group="showcase">
         <div class="showcase-box">
           <div>
-            <pre class="md-preview">Stutter Watch Incident — 2026-12-08 21:14:32 UTC
+            <pre class="md-preview">Stutter Watch Incident вЂ” 2026-12-08 21:14:32 UTC
 Window: -30s .. +10s | Trigger: Manual via Ctrl+Shift+F12
 Target: game_dx12.exe
 
 Frame pacing over 40 seconds:
-• Average: 138.4 FPS, frame time 7.2 ms
-• 1% low: 64.2 FPS | 0.1% low: 11.8 FPS
-• Peak frame time: 184.6 ms | Stutters over 33 ms: 2
+вЂў Average: 138.4 FPS, frame time 7.2 ms
+вЂў 1% low: 64.2 FPS | 0.1% low: 11.8 FPS
+вЂў Peak frame time: 184.6 ms | Stutters over 33 ms: 2
 
 Top Correlated Suspects:
 1. [DPC/ISR]  nvlddmkm.sys      peak 6.84 ms
@@ -629,12 +629,12 @@ Privacy: window titles, usernames &amp; local paths omitted.</pre>
       <div class="tab-panel active" data-panel="windows" data-tab-group="dl">
         <div class="card">
           <h3>Windows 10 / 11</h3>
-          <p>Native Win32 + GDI panel, PDH/ETW telemetry, ~60 Hz FPS HUD, PresentMon import. <a href="https://github.com/flochiii/stutter-watch/blob/main/docs/WINDOWS_PORTABLE.md">Windows setup &amp; SmartScreen guide →</a></p>
+          <p>Native Win32 + GDI panel, PDH/ETW telemetry, ~60 Hz FPS HUD, PresentMon import. <a href="https://github.com/flochiii/stutter-watch/blob/main/docs/WINDOWS_PORTABLE.md">Windows setup &amp; SmartScreen guide в†’</a></p>
           <ul class="dl-list">
-            <li><a href="https://github.com/flochiii/stutter-watch/releases/download/v0.8.0/stutter-watch-0.8.0-windows-x64-setup.exe" data-asset-suffix="-windows-x64-setup.exe"><span>Windows x64 Installer (.exe)</span><span class="dl-tag">4.2 MB · Recommended</span></a></li>
-            <li><a href="https://github.com/flochiii/stutter-watch/releases/download/v0.8.0/stutter-watch-0.8.0-windows-x64.zip" data-asset-suffix="-windows-x64.zip"><span>Windows x64 Portable (.zip)</span><span class="dl-tag">3.8 MB</span></a></li>
-            <li><a href="https://github.com/flochiii/stutter-watch/releases/download/v0.8.0/stutter-watch-0.8.0-windows-arm64-setup.exe" data-asset-suffix="-windows-arm64-setup.exe"><span>Windows ARM64 Installer (.exe)</span><span class="dl-tag">4.0 MB</span></a></li>
-            <li><a href="https://github.com/flochiii/stutter-watch/releases/download/v0.8.0/stutter-watch-0.8.0-windows-arm64.zip" data-asset-suffix="-windows-arm64.zip"><span>Windows ARM64 Portable (.zip)</span><span class="dl-tag">3.6 MB</span></a></li>
+            <li><a href="https://github.com/flochiii/stutter-watch/releases/download/v0.8.1/stutter-watch-0.8.1-windows-x64-setup.exe" data-asset-suffix="-windows-x64-setup.exe"><span>Windows x64 Installer (.exe)</span><span class="dl-tag">4.2 MB В· Recommended</span></a></li>
+            <li><a href="https://github.com/flochiii/stutter-watch/releases/download/v0.8.1/stutter-watch-0.8.1-windows-x64.zip" data-asset-suffix="-windows-x64.zip"><span>Windows x64 Portable (.zip)</span><span class="dl-tag">3.8 MB</span></a></li>
+            <li><a href="https://github.com/flochiii/stutter-watch/releases/download/v0.8.1/stutter-watch-0.8.1-windows-arm64-setup.exe" data-asset-suffix="-windows-arm64-setup.exe"><span>Windows ARM64 Installer (.exe)</span><span class="dl-tag">4.0 MB</span></a></li>
+            <li><a href="https://github.com/flochiii/stutter-watch/releases/download/v0.8.1/stutter-watch-0.8.1-windows-arm64.zip" data-asset-suffix="-windows-arm64.zip"><span>Windows ARM64 Portable (.zip)</span><span class="dl-tag">3.6 MB</span></a></li>
           </ul>
           <p style="margin-top: 12px; font-size: 0.85rem;"><strong>SmartScreen note:</strong> Windows binaries are currently unsigned with Authenticode. Review the release page's verification details before running them.</p>
         </div>
@@ -643,19 +643,19 @@ Privacy: window titles, usernames &amp; local paths omitted.</pre>
       <div class="tab-panel" data-panel="linux" data-tab-group="dl">
         <div class="card">
           <h3>Linux on X11 and Wayland</h3>
-          <p>Background daemon + native <code>egui</code> desktop, PSI pressure stalls, DRM GPU counters, MangoHud CSV import. <a href="https://github.com/flochiii/stutter-watch/blob/main/docs/LINUX.md">Linux guide →</a></p>
+          <p>Background daemon + native <code>egui</code> desktop, PSI pressure stalls, DRM GPU counters, MangoHud CSV import. <a href="https://github.com/flochiii/stutter-watch/blob/main/docs/LINUX.md">Linux guide в†’</a></p>
           <div class="grid-2" style="margin-top: 10px;">
             <ul class="dl-list" style="margin-top: 0;">
-              <li><a href="https://github.com/flochiii/stutter-watch/releases/download/v0.8.0/stutter-watch_0.8.0_amd64.deb" data-asset-suffix="_amd64.deb"><span>Debian / Ubuntu x64 (.deb)</span><span class="dl-tag">5.0 MB</span></a></li>
-              <li><a href="https://github.com/flochiii/stutter-watch/releases/download/v0.8.0/stutter-watch-0.8.0-1.x86_64.rpm" data-asset-suffix=".x86_64.rpm"><span>Fedora x64 (.rpm)</span><span class="dl-tag">7.4 MB</span></a></li>
-              <li><a href="https://github.com/flochiii/stutter-watch/releases/download/v0.8.0/stutter-watch-0.8.0-linux-x64.AppImage" data-asset-suffix="-linux-x64.AppImage"><span>Portable Linux x64 (.AppImage)</span><span class="dl-tag">8.3 MB</span></a></li>
-              <li><a href="https://github.com/flochiii/stutter-watch/releases/download/v0.8.0/stutter-watch-0.8.0-linux-x64.tar.gz" data-asset-suffix="-linux-x64.tar.gz"><span>Archive Linux x64 (.tar.gz)</span><span class="dl-tag">7.3 MB</span></a></li>
+              <li><a href="https://github.com/flochiii/stutter-watch/releases/download/v0.8.1/stutter-watch_0.8.1_amd64.deb" data-asset-suffix="_amd64.deb"><span>Debian / Ubuntu x64 (.deb)</span><span class="dl-tag">5.0 MB</span></a></li>
+              <li><a href="https://github.com/flochiii/stutter-watch/releases/download/v0.8.1/stutter-watch-0.8.1-1.x86_64.rpm" data-asset-suffix=".x86_64.rpm"><span>Fedora x64 (.rpm)</span><span class="dl-tag">7.4 MB</span></a></li>
+              <li><a href="https://github.com/flochiii/stutter-watch/releases/download/v0.8.1/stutter-watch-0.8.1-linux-x64.AppImage" data-asset-suffix="-linux-x64.AppImage"><span>Portable Linux x64 (.AppImage)</span><span class="dl-tag">8.3 MB</span></a></li>
+              <li><a href="https://github.com/flochiii/stutter-watch/releases/download/v0.8.1/stutter-watch-0.8.1-linux-x64.tar.gz" data-asset-suffix="-linux-x64.tar.gz"><span>Archive Linux x64 (.tar.gz)</span><span class="dl-tag">7.3 MB</span></a></li>
             </ul>
             <ul class="dl-list" style="margin-top: 0;">
-              <li><a href="https://github.com/flochiii/stutter-watch/releases/download/v0.8.0/stutter-watch_0.8.0_arm64.deb" data-asset-suffix="_arm64.deb"><span>Debian / Ubuntu ARM64 (.deb)</span><span class="dl-tag">4.6 MB</span></a></li>
-              <li><a href="https://github.com/flochiii/stutter-watch/releases/download/v0.8.0/stutter-watch-0.8.0-1.aarch64.rpm" data-asset-suffix=".aarch64.rpm"><span>Fedora ARM64 (.rpm)</span><span class="dl-tag">6.8 MB</span></a></li>
-              <li><a href="https://github.com/flochiii/stutter-watch/releases/download/v0.8.0/stutter-watch-0.8.0-linux-arm64.AppImage" data-asset-suffix="-linux-arm64.AppImage"><span>Portable Linux ARM64 (.AppImage)</span><span class="dl-tag">7.7 MB</span></a></li>
-              <li><a href="https://github.com/flochiii/stutter-watch/releases/download/v0.8.0/stutter-watch-0.8.0-linux-arm64.tar.gz" data-asset-suffix="-linux-arm64.tar.gz"><span>Archive Linux ARM64 (.tar.gz)</span><span class="dl-tag">6.8 MB</span></a></li>
+              <li><a href="https://github.com/flochiii/stutter-watch/releases/download/v0.8.1/stutter-watch_0.8.1_arm64.deb" data-asset-suffix="_arm64.deb"><span>Debian / Ubuntu ARM64 (.deb)</span><span class="dl-tag">4.6 MB</span></a></li>
+              <li><a href="https://github.com/flochiii/stutter-watch/releases/download/v0.8.1/stutter-watch-0.8.1-1.aarch64.rpm" data-asset-suffix=".aarch64.rpm"><span>Fedora ARM64 (.rpm)</span><span class="dl-tag">6.8 MB</span></a></li>
+              <li><a href="https://github.com/flochiii/stutter-watch/releases/download/v0.8.1/stutter-watch-0.8.1-linux-arm64.AppImage" data-asset-suffix="-linux-arm64.AppImage"><span>Portable Linux ARM64 (.AppImage)</span><span class="dl-tag">7.7 MB</span></a></li>
+              <li><a href="https://github.com/flochiii/stutter-watch/releases/download/v0.8.1/stutter-watch-0.8.1-linux-arm64.tar.gz" data-asset-suffix="-linux-arm64.tar.gz"><span>Archive Linux ARM64 (.tar.gz)</span><span class="dl-tag">6.8 MB</span></a></li>
             </ul>
           </div>
         </div>
@@ -664,10 +664,10 @@ Privacy: window titles, usernames &amp; local paths omitted.</pre>
       <div class="tab-panel" data-panel="android" data-tab-group="dl">
         <div class="card">
           <h3>Android 10+</h3>
-          <p>Standard, Shizuku, or Root access, with a floating HUD, FrameTimeline, Perfetto traces, and a Quick Settings tile. <a href="https://github.com/flochiii/stutter-watch/blob/main/docs/ANDROID.md">Android and Shizuku guide →</a></p>
+          <p>Standard, Shizuku, or Root access, with a floating HUD, FrameTimeline, Perfetto traces, and a Quick Settings tile. <a href="https://github.com/flochiii/stutter-watch/blob/main/docs/ANDROID.md">Android and Shizuku guide в†’</a></p>
           <ul class="dl-list">
-            <li><a href="https://github.com/flochiii/stutter-watch/releases/download/v0.8.0/stutter-watch-android-v0.8.0-arm64.apk" data-asset-suffix="-arm64.apk"><span>Android ARM64 (.apk)</span><span class="dl-tag">28.1 MB · Recommended</span></a></li>
-            <li><a href="https://github.com/flochiii/stutter-watch/releases/download/v0.8.0/stutter-watch-android-v0.8.0-universal.apk" data-asset-suffix="-universal.apk"><span>Android Universal ARM32 + ARM64 (.apk)</span><span class="dl-tag">34.7 MB</span></a></li>
+            <li><a href="https://github.com/flochiii/stutter-watch/releases/download/v0.8.1/stutter-watch-android-v0.8.1-arm64.apk" data-asset-suffix="-arm64.apk"><span>Android ARM64 (.apk)</span><span class="dl-tag">28.1 MB В· Recommended</span></a></li>
+            <li><a href="https://github.com/flochiii/stutter-watch/releases/download/v0.8.1/stutter-watch-android-v0.8.1-universal.apk" data-asset-suffix="-universal.apk"><span>Android Universal ARM32 + ARM64 (.apk)</span><span class="dl-tag">34.7 MB</span></a></li>
           </ul>
         </div>
       </div>
@@ -688,7 +688,7 @@ Privacy: window titles, usernames &amp; local paths omitted.</pre>
       <div class="tab-panel active" data-panel="ps" data-tab-group="verify">
         <div class="verify-box">
           <button class="copy-btn" data-copy="ps-code">Copy</button>
-          <pre id="ps-code">Get-FileHash .\stutter-watch-0.8.0-windows-x64-setup.exe -Algorithm SHA256
+          <pre id="ps-code">Get-FileHash .\stutter-watch-0.8.1-windows-x64-setup.exe -Algorithm SHA256
 Select-String -Path .\SHA256SUMS.txt -Pattern "windows-x64-setup.exe"</pre>
         </div>
       </div>
@@ -703,7 +703,7 @@ Select-String -Path .\SHA256SUMS.txt -Pattern "windows-x64-setup.exe"</pre>
       <div class="tab-panel" data-panel="gh" data-tab-group="verify">
         <div class="verify-box">
           <button class="copy-btn" data-copy="gh-code">Copy</button>
-          <pre id="gh-code">gh attestation verify .\stutter-watch-0.8.0-windows-x64.zip --repo flochiii/stutter-watch</pre>
+          <pre id="gh-code">gh attestation verify .\stutter-watch-0.8.1-windows-x64.zip --repo flochiii/stutter-watch</pre>
         </div>
       </div>
     </section>
@@ -753,16 +753,16 @@ Select-String -Path .\SHA256SUMS.txt -Pattern "windows-x64-setup.exe"</pre>
     <footer>
       <span>GNU General Public License v3.0 (GPL-3.0-only)</span>
       <span>
-        <a href="https://github.com/flochiii/stutter-watch/blob/main/docs/README.md">Docs</a> ·
-        <a href="https://github.com/flochiii/stutter-watch/blob/main/docs/DATA_AND_PRIVACY.md">Privacy</a> ·
-        <a href="https://github.com/flochiii/stutter-watch/blob/main/SECURITY.md">Security</a> ·
+        <a href="https://github.com/flochiii/stutter-watch/blob/main/docs/README.md">Docs</a> В·
+        <a href="https://github.com/flochiii/stutter-watch/blob/main/docs/DATA_AND_PRIVACY.md">Privacy</a> В·
+        <a href="https://github.com/flochiii/stutter-watch/blob/main/SECURITY.md">Security</a> В·
         <a href="https://github.com/flochiii/stutter-watch/releases">All Releases</a>
       </span>
     </footer>
   </div>
 
   <div class="lightbox" id="lightbox" aria-hidden="true" role="dialog" aria-modal="true" aria-label="Expanded screenshot" hidden>
-    <button class="lightbox-close" id="lightbox-close" type="button" aria-label="Close expanded screenshot">×</button>
+    <button class="lightbox-close" id="lightbox-close" type="button" aria-label="Close expanded screenshot">Г—</button>
     <img id="lightbox-img" alt="">
   </div>
 
@@ -902,7 +902,7 @@ Select-String -Path .\SHA256SUMS.txt -Pattern "windows-x64-setup.exe"</pre>
     if (osTabBtn) osTabBtn.click();
 
     function applyRelease(tag, assets) {
-      document.getElementById('release-pill').textContent = tag + ' · Native Rust · GPL-3.0-only · Windows / Linux / Android';
+      document.getElementById('release-pill').textContent = tag + ' В· Native Rust В· GPL-3.0-only В· Windows / Linux / Android';
       const ver = tag.replace(/^v/, '');
       document.getElementById('ps-code').textContent =
         `Get-FileHash .\\stutter-watch-${ver}-windows-x64-setup.exe -Algorithm SHA256\nSelect-String -Path .\\SHA256SUMS.txt -Pattern "windows-x64-setup.exe"`;
@@ -917,18 +917,18 @@ Select-String -Path .\SHA256SUMS.txt -Pattern "windows-x64-setup.exe"</pre>
           const mb = (match.size / (1024 * 1024)).toFixed(1);
           const tagEl = link.querySelector('.dl-tag');
           if (tagEl) {
-            const extra = tagEl.textContent.includes('Recommended') ? ' · Recommended' : '';
+            const extra = tagEl.textContent.includes('Recommended') ? ' В· Recommended' : '';
             tagEl.textContent = `${mb} MB${extra}`;
           }
           if (suffix === osInfo.suffix && primaryDl) {
             primaryDl.href = match.browser_download_url;
-            primaryDl.textContent = `${osInfo.label.replace(/\s*\([^)]*\)/, '')} · ${mb} MB`;
+            primaryDl.textContent = `${osInfo.label.replace(/\s*\([^)]*\)/, '')} В· ${mb} MB`;
           }
         }
       });
     }
 
-    // Upgrade static v0.8.0 links dynamically if a newer release is published
+    // Upgrade static v0.8.1 links dynamically if a newer release is published
     fetch('https://api.github.com/repos/flochiii/stutter-watch/releases/latest')
       .then((res) => (res.ok ? res.json() : null))
       .then((release) => {
