@@ -13,13 +13,13 @@ dependencyLocking {
 val toolDependencyHandler = dependencies
 val toolConstraintHandler = dependencies.constraints
 val toolDependencyConstraints = listOf(
-    "com.google.guava:guava:33.7.2-jre",
-    "org.apache.commons:commons-lang3:3.18.0",
+    "com.google.guava:guava:33.8.0-jre",
+    "org.apache.commons:commons-lang3:3.22.0",
     "org.apache.httpcomponents:httpclient:4.5.14",
     "org.apache.httpcomponents:httpmime:4.5.14",
-    "org.bouncycastle:bcpkix-jdk18on:1.85",
-    "org.bouncycastle:bcprov-jdk18on:1.85",
-    "org.bouncycastle:bcutil-jdk18on:1.85",
+    "org.bouncycastle:bcpkix-jdk18on:1.87",
+    "org.bouncycastle:bcprov-jdk18on:1.87",
+    "org.bouncycastle:bcutil-jdk18on:1.87",
 )
 configurations.configureEach {
     if (name == "androidApis") {
@@ -33,7 +33,7 @@ configurations.configureEach {
         if (toolConfiguration.startsWith("unified-test-platform-")) {
             toolDependencyHandler.add(
                 toolConfiguration,
-                toolDependencyHandler.platform("io.netty:netty-bom:4.1.137.Final"),
+                toolDependencyHandler.platform("io.netty:netty-bom:4.2.22.Final"),
             )
         }
     }
@@ -222,7 +222,7 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.2")
-    implementation("androidx.core:core-ktx:1.16.0")
+    implementation("androidx.core:core-ktx:1.20.0")
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
     implementation("com.github.topjohnwu.libsu:core:6.0.0")
@@ -230,5 +230,5 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test:runner:1.6.2")
-    androidTestImplementation("androidx.test.uiautomator:uiautomator:2.3.0")
+    androidTestImplementation("androidx.test.uiautomator:uiautomator:2.4.1")
 }
