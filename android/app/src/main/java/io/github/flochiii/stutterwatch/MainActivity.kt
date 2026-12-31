@@ -116,6 +116,7 @@ class MainActivity : ComponentActivity() {
     var showCardPreview by remember { mutableStateOf(false) }
     var updateInfo by remember { mutableStateOf<AndroidUpdateInfo?>(null) }
     var updateBusy by remember { mutableStateOf(false) }
+    var updateProgress by remember { mutableStateOf<Int?>(null) }
     var updateStatus by remember { mutableStateOf("") }
     var pendingCrash by remember { mutableStateOf<String?>(null) }
     var customReasonDialog by remember { mutableStateOf<String?>(null) }
@@ -174,12 +175,15 @@ class MainActivity : ComponentActivity() {
         val info = updateInfo ?: return
         if (updateBusy) return
         updateBusy = true
+        updateProgress = 0
         updateStatus = tr["updates_downloading"].replace("{percent}", "0")
         scope.launch {
             val res = AppUpdater.downloadAndInstall(context, info) { pct ->
+                updateProgress = pct.coerceIn(0, 100)
                 updateStatus = tr["updates_downloading"].replace("{percent}", pct.toString())
             }
             updateBusy = false
+            updateProgress = null
             res.onSuccess { launched ->
                 updateStatus = if (launched) tr["updates_installing"] else ""
             }.onFailure { e ->
@@ -549,8 +553,38 @@ class MainActivity : ComponentActivity() {
                                     Switch(prefs.autoCheckUpdates, { save(prefs.copy(autoCheckUpdates = it)) })
                                 }
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    OutlinedButton({ checkUpdates(true) }, enabled = !updateBusy) { Text(tr["updates_check_now"]) }
+                                    OutlinedButton(
+                                        onClick = { checkUpdates(true) },
+                                        enabled = !updateBusy,
+                                        border = BorderStroke(1.dp, Blue),
+                                        shape = RoundedCornerShape(6.dp)
+                                    ) { Text(tr["updates_check_now"], color = Ink) }
+                                    if (updateInfo != null) {
+                                        OutlinedButton(
+                                            onClick = { installUpdate() },
+                                            enabled = !updateBusy,
+                                            border = BorderStroke(1.dp, Orange),
+                                            shape = RoundedCornerShape(6.dp)
+                                        ) { Text(tr["updates_install"], color = Orange) }
+                                    }
                                     Text("v${BuildConfig.VERSION_NAME}", fontSize = 12.sp, color = Ink.copy(alpha = .7f))
+                                }
+                                if (updateBusy) {
+                                    val pct = updateProgress
+                                    if (pct != null) {
+                                        LinearProgressIndicator(
+                                            progress = { pct / 100f },
+                                            modifier = Modifier.fillMaxWidth().height(6.dp),
+                                            color = Blue,
+                                            trackColor = Line
+                                        )
+                                    } else {
+                                        LinearProgressIndicator(
+                                            modifier = Modifier.fillMaxWidth().height(6.dp),
+                                            color = Blue,
+                                            trackColor = Line
+                                        )
+                                    }
                                 }
                                 if (updateStatus.isNotBlank()) Text(updateStatus, fontSize = 12.sp, color = Blue)
                             }

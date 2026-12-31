@@ -49,7 +49,7 @@ pub fn default_monitor_charts() -> [MonitorChart; 4] {
     [
         MonitorChart::CpuRam,
         MonitorChart::DiskLatency,
-        MonitorChart::DpcIsr,
+        MonitorChart::PresentUi,
         MonitorChart::GpuVram,
     ]
 }

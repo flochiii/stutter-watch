@@ -1445,12 +1445,7 @@ pub(super) unsafe fn layout(hwnd: HWND, s: &mut State) {
                 },
             );
         }
-        let _ = RedrawWindow(
-            Some(hwnd),
-            None,
-            None,
-            RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN,
-        );
+        let _ = RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE | RDW_ALLCHILDREN);
     }
 }
 pub(super) fn set_text(hwnd: HWND, text: &str) {

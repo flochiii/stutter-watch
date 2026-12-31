@@ -62,8 +62,8 @@ fn run_with_visibility(path: &Path, show_panel: bool) -> Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_visible(show_panel)
-            .with_inner_size([1100.0, 800.0])
-            .with_min_inner_size([900.0, 680.0])
+            .with_inner_size([940.0, 660.0])
+            .with_min_inner_size([780.0, 540.0])
             .with_app_id("io.github.flochiii.StutterWatch")
             .with_icon(egui::IconData {
                 rgba,

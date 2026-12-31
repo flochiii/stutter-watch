@@ -295,8 +295,8 @@ pub fn open(shared: Arc<Mutex<Dashboard>>, sender: SyncSender<Command>) -> Resul
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            1120,
-            800,
+            960,
+            680,
             None,
             None,
             Some(instance),
@@ -418,8 +418,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                 WM_GETMINMAXINFO => {
                     let info = &mut *(lp.0 as *mut MINMAXINFO);
                     info.ptMinTrackSize = POINT {
-                        x: 940 * s.dpi / 96,
-                        y: 860 * s.dpi / 96,
+                        x: 780 * s.dpi / 96,
+                        y: 560 * s.dpi / 96,
                     };
                     return LRESULT(0);
                 }
@@ -1124,12 +1124,16 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                                 send(HWND(lp.0 as *mut _), CB_GETCURSEL, WPARAM(0), LPARAM(0)).0;
                             if (0..crate::config::MonitorChart::ALL.len() as isize).contains(&idx) {
                                 let chosen = crate::config::MonitorChart::ALL[idx as usize];
-                                let mut d = s.shared.lock().unwrap_or_else(|p| p.into_inner());
-                                d.config.monitor_charts[slot] = chosen;
-                                let path = d.config_path.clone();
-                                let cfg = d.config.clone();
-                                drop(d);
-                                let _ = cfg.save(&path);
+                                let (before, mut cfg) = {
+                                    let d = s.shared.lock().unwrap_or_else(|p| p.into_inner());
+                                    (d.config.clone(), d.config.clone())
+                                };
+                                cfg.monitor_charts[slot] = chosen;
+                                {
+                                    let mut d = s.shared.lock().unwrap_or_else(|p| p.into_inner());
+                                    d.config.monitor_charts[slot] = chosen;
+                                }
+                                submit_config(hwnd, s, before, cfg);
                                 layout::layout(hwnd, s);
                                 let _ = InvalidateRect(Some(hwnd), None, false);
                             }
