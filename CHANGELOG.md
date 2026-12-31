@@ -6,6 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.8.4] - 2026-12-31
+
+### Added
+- Dynamic Win32 text-width measurement and automatic row wrapping for Windows MCP checkboxes and Defender tip.
+- DXGI + PDH VRAM fallback in `src/collectors/gpu_optimus.rs` so Windows reports live VRAM % on hybrid laptops (while dGPU sleeps) and non-NVIDIA GPUs without waking sleeping hardware.
+
+### Changed
+- Reorganized Android Settings into four clean rounded cards with a collapsible **Customize overlay & graph nodes** section.
+- Switched Linux `check_row` to `TextWrapMode::Wrap` and Linux MCP controls to `horizontal_wrapped`.
+- Localized remaining Linux MCP strings, Android HUD/API 36 strings, export footer (`export_footer`), and repeated-run summaries (`run_markdown_localized`) across all 10 languages.
+
+### Fixed
+- Fixed Windows Settings **Graph nodes** button overlapping the **VRAM** checkbox row and tightened spacing above the footer bar.
+- Fixed **GPU / VRAM** legend and curve colors (`GPU` blue, `VRAM` amber) across `theme.rs` and `render.rs`.
+- Details: [docs/releases/v0.8.4.md](docs/releases/v0.8.4.md)
+
 ## [0.8.3] - 2026-12-31
 
 ### Added
