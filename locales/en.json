@@ -381,5 +381,6 @@
   "verdict_a_thermal_1": "Check airflow, fan curve, and ambient temperature.",
   "verdict_a_power_1": "Use a steady performance power plan during sessions and check USB/PCIe wake settings.",
   "verdict_a_fg_1": "Avoid alt-tabbing or background notification popups during sensitive frame pacing.",
-  "verdict_a_cpu_1": "Inspect top CPU consumers in the incident window."
+  "verdict_a_cpu_1": "Inspect top CPU consumers in the incident window.",
+  "mcp_enable_tip": "Agents will not see Stutter Watch until you add this MCP server to your AI client config (run: stutter-watch mcp print-config --client <client>)."
 }

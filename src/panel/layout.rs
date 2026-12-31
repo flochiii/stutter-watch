@@ -608,6 +608,7 @@ pub(super) unsafe fn setup(hwnd: HWND, s: &mut State) {
             LPARAM(0),
         );
         for (id, tip) in [
+            (679usize, labels.get("mcp_enable_tip")),
             (675usize, labels.get("mcp_t1_tip")),
             (676usize, labels.get("mcp_t2_tip")),
             (677usize, labels.get("mcp_t3_tip")),
@@ -947,7 +948,7 @@ pub(super) fn banner_offset(s: &State) -> i32 {
 }
 pub(super) fn plot_geometry(s: &State, width: i32, height: i32) -> (f32, f32, f32) {
     let top = (if s.page == 2 {
-        330
+        352
     } else {
         crate::design::LIVE_TOP
     } + banner_offset(s)) as f32;
@@ -1167,7 +1168,7 @@ pub(super) unsafe fn layout(hwnd: HWND, s: &mut State) {
                 204 => (18, 444 + b, apply_w.max(115), 30),
                 205 => (18, 486 + b, 180, 28),
                 44 => (18, 500 + b, width - 36, (height - 586 - b).max(35)),
-                45 => (18, 242 + b, width - 36, 80),
+                45 => (18, 242 + b, width - 36, 102),
                 301 => (18, 72 + b, incident_action_widths[0], 30),
                 302 => (
                     18 + incident_action_widths[0] + crate::design::GAP,
@@ -1294,7 +1295,8 @@ pub(super) unsafe fn layout(hwnd: HWND, s: &mut State) {
                 }
                 656 => (settings_x, 584 + b, 230, 28),
                 670 => (settings_x, 620 + b, (width - settings_x - 18).max(200), 20),
-                671 => (settings_x, 642 + b, (width - settings_x - 18).max(230), 22),
+                671 => (settings_x, 642 + b, 230, 22),
+                679 => (settings_x + 234, 644 + b, 18, 18),
                 672 => (settings_x, 666 + b, 134, 22),
                 675 => (settings_x + 136, 668 + b, 18, 18),
                 673 => (settings_x + 162, 666 + b, 134, 22),

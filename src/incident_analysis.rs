@@ -313,6 +313,12 @@ fn culprit_rank(p: &ProcessCulprit) -> f64 {
     }
 }
 
+fn is_self_process(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
+    stem == "stutter-watch" || stem == "stutter_watch"
+}
+
 fn scan_samples<'a>(samples: impl Iterator<Item = &'a Sample>, config: &Config) -> WindowSignals {
     let mut out = WindowSignals::default();
     for sample in samples {
@@ -334,6 +340,7 @@ fn scan_samples<'a>(samples: impl Iterator<Item = &'a Sample>, config: &Config) 
         for p in &sample.cpu.top {
             if p.cpu_pct > 2.0
                 && let Some(name) = sanitize_program(&p.name)
+                && !is_self_process(&name)
             {
                 let entry = out.cpu.entry(name).or_insert((0.0, 0));
                 entry.0 = entry.0.max(p.cpu_pct);
@@ -345,6 +352,7 @@ fn scan_samples<'a>(samples: impl Iterator<Item = &'a Sample>, config: &Config) 
                 / 1_048_576.0;
             if mb_s > 1.0
                 && let Some(name) = sanitize_program(&p.name)
+                && !is_self_process(&name)
             {
                 let entry = out.io.entry(name).or_insert((0.0, 0));
                 entry.0 = entry.0.max(mb_s);
@@ -355,6 +363,7 @@ fn scan_samples<'a>(samples: impl Iterator<Item = &'a Sample>, config: &Config) 
             for p in &adapter.processes {
                 if p.usage_pct > 10.0
                     && let Some(name) = p.name.as_deref().and_then(sanitize_program)
+                    && !is_self_process(&name)
                 {
                     let entry = out.gpu.entry(name).or_insert((0.0, 0));
                     entry.0 = entry.0.max(p.usage_pct);

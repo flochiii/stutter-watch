@@ -381,5 +381,6 @@
   "verdict_a_thermal_1": "检查风道、风扇曲线和环境温度。",
   "verdict_a_power_1": "使用稳定的高性能电源计划。",
   "verdict_a_fg_1": "测试期间避免 alt-tab 和弹窗通知。",
-  "verdict_a_cpu_1": "检查事件窗口内 CPU 占用最高的进程。"
+  "verdict_a_cpu_1": "检查事件窗口内 CPU 占用最高的进程。",
+  "mcp_enable_tip": "在 AI 客户端配置中添加此 MCP 服务器之前，代理无法看到 Stutter Watch（命令：stutter-watch mcp print-config --client <client>）。"
 }

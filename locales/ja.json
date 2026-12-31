@@ -381,5 +381,6 @@
   "verdict_a_thermal_1": "エアフロー・ファンカーブ・室温を確認してください。",
   "verdict_a_power_1": "安定した高パフォーマンス電源プランを使用してください。",
   "verdict_a_fg_1": "計測中の alt-tab や通知ポップアップを避けてください。",
-  "verdict_a_cpu_1": "インシデント中の CPU 上位プロセスを確認してください。"
+  "verdict_a_cpu_1": "インシデント中の CPU 上位プロセスを確認してください。",
+  "mcp_enable_tip": "AI クライアントの設定にこの MCP サーバーを追加するまで、エージェントから Stutter Watch は見えません（stutter-watch mcp print-config --client <client>）。"
 }

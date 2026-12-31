@@ -381,5 +381,6 @@
   "verdict_a_thermal_1": "Revisa flujo de aire, ventiladores y temperatura ambiente.",
   "verdict_a_power_1": "Usa un plan de energía estable de alto rendimiento.",
   "verdict_a_fg_1": "Evita alt-tab y notificaciones emergentes durante la prueba.",
-  "verdict_a_cpu_1": "Revisa los procesos con mayor uso de CPU en el incidente."
+  "verdict_a_cpu_1": "Revisa los procesos con mayor uso de CPU en el incidente.",
+  "mcp_enable_tip": "Los agentes de IA no verán Stutter Watch hasta que agregues este servidor MCP a la configuración de tu cliente (stutter-watch mcp print-config --client <client>)."
 }
