@@ -22,13 +22,16 @@ pub(super) fn check_row(
     width: f32,
     height: f32,
 ) -> egui::Response {
-    let size = Vec2::new(width, height);
+    let size = Vec2::new(width.min(ui.available_width().max(width)), height);
     ui.allocate_ui_with_layout(
         size,
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
-            ui.set_min_size(size);
-            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+            ui.set_min_size(Vec2::new(
+                width.min(ui.available_width().max(120.0)),
+                height,
+            ));
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
             ui.checkbox(checked, label)
         },
     )
