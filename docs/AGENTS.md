@@ -55,5 +55,7 @@ Useful read-only commands:
 - `stutter-watch doctor --json`
 - `stutter-watch verify <file> --json`
 - `stutter-watch analyze <file> --format json`
-- `stutter-watch compare <before> <after> --format json`
+- `stutter-watch compare <before> <after> --format json [--fail-on-regression] [--max-regression-pct 5.0]` (exits with code `3` when p99 frame time regresses beyond threshold)
 - `stutter-watch summarize <run1> <run2> ... --format json`
+
+Offline `analyze` verdicts (`src/analysis/verdict.rs`) perform temporal correlation within `±500 ms` / `±2000 ms` around frame-time spikes, include top-process attribution, report real loss/gap counters when known, and localize output across all 10 interface languages.

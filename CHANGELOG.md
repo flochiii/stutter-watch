@@ -6,6 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-31
+
+### Added
+- Temporally correlated verdict engine (`src/analysis/verdict.rs`) with `±500 ms` / `±2000 ms` spike windows, top-process attribution, AV/indexer scan detection, thermal clock-drop verification, power/foreground transition hypotheses, and 24 evaluation tests.
+- Full 10-language localization for verdict outputs (`verdict_*` keys across all `locales/*.json`).
+- `--fail-on-regression` and `--max-regression-pct` (exit code `3`) on `stutter-watch compare`.
+- Localized `ⓘ` tooltip next to `Enable local MCP server` explaining client config registration.
+
+### Changed
+- Read real `loss_counters_known`, `source_loss`, and `gap_before_ms` counts in `CoverageReport`.
+- Added concise `Captured locally with Stutter Watch (no hooks, GPLv3)` footer to exported Markdown reports and PNG cards.
+- Removed remaining production `.unwrap()` calls from `stutter-watch` library code (`src/capture_import.rs`, `src/mangohud.rs`, `src/updater/http.rs`).
+- Updated `docs/AGENTS.md` and `.github/ISSUE_TEMPLATE/bug_report.yml` placeholder for `v0.8.2`.
+
+### Fixed
+- Fixed Windows Settings update banner spacing, `AI Access (MCP)` footer clipping, `T3 ⓘ` alignment, Defender tip wrapping, and missing MCP/Defender localizations.
+- Fixed Windows Incidents summary clipping (`45` height `80 → 102`, charts top `330 → 352`).
+- Excluded `stutter-watch` / `stutter-watch.exe` from incident CPU/I/O/GPU suspect attribution.
+- Repaired broken right borders in `docs/images/android-collage.png`.
+- Details: [docs/releases/v0.8.2.md](docs/releases/v0.8.2.md)
+
 ## [0.8.1] - 2026-12-21
 
 ### Changed
