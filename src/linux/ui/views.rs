@@ -342,22 +342,20 @@ impl App {
                     ui.label(self.update_status_text(t));
                 });
                 right.add_space(12.0);
-                right.colored_label(color(design::BLUE), "AI Access (MCP)");
+                right.colored_label(color(design::BLUE), t.get("mcp_heading"));
                 right.add_space(6.0);
                 let mut mcp_changed = false;
-                mcp_changed |= check_row(
-                    right,
-                    &mut self.config.mcp.enabled,
-                    "Enable local MCP server (disabled by default)",
-                    360.0,
-                    22.0,
-                )
-                .changed();
+                right.horizontal_wrapped(|ui| {
+                    mcp_changed |= ui
+                        .checkbox(&mut self.config.mcp.enabled, t.get("mcp_enable"))
+                        .changed();
+                    ui.small_button("ⓘ").on_hover_text(t.get("mcp_enable_tip"));
+                });
                 if self.config.mcp.enabled {
                     let mcp_scope_row =
                         |ui: &mut egui::Ui, value: &mut bool, label: &str, tip: &str| -> bool {
-                            ui.horizontal(|ui| {
-                                let changed = check_row(ui, value, label, 330.0, 22.0).changed();
+                            ui.horizontal_wrapped(|ui| {
+                                let changed = ui.checkbox(value, label).changed();
                                 ui.small_button("ⓘ").on_hover_text(tip);
                                 changed
                             })
@@ -366,36 +364,34 @@ impl App {
                     mcp_changed |= mcp_scope_row(
                         right,
                         &mut self.config.mcp.scopes.read,
-                        "T0: Read-only status, captures, and analysis",
+                        "T0: Read-only",
                         "T0 (Read-only): inspect status, series, incidents, captures, reports, config, and diagnostics. Never modifies files or settings.",
                     );
                     mcp_changed |= mcp_scope_row(
                         right,
                         &mut self.config.mcp.scopes.additive,
-                        "T1: Additive mark, metadata, and exports",
-                        "T1 (Additive): create manual marks, update capture metadata/regions, import CSVs, export reports/cards, and open the panel. Never deletes data or edits config.",
+                        t.get("mcp_t1"),
+                        t.get("mcp_t1_tip"),
                     );
                     mcp_changed |= mcp_scope_row(
                         right,
                         &mut self.config.mcp.scopes.configure,
-                        "T2: Config & HUD changes (dry-run default)",
-                        "T2 (Configure): patch configuration, privacy, HUD, and autostart settings. Uses dryRun=true by default and refuses elevated contexts.",
+                        t.get("mcp_t2"),
+                        t.get("mcp_t2_tip"),
                     );
                     mcp_changed |= mcp_scope_row(
                         right,
                         &mut self.config.mcp.scopes.destructive,
-                        "T3: Destructive actions (confirm token required)",
-                        "T3 (Destructive): delete captures, prune exports, compress history, or shut down the recorder. Requires dryRun=false and an explicit confirm token.",
+                        t.get("mcp_t3"),
+                        t.get("mcp_t3_tip"),
                     );
-                    mcp_changed |= check_row(
-                        right,
-                        &mut self.config.mcp.redact_private,
-                        "Redact private paths and window titles",
-                        360.0,
-                        22.0,
-                    )
-                    .changed();
-                    right.horizontal(|ui| {
+                    mcp_changed |= right
+                        .checkbox(
+                            &mut self.config.mcp.redact_private,
+                            "Redact private paths and window titles",
+                        )
+                        .changed();
+                    right.horizontal_wrapped(|ui| {
                         if ui.button("Copy MCP config").clicked() {
                             let exe = std::env::current_exe()
                                 .unwrap_or_else(|_| std::path::PathBuf::from("stutter-watch"));

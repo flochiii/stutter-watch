@@ -397,114 +397,165 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 3 -> CaptureWorkbench(tr,state,Modifier.weight(1f))
-                4 -> LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                    item { Section(tr["language"]) }
-                    item { LanguagePicker(prefs,tr) { save(prefs.copy(language=it)) } }
-                    item { Section(tr["energy"]) }
-                    item { Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) { Energy.entries.forEach { mode -> FilterChip(selected=prefs.energy==mode,onClick={save(prefs.copy(energy=mode))},label={Text(tr[mode.name.lowercase()])},shape=RoundedCornerShape(6.dp),modifier=Modifier.weight(1f).height(42.dp)) } } }
-                    item { Text(tr[if(prefs.energy==Energy.Eco) "eco_help" else "full_help"],fontSize=12.sp,color=Ink.copy(alpha=.7f)) }
-                    item { SourceRow(tr["autostart"],prefs.autostart,{save(prefs.copy(autostart=it))}) { information="bg_settings" } }
-                    item { Control(tr["unrestricted"]) { context.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:${context.packageName}"))) } }
-                    item { Section(tr["overlay"]) }
-                    item { SourceRow(tr["overlay"],prefs.overlay,{ enabled ->
-                        if(enabled && !android.provider.Settings.canDrawOverlays(context)) context.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,Uri.parse("package:${context.packageName}")))
-                        save(prefs.copy(overlay=enabled))
-                    }) { information="overlay_permission" } }
-                    if(prefs.overlay && !android.provider.Settings.canDrawOverlays(context)) item {
-                        Control(tr["overlay_permission"]) { context.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,Uri.parse("package:${context.packageName}"))) }
-                    }
-                    item { SourceRow(tr["overlay_lock"],prefs.overlayLocked,{save(prefs.copy(overlayLocked=it))}) { information="overlay_drag_hint" } }
-                    item { Text(tr["overlay_drag_hint"],fontSize=12.sp,color=Ink.copy(alpha=.7f)) }
-                    item { Control(tr["overlay_reset_pos"]) { save(prefs.copy(overlayX=24,overlayY=140)) } }
-                    item { SourceRow(tr["overlay_compact"],prefs.overlayCompact,{save(prefs.copy(overlayCompact=it))}) { information="overlay" } }
-                    item { SourceRow(tr["hud_text_outline"],prefs.overlayTextOutline,{save(prefs.copy(overlayTextOutline=it))}) { information="overlay" } }
-                    item { SourceRow(tr["overlay_graph"],prefs.overlayGraph,{save(prefs.copy(overlayGraph=it))}) { information="frames_help" } }
-                    item {
-                        Column(Modifier.fillMaxWidth().padding(vertical=4.dp)) {
-                            Text("${tr["overlay_opacity"]}: ${prefs.overlayOpacity}%",fontSize=13.sp,color=Ink)
-                            Slider(
-                                value = prefs.overlayOpacity.toFloat(),
-                                onValueChange = { save(prefs.copy(overlayOpacity = it.toInt().coerceIn(0, 100))) },
-                                valueRange = 0f..100f
-                            )
+                4 -> {
+                    var overlayExpanded by remember { mutableStateOf(false) }
+                    LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        item {
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .background(Panel, RoundedCornerShape(10.dp))
+                                    .border(1.dp, Line, RoundedCornerShape(10.dp))
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Section(tr["language"])
+                                LanguagePicker(prefs, tr) { save(prefs.copy(language = it)) }
+                                Section(tr["energy"])
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Energy.entries.forEach { mode ->
+                                        FilterChip(
+                                            selected = prefs.energy == mode,
+                                            onClick = { save(prefs.copy(energy = mode)) },
+                                            label = { Text(tr[mode.name.lowercase()]) },
+                                            shape = RoundedCornerShape(6.dp),
+                                            modifier = Modifier.weight(1f).height(42.dp)
+                                        )
+                                    }
+                                }
+                                Text(tr[if (prefs.energy == Energy.Eco) "eco_help" else "full_help"], fontSize = 12.sp, color = Ink.copy(alpha = .7f))
+                                SourceRow(tr["autostart"], prefs.autostart, { save(prefs.copy(autostart = it)) }) { information = "bg_settings" }
+                                Control(tr["unrestricted"]) {
+                                    context.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
+                                }
+                            }
                         }
-                    }
-                    item {
-                        Column(Modifier.fillMaxWidth().padding(vertical=4.dp)) {
-                            Text("${tr["hud_graph_width"]}: ${prefs.overlayGraphWidthDp} dp",fontSize=13.sp,color=Ink)
-                            Slider(
-                                value = prefs.overlayGraphWidthDp.toFloat(),
-                                onValueChange = { save(prefs.copy(overlayGraphWidthDp = it.toInt().coerceIn(120, 360))) },
-                                valueRange = 120f..360f
-                            )
+                        item {
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .background(Panel, RoundedCornerShape(10.dp))
+                                    .border(1.dp, Line, RoundedCornerShape(10.dp))
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Section(tr["overlay"])
+                                SourceRow(tr["overlay"], prefs.overlay, { enabled ->
+                                    if (enabled && !android.provider.Settings.canDrawOverlays(context)) {
+                                        context.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")))
+                                    }
+                                    save(prefs.copy(overlay = enabled))
+                                }) { information = "overlay_permission" }
+                                if (prefs.overlay && !android.provider.Settings.canDrawOverlays(context)) {
+                                    Control(tr["overlay_permission"]) {
+                                        context.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")))
+                                    }
+                                }
+                                SourceRow(tr["overlay_lock"], prefs.overlayLocked, { save(prefs.copy(overlayLocked = it)) }) { information = "overlay_drag_hint" }
+                                SourceRow(tr["overlay_compact"], prefs.overlayCompact, { save(prefs.copy(overlayCompact = it)) }) { information = "overlay" }
+                                SourceRow(tr["hud_text_outline"], prefs.overlayTextOutline, { save(prefs.copy(overlayTextOutline = it)) }) { information = "overlay" }
+                                SourceRow(tr["overlay_graph"], prefs.overlayGraph, { save(prefs.copy(overlayGraph = it)) }) { information = "frames_help" }
+                                TextButton(
+                                    onClick = { overlayExpanded = !overlayExpanded },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        if (overlayExpanded) "▾ ${tr["hud_node_editor"]} & style" else "▸ ${tr["hud_node_editor"]} & style",
+                                        fontSize = 13.sp,
+                                        color = Blue
+                                    )
+                                }
+                                if (overlayExpanded) {
+                                    Text(tr["overlay_drag_hint"], fontSize = 12.sp, color = Ink.copy(alpha = .7f))
+                                    Control(tr["overlay_reset_pos"]) { save(prefs.copy(overlayX = 24, overlayY = 140)) }
+                                    Text("${tr["overlay_opacity"]}: ${prefs.overlayOpacity}%", fontSize = 13.sp, color = Ink)
+                                    Slider(
+                                        value = prefs.overlayOpacity.toFloat(),
+                                        onValueChange = { save(prefs.copy(overlayOpacity = it.toInt().coerceIn(0, 100))) },
+                                        valueRange = 0f..100f
+                                    )
+                                    Text("${tr["hud_graph_width"]}: ${prefs.overlayGraphWidthDp} dp", fontSize = 13.sp, color = Ink)
+                                    Slider(
+                                        value = prefs.overlayGraphWidthDp.toFloat(),
+                                        onValueChange = { save(prefs.copy(overlayGraphWidthDp = it.toInt().coerceIn(120, 360))) },
+                                        valueRange = 120f..360f
+                                    )
+                                    Text("${tr["hud_scale"]}: ${prefs.overlayScalePct}%", fontSize = 13.sp, color = Ink)
+                                    Slider(
+                                        value = prefs.overlayScalePct.toFloat(),
+                                        onValueChange = { save(prefs.copy(overlayScalePct = it.toInt().coerceIn(75, 160))) },
+                                        valueRange = 75f..160f
+                                    )
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        val accents = listOf("rtss_orange" to "RTSS Orange", "severity" to "Severity", "cyan" to "Cyan", "green" to "Green", "white" to "White")
+                                        items(accents) { (id, label) ->
+                                            FilterChip(
+                                                selected = prefs.overlayAccent == id,
+                                                onClick = { save(prefs.copy(overlayAccent = id)) },
+                                                label = { Text(label, fontSize = 11.sp) },
+                                                shape = RoundedCornerShape(6.dp)
+                                            )
+                                        }
+                                    }
+                                    val hasPriv = prefs.access != Access.Standard
+                                    val privReason = tr["system_access_required"]
+                                    val headroomReason = if (Build.VERSION.SDK_INT < 36) "Android 16+ (API 36) required" else null
+                                    OverlayMetricRow(tr["fps"], prefs.overlayFps, hasPriv && prefs.frames, privReason, { customReasonDialog = it }) { save(prefs.copy(overlayFps = it)) }
+                                    OverlayMetricRow(tr["frame_duration"], prefs.overlayFrameMs, hasPriv && prefs.frames, privReason, { customReasonDialog = it }) { save(prefs.copy(overlayFrameMs = it)) }
+                                    OverlayMetricRow("CPU", prefs.overlayCpu, hasPriv && prefs.cpu, privReason, { customReasonDialog = it }) { save(prefs.copy(overlayCpu = it)) }
+                                    OverlayMetricRow(tr["cpu_frequency"], prefs.overlayCpuFreq, prefs.cpu, privReason, { customReasonDialog = it }) { save(prefs.copy(overlayCpuFreq = it)) }
+                                    OverlayMetricRow(tr["cpu_headroom"], prefs.overlayCpuHeadroom, headroomReason == null && prefs.cpu, headroomReason ?: privReason, { customReasonDialog = it }) { save(prefs.copy(overlayCpuHeadroom = it)) }
+                                    OverlayMetricRow(tr["gpu_headroom"], prefs.overlayGpuHeadroom, headroomReason == null && prefs.gpu, headroomReason ?: privReason, { customReasonDialog = it }) { save(prefs.copy(overlayGpuHeadroom = it)) }
+                                    OverlayMetricRow(tr["gpu_sensors"], prefs.overlayGpuFreq, prefs.gpu, privReason, { customReasonDialog = it }) { save(prefs.copy(overlayGpuFreq = it)) }
+                                    OverlayMetricRow("RAM", prefs.overlayRam, prefs.memory, privReason, { customReasonDialog = it }) { save(prefs.copy(overlayRam = it)) }
+                                    OverlayMetricRow(tr["battery"], prefs.overlayBatteryPct, prefs.battery, privReason, { customReasonDialog = it }) { save(prefs.copy(overlayBatteryPct = it)) }
+                                    OverlayMetricRow(tr["battery_temperature"], prefs.overlayBatteryTemp, prefs.battery, privReason, { customReasonDialog = it }) { save(prefs.copy(overlayBatteryTemp = it)) }
+                                    OverlayMetricRow(tr["battery_power"], prefs.overlayBatteryPower, prefs.battery, privReason, { customReasonDialog = it }) { save(prefs.copy(overlayBatteryPower = it)) }
+                                    OverlayNodeGraphBuilder(
+                                        prefs = prefs,
+                                        tr = tr,
+                                        onSave = { save(it) },
+                                        onUnavailableClick = { reason -> customReasonDialog = reason }
+                                    )
+                                }
+                            }
                         }
-                    }
-                    item {
-                        Column(Modifier.fillMaxWidth().padding(vertical=4.dp)) {
-                            Text("${tr["hud_scale"]}: ${prefs.overlayScalePct}%",fontSize=13.sp,color=Ink)
-                            Slider(
-                                value = prefs.overlayScalePct.toFloat(),
-                                onValueChange = { save(prefs.copy(overlayScalePct = it.toInt().coerceIn(75, 160))) },
-                                valueRange = 75f..160f
-                            )
+                        item {
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .background(Panel, RoundedCornerShape(10.dp))
+                                    .border(1.dp, Line, RoundedCornerShape(10.dp))
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Section(tr["diag_logs_section"])
+                                HistoryEditor(prefs, tr) { save(it) }
+                                Control(tr["export_log_report"], Modifier.fillMaxWidth()) { shareLogReport() }
+                            }
                         }
-                    }
-                    item {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            val accents = listOf("rtss_orange" to "RTSS Orange", "severity" to "Severity", "cyan" to "Cyan", "green" to "Green", "white" to "White")
-                            items(accents) { (id, label) ->
-                                FilterChip(
-                                    selected = prefs.overlayAccent == id,
-                                    onClick = { save(prefs.copy(overlayAccent = id)) },
-                                    label = { Text(label, fontSize = 11.sp) },
-                                    shape = RoundedCornerShape(6.dp)
-                                )
+                        item {
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .background(Panel, RoundedCornerShape(10.dp))
+                                    .border(1.dp, Line, RoundedCornerShape(10.dp))
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Section(tr["settings_updates"])
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text(tr["updates_auto_check"], fontSize = 14.sp, modifier = Modifier.weight(1f))
+                                    Switch(prefs.autoCheckUpdates, { save(prefs.copy(autoCheckUpdates = it)) })
+                                }
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    OutlinedButton({ checkUpdates(true) }, enabled = !updateBusy) { Text(tr["updates_check_now"]) }
+                                    Text("v${BuildConfig.VERSION_NAME}", fontSize = 12.sp, color = Ink.copy(alpha = .7f))
+                                }
+                                if (updateStatus.isNotBlank()) Text(updateStatus, fontSize = 12.sp, color = Blue)
                             }
                         }
                     }
-                    item {
-                        val hasPriv = prefs.access != Access.Standard
-                        val privReason = tr["system_access_required"]
-                        val headroomReason = if (Build.VERSION.SDK_INT < 36) "Android 16+ (API 36) required" else null
-                        Column {
-                            OverlayMetricRow(tr["fps"], prefs.overlayFps, hasPriv && prefs.frames, privReason, { customReasonDialog = it }) { save(prefs.copy(overlayFps = it)) }
-                            OverlayMetricRow(tr["frame_duration"], prefs.overlayFrameMs, hasPriv && prefs.frames, privReason, { customReasonDialog = it }) { save(prefs.copy(overlayFrameMs = it)) }
-                            OverlayMetricRow("CPU", prefs.overlayCpu, hasPriv && prefs.cpu, privReason, { customReasonDialog = it }) { save(prefs.copy(overlayCpu = it)) }
-                            OverlayMetricRow(tr["cpu_frequency"], prefs.overlayCpuFreq, prefs.cpu, privReason, { customReasonDialog = it }) { save(prefs.copy(overlayCpuFreq = it)) }
-                            OverlayMetricRow(tr["cpu_headroom"], prefs.overlayCpuHeadroom, headroomReason == null && prefs.cpu, headroomReason ?: privReason, { customReasonDialog = it }) { save(prefs.copy(overlayCpuHeadroom = it)) }
-                            OverlayMetricRow(tr["gpu_headroom"], prefs.overlayGpuHeadroom, headroomReason == null && prefs.gpu, headroomReason ?: privReason, { customReasonDialog = it }) { save(prefs.copy(overlayGpuHeadroom = it)) }
-                            OverlayMetricRow(tr["gpu_sensors"], prefs.overlayGpuFreq, prefs.gpu, privReason, { customReasonDialog = it }) { save(prefs.copy(overlayGpuFreq = it)) }
-                            OverlayMetricRow("RAM", prefs.overlayRam, prefs.memory, privReason, { customReasonDialog = it }) { save(prefs.copy(overlayRam = it)) }
-                            OverlayMetricRow(tr["battery"], prefs.overlayBatteryPct, prefs.battery, privReason, { customReasonDialog = it }) { save(prefs.copy(overlayBatteryPct = it)) }
-                            OverlayMetricRow(tr["battery_temperature"], prefs.overlayBatteryTemp, prefs.battery, privReason, { customReasonDialog = it }) { save(prefs.copy(overlayBatteryTemp = it)) }
-                            OverlayMetricRow(tr["battery_power"], prefs.overlayBatteryPower, prefs.battery, privReason, { customReasonDialog = it }) { save(prefs.copy(overlayBatteryPower = it)) }
-                        }
-                    }
-                    item {
-                        OverlayNodeGraphBuilder(
-                            prefs = prefs,
-                            tr = tr,
-                            onSave = { save(it) },
-                            onUnavailableClick = { reason -> customReasonDialog = reason }
-                        )
-                    }
-                    item { Section(tr["diag_logs_section"]) }
-                    item { Control(tr["export_log_report"], Modifier.fillMaxWidth()) { shareLogReport() } }
-                    item { HistoryEditor(prefs,tr) { save(it) } }
-                    item { Section(tr["settings_updates"]) }
-                    item {
-                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
-                            Text(tr["updates_auto_check"],fontSize=14.sp,modifier=Modifier.weight(1f))
-                            Switch(prefs.autoCheckUpdates,{ save(prefs.copy(autoCheckUpdates=it)) })
-                        }
-                    }
-                    item {
-                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-                            OutlinedButton({ checkUpdates(true) },enabled=!updateBusy) { Text(tr["updates_check_now"]) }
-                            Text("v${BuildConfig.VERSION_NAME}",fontSize=12.sp,color=Ink.copy(alpha=.7f))
-                        }
-                    }
-                    if(updateStatus.isNotBlank()) item { Text(updateStatus,fontSize=12.sp,color=Blue) }
                 }
             }
             if(state.detail.isNotBlank()) TextButton(onClick={information="technical"}) { Text(tr["details"],fontSize=12.sp) }
