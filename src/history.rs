@@ -34,7 +34,7 @@ pub fn restore(config: &Config, end: u64) -> Result<Vec<Point>> {
                         .entry(p.ts)
                         .and_modify(|old: &mut Point| {
                             old.alerts |= p.alerts;
-                            for i in 0..8 {
+                            for i in 0..10 {
                                 if p.values[i].is_some() {
                                     old.values[i] = p.values[i];
                                 }
@@ -78,7 +78,7 @@ fn summary_points(summary: &Summary, config: &Config) -> Vec<Point> {
                 (stats.min_value_ts_ms, stats.min),
                 (stats.max_value_ts_ms, stats.max),
             ] {
-                let mut values = [None; 8];
+                let mut values = [None; 10];
                 values[metric] = Some(value);
                 points.push(Point {
                     ts: if ts == 0 { summary.start_ms } else { ts },

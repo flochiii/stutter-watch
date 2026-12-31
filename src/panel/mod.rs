@@ -170,7 +170,7 @@ pub(super) struct State {
     pub(super) incident_message: Option<&'static str>,
     pub(super) dpi: i32,
     pub(super) last_incident_refresh: std::time::Instant,
-    pub(super) shown: [bool; 8],
+    pub(super) shown: [bool; 10],
     pub(super) surface: Option<Surface>,
     pub(super) theme: Theme,
     pub(super) details_window: HWND,
@@ -268,7 +268,7 @@ pub fn open(shared: Arc<Mutex<Dashboard>>, sender: SyncSender<Command>) -> Resul
             incident_message: None,
             dpi: 96,
             last_incident_refresh: std::time::Instant::now(),
-            shown: [true; 8],
+            shown: [true; 10],
             surface: None,
             theme: Theme::new(),
             details_window: HWND::default(),
@@ -1111,12 +1111,28 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                             select_incident(s);
                             let _ = InvalidateRect(Some(hwnd), None, false);
                         }
-                        400..=407 => {
+                        400..=409 => {
                             let id = wp.0 & 0xffff;
                             s.shown[id - 400] =
                                 send(HWND(lp.0 as *mut _), BM_GETCHECK, WPARAM(0), LPARAM(0)).0
                                     == 1;
                             let _ = InvalidateRect(Some(hwnd), None, false);
+                        }
+                        681..=684 if (wp.0 >> 16) as u32 == CBN_SELCHANGE => {
+                            let slot = (wp.0 & 0xffff) - 681;
+                            let idx =
+                                send(HWND(lp.0 as *mut _), CB_GETCURSEL, WPARAM(0), LPARAM(0)).0;
+                            if (0..crate::config::MonitorChart::ALL.len() as isize).contains(&idx) {
+                                let chosen = crate::config::MonitorChart::ALL[idx as usize];
+                                let mut d = s.shared.lock().unwrap_or_else(|p| p.into_inner());
+                                d.config.monitor_charts[slot] = chosen;
+                                let path = d.config_path.clone();
+                                let cfg = d.config.clone();
+                                drop(d);
+                                let _ = cfg.save(&path);
+                                layout::layout(hwnd, s);
+                                let _ = InvalidateRect(Some(hwnd), None, false);
+                            }
                         }
                         _ => {}
                     }

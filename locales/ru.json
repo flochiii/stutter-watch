@@ -382,5 +382,7 @@
   "verdict_a_power_1": "Используйте стабильный план электропитания во время сессий.",
   "verdict_a_fg_1": "Избегайте alt-tab и всплывающих уведомлений во время замера.",
   "verdict_a_cpu_1": "Проверьте основные процессы по нагрузке на CPU в окне инцидента.",
-  "mcp_enable_tip": "ИИ-агенты не увидят Stutter Watch, пока вы не добавите этот MCP-сервер в конфиг своего клиента (команда: stutter-watch mcp print-config --client <client>)."
+  "mcp_enable_tip": "ИИ-агенты не увидят Stutter Watch, пока вы не добавите этот MCP-сервер в конфиг своего клиента (команда: stutter-watch mcp print-config --client <client>).",
+  "monitor_charts_heading": "Графики монитора",
+  "graph_gpu": "GPU / VRAM, %"
 }

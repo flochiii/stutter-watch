@@ -580,15 +580,26 @@ pub(super) unsafe fn paint(hwnd: HWND, s: &mut State) {
         let width = (logical_width as f64 * k).ceil() as i32;
         let mut charts = Vec::new();
         let mango = s.page == 2 && s.mango_view;
-        let definitions = if mango {
+        let chart_slots = s
+            .shared
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .config
+            .monitor_charts;
+        let definitions: Vec<(&'static str, Vec<usize>)> = if mango {
             vec![("frame_time", vec![3]), ("fps", vec![4])]
-        } else {
+        } else if s.page == 2 {
             vec![
                 ("graph_cpu", vec![0, 1]),
                 ("graph_disk", vec![2, 7]),
                 ("graph_response", vec![3, 4]),
                 ("graph_dpc", vec![5, 6]),
             ]
+        } else {
+            chart_slots
+                .iter()
+                .map(|c| (c.label_key(), c.series().to_vec()))
+                .collect()
         };
         for (i, (key, series)) in definitions.into_iter().enumerate() {
             let left = (crate::design::MARGIN as f64 * k) as i32
@@ -720,7 +731,7 @@ unsafe fn chart(
         } else {
             points.first().map(|p| p.ts).unwrap_or(0)
         };
-        let max = if !relative && series.iter().any(|&metric| metric < 2) {
+        let max = if !relative && series.iter().any(|&metric| matches!(metric, 0 | 1 | 8 | 9)) {
             100.0
         } else {
             points

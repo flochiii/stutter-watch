@@ -382,5 +382,7 @@
   "verdict_a_power_1": "Stabilen Höchstleistungs-Energiesparplan verwenden.",
   "verdict_a_fg_1": "Alt-Tab und Benachrichtigungs-Popups während Messungen vermeiden.",
   "verdict_a_cpu_1": "Top-CPU-Verbraucher im Vorfallsfenster prüfen.",
-  "mcp_enable_tip": "KI-Agenten sehen Stutter Watch erst, wenn Sie diesen MCP-Server in Ihrer Client-Konfiguration hinzufügen (stutter-watch mcp print-config --client <client>)."
+  "mcp_enable_tip": "KI-Agenten sehen Stutter Watch erst, wenn Sie diesen MCP-Server in Ihrer Client-Konfiguration hinzufügen (stutter-watch mcp print-config --client <client>).",
+  "monitor_charts_heading": "Monitor-Diagramme",
+  "graph_gpu": "GPU / VRAM, %"
 }

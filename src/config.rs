@@ -5,6 +5,55 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MonitorChart {
+    CpuRam,
+    DiskLatency,
+    DpcIsr,
+    GpuVram,
+    PresentUi,
+}
+
+impl MonitorChart {
+    pub const ALL: [MonitorChart; 5] = [
+        Self::CpuRam,
+        Self::DiskLatency,
+        Self::DpcIsr,
+        Self::GpuVram,
+        Self::PresentUi,
+    ];
+
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::CpuRam => "graph_cpu",
+            Self::DiskLatency => "graph_disk",
+            Self::DpcIsr => "graph_dpc",
+            Self::GpuVram => "graph_gpu",
+            Self::PresentUi => "graph_response",
+        }
+    }
+
+    pub fn series(self) -> &'static [usize] {
+        match self {
+            Self::CpuRam => &[0, 1],
+            Self::DiskLatency => &[2, 7],
+            Self::DpcIsr => &[5, 6],
+            Self::GpuVram => &[8, 9],
+            Self::PresentUi => &[3, 4],
+        }
+    }
+}
+
+pub fn default_monitor_charts() -> [MonitorChart; 4] {
+    [
+        MonitorChart::CpuRam,
+        MonitorChart::DiskLatency,
+        MonitorChart::DpcIsr,
+        MonitorChart::GpuVram,
+    ]
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
@@ -19,6 +68,8 @@ pub struct Config {
     pub mcp: McpConfig,
     #[serde(default)]
     pub game_profiles: BTreeMap<String, crate::game_profile::GameProfile>,
+    #[serde(default = "default_monitor_charts")]
+    pub monitor_charts: [MonitorChart; 4],
     pub hud: HudConfig,
     pub language: String,
     pub sample_ms: u64,
@@ -64,6 +115,7 @@ impl Default for Config {
             updates: Updates::default(),
             mcp: McpConfig::default(),
             game_profiles: BTreeMap::new(),
+            monitor_charts: default_monitor_charts(),
             hud: HudConfig::default(),
             language: "en".into(),
             sample_ms: 500,

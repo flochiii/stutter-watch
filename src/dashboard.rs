@@ -198,12 +198,27 @@ impl HudLiveBuffer {
 #[derive(Clone, Debug)]
 pub struct Point {
     pub ts: u64,
-    pub values: [Option<f64>; 8],
+    pub values: [Option<f64>; 10],
     pub alerts: u16,
     pub span_ms: u16,
 }
 impl Point {
     pub fn from_sample(s: &Sample, config: &Config) -> Self {
+        let gpu = s
+            .gpu
+            .adapters
+            .iter()
+            .filter_map(|a| a.usage_pct)
+            .max_by(f64::total_cmp);
+        let vram = s
+            .gpu
+            .adapters
+            .iter()
+            .filter_map(|a| a.nvml.as_ref().or(a.sensors.as_ref()))
+            .filter_map(|n| {
+                Some(n.vram_used_bytes? as f64 / n.vram_total_bytes?.max(1) as f64 * 100.0)
+            })
+            .max_by(f64::total_cmp);
         Self {
             ts: s.ts_ms,
             alerts: crate::assessment::signals(config, s),
@@ -230,6 +245,8 @@ impl Point {
                     .iter()
                     .filter_map(|d| d.write_latency_ms)
                     .max_by(f64::total_cmp),
+                gpu,
+                vram,
             ],
         }
     }

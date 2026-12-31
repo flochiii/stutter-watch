@@ -24,13 +24,13 @@ fn short_alerts_keep_their_color_and_do_not_bridge_quiet_time() {
     let points = vec![
         Point {
             ts: 1000,
-            values: [None; 8],
+            values: [None; 10],
             alerts: crate::assessment::WINDOW,
             span_ms: 50,
         },
         Point {
             ts: 9000,
-            values: [None; 8],
+            values: [None; 10],
             alerts: crate::assessment::CPU_BUSY,
             span_ms: 500,
         },
@@ -50,7 +50,7 @@ fn envelope_preserves_a_single_short_peak() {
     let points: Vec<_> = (0..1000)
         .map(|i| Point {
             ts: i,
-            values: [Some(if i == 513 { 250.0 } else { 1.0 }); 8],
+            values: [Some(if i == 513 { 250.0 } else { 1.0 }); 10],
             alerts: 0,
             span_ms: 1,
         })
@@ -76,6 +76,8 @@ fn renders_dark_incident_card_png() {
                 None,
                 None,
                 None,
+                Some(42.0),
+                Some(35.0),
             ],
             alerts: 0,
             span_ms: 500,
@@ -91,6 +93,8 @@ fn renders_dark_incident_card_png() {
                 None,
                 None,
                 None,
+                Some(91.0),
+                Some(68.0),
             ],
             alerts: crate::assessment::PRESENT,
             span_ms: 500,

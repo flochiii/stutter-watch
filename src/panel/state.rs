@@ -787,7 +787,7 @@ pub(super) unsafe fn select_incident(s: &mut State) {
                         fps,
                         frametime_ms,
                     } => {
-                        let mut values = [None; 8];
+                        let mut values = [None; 10];
                         values[3] = Some(*frametime_ms);
                         values[4] = Some(*fps);
                         s.incident.push(Point {

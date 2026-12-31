@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.8.3] - 2026-12-31
+
+### Added
+- Windows **GPU / VRAM, %** Monitor chart (`dashboard::Point.values` extended to 10 series).
+- Customizable 4-slot Monitor tab chart layout (`monitor_charts` in `config.toml`, **Settings → Monitor charts** selectors on Windows, dynamic legend checkboxes `400..=409`).
+- Localized `monitor_charts_heading` and `graph_gpu` across all 10 interface languages.
+
+### Fixed
+- Replaced `docs/images/linux-monitor.png` with an unedited native Linux CI capture showing **Resource pressure, %** (PSI) and **GPU / VRAM, %**.
+- Details: [docs/releases/v0.8.3.md](docs/releases/v0.8.3.md)
+
 ## [0.8.2] - 2026-12-31
 
 ### Added

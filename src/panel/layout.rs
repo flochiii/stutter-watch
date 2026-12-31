@@ -133,6 +133,8 @@ pub(super) unsafe fn setup(hwnd: HWND, s: &mut State) {
             "DPC",
             "ISR",
             labels.get("linux_write"),
+            "GPU",
+            "VRAM",
         ]
         .iter()
         .enumerate()
@@ -538,6 +540,40 @@ pub(super) unsafe fn setup(hwnd: HWND, s: &mut State) {
             WPARAM(usize::from(config.updates.auto_check)),
             LPARAM(0),
         );
+        control(
+            hwnd,
+            s,
+            w!("STATIC"),
+            labels.get("monitor_charts_heading"),
+            680,
+            WINDOW_STYLE(0),
+            3,
+        );
+        for slot in 0..4usize {
+            let combo = control(
+                hwnd,
+                s,
+                w!("COMBOBOX"),
+                "",
+                681 + slot,
+                WINDOW_STYLE(CBS_DROPDOWNLIST as u32) | WS_TABSTOP | WS_VSCROLL,
+                3,
+            );
+            for chart in crate::config::MonitorChart::ALL {
+                let label = wide(labels.get(chart.label_key()));
+                send(
+                    combo,
+                    CB_ADDSTRING,
+                    WPARAM(0),
+                    LPARAM(label.as_ptr() as isize),
+                );
+            }
+            let selected = crate::config::MonitorChart::ALL
+                .iter()
+                .position(|c| *c == config.monitor_charts[slot])
+                .unwrap_or(slot);
+            send(combo, CB_SETCURSEL, WPARAM(selected), LPARAM(0));
+        }
         control(
             hwnd,
             s,
@@ -966,11 +1002,30 @@ pub(super) unsafe fn legend_geometry(
     height: i32,
 ) -> (i32, i32, i32, i32) {
     let (top, w, h) = plot_geometry(s, width, height);
-    let (group, first, second) = match index {
-        0 | 1 => (0, 0, index == 1),
-        2 | 7 => (1, 2, index == 7),
-        3 | 4 => (2, 3, index == 4),
-        _ => (3, 5, index == 6),
+    let (group, first, second) = if s.page == 2 {
+        match index {
+            0 | 1 => (0, 0, index == 1),
+            2 | 7 => (1, 2, index == 7),
+            3 | 4 => (2, 3, index == 4),
+            5 | 6 => (3, 5, index == 6),
+            _ => return (0, 0, 0, 0),
+        }
+    } else {
+        let slots = s
+            .shared
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .config
+            .monitor_charts;
+        let Some((slot_idx, chart)) = slots
+            .iter()
+            .enumerate()
+            .find(|(_, c)| c.series().contains(&index))
+        else {
+            return (0, 0, 0, 0);
+        };
+        let series = chart.series();
+        (slot_idx as i32, series[0], index != series[0])
     };
     let measure = |metric: usize| unsafe {
         let text = s
@@ -1304,7 +1359,20 @@ pub(super) unsafe fn layout(hwnd: HWND, s: &mut State) {
                 674 => (settings_x + 324, 666 + b, 114, 22),
                 677 => (settings_x + 440, 668 + b, 18, 18),
                 678 => (settings_x, 692 + b, (width - settings_x - 18).max(200), 38),
-                400..=407 => legend_geometry(s, id - 400, width, height),
+                680 => (
+                    18,
+                    398 + b + theme::preview_height(&window_text(s.tray_preview)),
+                    420,
+                    20,
+                ),
+                681..=684 => {
+                    let slot = (id - 681) as i32;
+                    let col = slot % 2;
+                    let row = slot / 2;
+                    let base_y = 422 + b + theme::preview_height(&window_text(s.tray_preview));
+                    (18 + col * 204, base_y + row * 34, 196, 180)
+                }
+                400..=409 => legend_geometry(s, id - 400, width, height),
                 _ => (0, 0, 0, 0),
             };
             let _ = MoveWindow(
@@ -1319,7 +1387,17 @@ pub(super) unsafe fn layout(hwnd: HWND, s: &mut State) {
                 c,
                 if (page == usize::MAX || page == s.page || (page == 4 && matches!(s.page, 0 | 2)))
                     && !((700..=702).contains(&id) && !banner_visible)
-                    && !(s.page == 2 && s.mango_view && (400..=407).contains(&id))
+                    && !((400..=409).contains(&id)
+                        && ((s.page == 2 && (s.mango_view || id >= 408))
+                            || (s.page == 0
+                                && !s
+                                    .shared
+                                    .lock()
+                                    .unwrap_or_else(|p| p.into_inner())
+                                    .config
+                                    .monitor_charts
+                                    .iter()
+                                    .any(|c| c.series().contains(&(id - 400))))))
                     && !(s.page == 2 && id == 304 && s.copied_until.is_none())
                     && !(s.page == 2 && s.card_preview.is_some() && page != usize::MAX)
                 {
