@@ -147,6 +147,7 @@ struct Identity {
     vendor: u32,
     device: u32,
     luid: String,
+    dedicated_vram_bytes: u64,
     state: String,
 }
 pub struct Collector {
@@ -212,6 +213,7 @@ impl Collector {
                         "0x{:08x}_0x{:08x}",
                         desc.AdapterLuid.HighPart as u32, desc.AdapterLuid.LowPart
                     ),
+                    dedicated_vram_bytes: desc.DedicatedVideoMemory as u64,
                     state: "unknown".into(),
                 });
             }
@@ -339,8 +341,29 @@ impl Collector {
                     }
                 }
             }
+            let sensors = if metrics.is_none() && identity.dedicated_vram_bytes > 0 {
+                let luid_lower = identity.luid.to_ascii_lowercase();
+                let used: f64 = values
+                    .get("gpu_dedicated")
+                    .into_iter()
+                    .flatten()
+                    .filter(|(name, v)| {
+                        v.is_finite()
+                            && *v >= 0.0
+                            && name.to_ascii_lowercase().contains(&luid_lower)
+                    })
+                    .map(|(_, v)| *v)
+                    .sum();
+                Some(NvmlMetrics {
+                    vram_used_bytes: Some(used.round().max(0.0) as u64),
+                    vram_total_bytes: Some(identity.dedicated_vram_bytes),
+                    ..Default::default()
+                })
+            } else {
+                None
+            };
             adapters.push(Adapter {
-                sensors: None,
+                sensors,
                 name: identity.name.clone(),
                 vendor_id: identity.vendor,
                 luid: identity.luid.clone(),

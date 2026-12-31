@@ -30,7 +30,7 @@ pub const DANGER: COLORREF = palette(crate::design::DANGER);
 pub const DANGER_BG: COLORREF = palette(crate::design::DANGER_BG);
 pub const WARNING_BG: COLORREF = palette(crate::design::WARNING_BG);
 pub const fn series_color(index: usize) -> COLORREF {
-    if matches!(index, 1 | 4 | 6 | 7) {
+    if matches!(index, 1 | 4 | 6 | 7 | 9) {
         AMBER
     } else {
         BLUE
@@ -558,7 +558,7 @@ unsafe fn paint_control(hwnd: HWND, style: &mut ControlStyle) {
                 let mut text = r;
                 text.left = box_rect.right + 4 * dpi / 96;
                 let id = GetDlgCtrlID(hwnd);
-                if (400..=407).contains(&id) {
+                if (400..=409).contains(&id) {
                     SetTextColor(dc, series_color((id - 400) as usize));
                 }
                 label(dc, text, &title, DT_LEFT | DT_VCENTER);

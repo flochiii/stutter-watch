@@ -841,7 +841,7 @@ unsafe fn chart(
         SelectObject(dc, old);
         let _ = DeleteObject(HGDIOBJ(grid.0));
         for &metric in series {
-            let color = if matches!(metric, 1 | 4 | 6 | 7) {
+            let color = if matches!(metric, 1 | 4 | 6 | 7 | 9) {
                 theme::AMBER
             } else {
                 theme::BLUE

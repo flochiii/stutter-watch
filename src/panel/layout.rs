@@ -1289,76 +1289,76 @@ pub(super) unsafe fn layout(hwnd: HWND, s: &mut State) {
                     (width - settings_x - 203).max(160),
                     22,
                 ),
-                630 => (settings_x, 322 + b, (width - settings_x - 18).max(200), 22),
-                631 => (settings_x, 346 + b, 185, 22),
+                630 => (settings_x, 314 + b, (width - settings_x - 18).max(200), 20),
+                631 => (settings_x, 336 + b, 185, 20),
                 632 => (
                     settings_x + 190,
-                    346 + b,
+                    336 + b,
                     (width - settings_x - 208).max(150),
-                    22,
+                    20,
                 ),
-                634 => (settings_x, 370 + b, 185, 22),
+                634 => (settings_x, 358 + b, 185, 20),
                 653 => (
                     settings_x + 190,
-                    370 + b,
+                    358 + b,
                     (width - settings_x - 208).max(150),
-                    22,
+                    20,
                 ),
-                635 => (settings_x, 396 + b, 138, 160),
-                636 => (settings_x + 144, 396 + b, 138, 160),
+                635 => (settings_x, 382 + b, 138, 160),
+                636 => (settings_x + 144, 382 + b, 138, 160),
                 652 => (
                     settings_x + 288,
-                    396 + b,
+                    382 + b,
                     (width - settings_x - 306).max(130),
                     160,
                 ),
-                639 => (settings_x, 428 + b, 145, 22),
+                639 => (settings_x, 412 + b, 145, 22),
                 638 => (
                     settings_x + 150,
-                    426 + b,
+                    410 + b,
                     (width - settings_x - 168).max(160),
                     24,
                 ),
-                649 => (settings_x, 456 + b, 145, 22),
+                649 => (settings_x, 438 + b, 145, 22),
                 647 => (
                     settings_x + 150,
-                    454 + b,
+                    436 + b,
                     (width - settings_x - 230).max(120),
                     24,
                 ),
-                648 => (width - 74, 454 + b, 56, 24),
-                651 => (settings_x, 484 + b, 145, 22),
+                648 => (width - 74, 436 + b, 56, 24),
+                651 => (settings_x, 464 + b, 145, 22),
                 650 => (
                     settings_x + 150,
-                    482 + b,
+                    462 + b,
                     (width - settings_x - 280).max(120),
                     24,
                 ),
-                654 => (width - 124, 482 + b, 48, 24),
-                655 => (width - 68, 482 + b, 48, 24),
+                654 => (width - 124, 462 + b, 48, 24),
+                655 => (width - 68, 462 + b, 48, 24),
                 640..=646 => {
                     let i = (id - 640) as i32;
                     let col = i % 3;
                     let row = i / 3;
-                    (settings_x + col * 145, 514 + b + row * 22, 140, 20)
+                    (settings_x + col * 155, 492 + b + row * 21, 150, 20)
                 }
                 660..=663 => {
                     let i = (id - 660 + 7) as i32;
                     let col = i % 3;
                     let row = i / 3;
-                    (settings_x + col * 145, 514 + b + row * 22, 140, 20)
+                    (settings_x + col * 155, 492 + b + row * 21, 150, 20)
                 }
-                656 => (settings_x, 584 + b, 230, 28),
-                670 => (settings_x, 620 + b, (width - settings_x - 18).max(200), 20),
-                671 => (settings_x, 642 + b, 230, 22),
-                679 => (settings_x + 234, 644 + b, 18, 18),
-                672 => (settings_x, 666 + b, 134, 22),
-                675 => (settings_x + 136, 668 + b, 18, 18),
-                673 => (settings_x + 162, 666 + b, 134, 22),
-                676 => (settings_x + 298, 668 + b, 18, 18),
-                674 => (settings_x + 324, 666 + b, 114, 22),
-                677 => (settings_x + 440, 668 + b, 18, 18),
-                678 => (settings_x, 692 + b, (width - settings_x - 18).max(200), 38),
+                656 => (settings_x, 580 + b, 230, 28),
+                670 => (settings_x, 616 + b, (width - settings_x - 18).max(200), 20),
+                671 => (settings_x, 638 + b, 300, 22),
+                679 => (settings_x + 304, 640 + b, 18, 18),
+                672 => (settings_x, 662 + b, 154, 22),
+                675 => (settings_x + 156, 664 + b, 18, 18),
+                673 => (settings_x + 180, 662 + b, 142, 22),
+                676 => (settings_x + 324, 664 + b, 18, 18),
+                674 => (settings_x + 348, 662 + b, 142, 22),
+                677 => (settings_x + 492, 664 + b, 18, 18),
+                678 => (settings_x, 688 + b, (width - settings_x - 18).max(200), 38),
                 680 => (
                     18,
                     398 + b + theme::preview_height(&window_text(s.tray_preview)),
