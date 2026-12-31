@@ -1350,7 +1350,7 @@ pub(super) unsafe fn layout(hwnd: HWND, s: &mut State) {
                 }
                 656 => (settings_x, 580 + b, 230, 28),
                 670 => (settings_x, 616 + b, (width - settings_x - 18).max(200), 20),
-                671 | 679 | 672 | 675 | 673 | 676 | 674 | 677 | 678 => {
+                671..=679 => {
                     let measure_ctrl = |ctrl_id: i32| -> i32 {
                         let txt = s
                             .controls
