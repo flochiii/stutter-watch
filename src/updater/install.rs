@@ -148,24 +148,19 @@ pub(super) fn install_windows_portable(
         &applied_payload,
         write_update_receipt,
         || {
-            let spec = build_windows_relaunch_spec(
-                pid,
-                &exe,
-                config_path,
-                stage_dir,
-                applied_payload.old_exe.as_deref(),
-            )?;
-            let mut cmd = Command::new("powershell.exe");
-            cmd.args(&spec.args)
+            let mut cmd = Command::new(&exe);
+            cmd.arg("--config")
+                .arg(config_path)
+                .arg("--wait-pid")
+                .arg(pid.to_string())
+                .arg("--panel")
                 .env_remove("STUTTER_WATCH_OLD_EXE")
-                .creation_flags(0x08000000)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
-            for (key, val) in &spec.envs {
-                cmd.env(key, val);
-            }
-            cmd.spawn().context("Failed to spawn PowerShell relaunch")?;
+            cmd.spawn()
+                .context("Failed to spawn updated executable directly")?;
+            let _ = std::fs::remove_dir_all(stage_dir);
             Ok(())
         },
     )
@@ -322,6 +317,7 @@ pub(super) struct AppliedReplacement {
 #[cfg(windows)]
 #[derive(Debug)]
 pub(super) struct PortablePayloadApplied {
+    #[allow(dead_code)]
     pub(super) old_exe: Option<PathBuf>,
     applied: Vec<AppliedReplacement>,
 }
@@ -656,7 +652,9 @@ pub(super) const MAX_WINDOWS_COMMAND_LINE_UTF16: usize = 32_000;
 pub(super) struct PowerShellRelaunchSpec {
     #[cfg(test)]
     pub(super) script: String,
+    #[allow(dead_code)]
     pub(super) args: [String; 4],
+    #[allow(dead_code)]
     pub(super) envs: Vec<(&'static str, std::ffi::OsString)>,
 }
 
@@ -683,6 +681,7 @@ pub(super) fn validate_windows_command_line_length(
 }
 
 #[cfg(any(windows, test))]
+#[allow(dead_code)]
 fn build_windows_relaunch_script(pid: u32) -> String {
     format!(
         "$ErrorActionPreference = 'Stop'\n\

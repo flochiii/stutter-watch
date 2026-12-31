@@ -15,6 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 - Replaced `docs/images/linux-monitor.png` with an unedited native Linux CI capture showing **Resource pressure, %** (PSI) and **GPU / VRAM, %**.
+- Fixed Windows post-update relaunch by replacing `powershell.exe -EncodedCommand` with direct native `--wait-pid` relaunch via `WaitForSingleObject`.
 - Details: [docs/releases/v0.8.3.md](docs/releases/v0.8.3.md)
 
 ## [0.8.2] - 2026-12-31

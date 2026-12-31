@@ -43,6 +43,9 @@ struct Cli {
     /// Open the native live panel on startup. Closing it leaves the recorder running.
     #[arg(long)]
     panel: bool,
+    /// Wait for the previous recorder PID to exit before acquiring the single-instance lock.
+    #[arg(long, hide = true)]
+    wait_pid: Option<u32>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -207,6 +210,9 @@ pub fn main() -> Result<()> {
         return Ok(());
     }
     identity::set_process_id();
+    if let Some(wait_pid) = cli.wait_pid {
+        wait_for_previous_pid(wait_pid, Duration::from_secs(90));
+    }
     // Reopening a portable app activates its existing panel without replacing
     // that recorder's startup diagnostics or starting another set of sources.
     let recording = matches!(cli.command, None | Some(Command::Run));
@@ -229,6 +235,19 @@ pub fn main() -> Result<()> {
         }
     }
     result
+}
+
+fn wait_for_previous_pid(pid: u32, timeout: Duration) {
+    if pid == 0 || pid == std::process::id() {
+        return;
+    }
+    unsafe {
+        if let Ok(handle) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+            let ms = timeout.as_millis().min(u32::MAX as u128) as u32;
+            let _ = WaitForSingleObject(handle, ms);
+            let _ = CloseHandle(handle);
+        }
+    }
 }
 
 fn portable_launch(cli: &mut Cli, executable: &Path) {
