@@ -419,7 +419,7 @@ pub fn render_localized_markdown(result: &AnalysisResult, language: &str) -> Str
         };
         text.push_str(&msg);
     }
-    text.push_str("\n---\nCaptured locally with Stutter Watch (no hooks, GPLv3)\n");
+    let _ = writeln!(text, "\n---\n{}", loc.get("export_footer"));
     text
 }
 

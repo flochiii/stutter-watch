@@ -384,5 +384,15 @@
   "verdict_a_cpu_1": "Top-CPU-Verbraucher im Vorfallsfenster prüfen.",
   "mcp_enable_tip": "KI-Agenten sehen Stutter Watch erst, wenn Sie diesen MCP-Server in Ihrer Client-Konfiguration hinzufügen (stutter-watch mcp print-config --client <client>).",
   "monitor_charts_heading": "Monitor-Diagramme",
-  "graph_gpu": "GPU / VRAM, %"
+  "graph_gpu": "GPU / VRAM, %",
+  "mcp_t0": "T0: Nur Lesen",
+  "mcp_t0_tip": "T0 (Nur Lesen): Status, Serien, Vorfälle, Aufnahmen, Berichte, Konfiguration und Diagnose lesen. Ändert nichts.",
+  "mcp_redact_private": "Private Pfade und Fenstertitel schwärzen",
+  "mcp_copy_config": "MCP-Konfig kopieren",
+  "mcp_revoke": "Widerrufen / Aus",
+  "hud_customize_overlay": "Overlay & Graphen anpassen",
+  "android_16_required": "Android 16+ (API 36) erforderlich",
+  "export_footer": "Lokal aufgezeichnet mit Stutter Watch (ohne Hooks, GPLv3)",
+  "run_summary_heading": "Wiederholte Läufe",
+  "run_summary_intro": "Läufe: {count}. Jede Zeile beschreibt unabhängige Laufstatistiken."
 }

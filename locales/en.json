@@ -384,5 +384,15 @@
   "verdict_a_cpu_1": "Inspect top CPU consumers in the incident window.",
   "mcp_enable_tip": "Agents will not see Stutter Watch until you add this MCP server to your AI client config (run: stutter-watch mcp print-config --client <client>).",
   "monitor_charts_heading": "Monitor charts",
-  "graph_gpu": "GPU / VRAM, %"
+  "graph_gpu": "GPU / VRAM, %",
+  "mcp_t0": "T0: Read-only",
+  "mcp_t0_tip": "T0 (Read-only): inspect status, series, incidents, captures, reports, config, and diagnostics. Never modifies files or settings.",
+  "mcp_redact_private": "Redact private paths and window titles",
+  "mcp_copy_config": "Copy MCP config",
+  "mcp_revoke": "Revoke / Disable",
+  "hud_customize_overlay": "Customize overlay & graph nodes",
+  "android_16_required": "Android 16+ (API 36) required",
+  "export_footer": "Captured locally with Stutter Watch (no hooks, GPLv3)",
+  "run_summary_heading": "Repeated runs",
+  "run_summary_intro": "Runs: {count}. Each row describes independent run statistics."
 }

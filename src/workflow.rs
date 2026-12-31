@@ -104,8 +104,11 @@ pub fn command(root: &Path, operation: &str, payload: &str) -> Result<Value> {
                 compact_run(&mut result);
                 runs.push(result);
             }
+            let lang = request["language"].as_str().unwrap_or("en");
             let result = analysis::summarize_runs(&runs);
-            Ok(json!({"schema_version":1,"markdown":run_markdown(&result),"result":result}))
+            Ok(
+                json!({"schema_version":1,"markdown":run_markdown_localized(&result, lang),"result":result}),
+            )
         }
         "load_metadata" => Ok(
             json!({"metadata":library.load_metadata(id("id")?)?,"regions":library.load_regions(id("id")?)?}),
@@ -234,10 +237,16 @@ pub fn compact_run(result: &mut analysis::AnalysisResult) {
     result.findings.clear();
 }
 pub fn run_markdown(result: &analysis::RunSummary) -> String {
+    run_markdown_localized(result, "en")
+}
+
+pub fn run_markdown_localized(result: &analysis::RunSummary, language: &str) -> String {
     use std::fmt::Write;
+    let loc = crate::i18n::Text::new(language);
+    let heading = loc.get("run_summary_heading");
+    let intro = loc.format("run_summary_intro", &[("count", result.runs.to_string())]);
     let mut report = format!(
-        "# Repeated runs\n\nRuns: {}. Each row describes independent run statistics.\n\n| Metric | Min | Median | Max | Runs |\n| --- | ---: | ---: | ---: | ---: |\n",
-        result.runs
+        "# {heading}\n\n{intro}\n\n| Metric | Min | Median | Max | Runs |\n| --- | ---: | ---: | ---: | ---: |\n"
     );
     for (name, metric) in &result.metrics {
         let _ = writeln!(
@@ -249,6 +258,7 @@ pub fn run_markdown(result: &analysis::RunSummary) -> String {
     for warning in &result.warnings {
         let _ = writeln!(report, "\n- {warning}");
     }
+    let _ = writeln!(report, "\n---\n{}", loc.get("export_footer"));
     report
 }
 

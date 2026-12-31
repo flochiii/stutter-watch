@@ -384,5 +384,15 @@
   "verdict_a_cpu_1": "Проверьте основные процессы по нагрузке на CPU в окне инцидента.",
   "mcp_enable_tip": "ИИ-агенты не увидят Stutter Watch, пока вы не добавите этот MCP-сервер в конфиг своего клиента (команда: stutter-watch mcp print-config --client <client>).",
   "monitor_charts_heading": "Графики монитора",
-  "graph_gpu": "GPU / VRAM, %"
+  "graph_gpu": "GPU / VRAM, %",
+  "mcp_t0": "T0: Только чтение",
+  "mcp_t0_tip": "T0 (Только чтение): просмотр статуса, серий, инцидентов, захватов, отчётов, конфига и диагностики. Ничего не меняет.",
+  "mcp_redact_private": "Скрывать личные пути и заголовки окон",
+  "mcp_copy_config": "Скопировать MCP-конфиг",
+  "mcp_revoke": "Отозвать / Выключить",
+  "hud_customize_overlay": "Настройка оверлея и нодов",
+  "android_16_required": "Требуется Android 16+ (API 36)",
+  "export_footer": "Записано локально в Stutter Watch (без хуков, GPLv3)",
+  "run_summary_heading": "Повторные прогоны",
+  "run_summary_intro": "Прогонов: {count}. Каждая строка описывает независимую статистику прогонов."
 }

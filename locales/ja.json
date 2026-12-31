@@ -384,5 +384,15 @@
   "verdict_a_cpu_1": "インシデント中の CPU 上位プロセスを確認してください。",
   "mcp_enable_tip": "AI クライアントの設定にこの MCP サーバーを追加するまで、エージェントから Stutter Watch は見えません（stutter-watch mcp print-config --client <client>）。",
   "monitor_charts_heading": "モニターグラフ",
-  "graph_gpu": "GPU / VRAM, %"
+  "graph_gpu": "GPU / VRAM, %",
+  "mcp_t0": "T0: 読み取り専用",
+  "mcp_t0_tip": "T0（読み取り専用）：状態・系列・インシデント・記録・レポート・設定・診断情報を参照します。変更は行いません。",
+  "mcp_redact_private": "プライベートなパスとウィンドウタイトルを隠す",
+  "mcp_copy_config": "MCP 設定をコピー",
+  "mcp_revoke": "取り消し / 無効化",
+  "hud_customize_overlay": "オーバーレイとノードを設定",
+  "android_16_required": "Android 16+ (API 36) が必要です",
+  "export_footer": "Stutter Watch でローカル記録（フックなし・GPLv3）",
+  "run_summary_heading": "反復実行の集計",
+  "run_summary_intro": "実行回数: {count}。各行は独立した実行統計を示します。"
 }

@@ -384,5 +384,15 @@
   "verdict_a_cpu_1": "Revisa los procesos con mayor uso de CPU en el incidente.",
   "mcp_enable_tip": "Los agentes de IA no verán Stutter Watch hasta que agregues este servidor MCP a la configuración de tu cliente (stutter-watch mcp print-config --client <client>).",
   "monitor_charts_heading": "Gráficos del monitor",
-  "graph_gpu": "GPU / VRAM, %"
+  "graph_gpu": "GPU / VRAM, %",
+  "mcp_t0": "T0: Solo lectura",
+  "mcp_t0_tip": "T0 (Solo lectura): consultar estado, series, incidentes, capturas, informes, configuración y diagnóstico. No modifica nada.",
+  "mcp_redact_private": "Ocultar rutas privadas y títulos de ventana",
+  "mcp_copy_config": "Copiar config MCP",
+  "mcp_revoke": "Revocar / Desactivar",
+  "hud_customize_overlay": "Personalizar overlay y nodos",
+  "android_16_required": "Requiere Android 16+ (API 36)",
+  "export_footer": "Capturado localmente con Stutter Watch (sin hooks, GPLv3)",
+  "run_summary_heading": "Ejecuciones repetidas",
+  "run_summary_intro": "Ejecuciones: {count}. Cada fila describe estadísticas independientes."
 }

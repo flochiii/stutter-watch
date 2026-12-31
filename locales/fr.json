@@ -384,5 +384,15 @@
   "verdict_a_cpu_1": "Inspectez les principaux consommateurs CPU dans la fenêtre.",
   "mcp_enable_tip": "Les agents IA ne verront pas Stutter Watch tant que vous n’aurez pas ajouté ce serveur MCP à la configuration de votre client (stutter-watch mcp print-config --client <client>).",
   "monitor_charts_heading": "Graphiques du moniteur",
-  "graph_gpu": "GPU / VRAM, %"
+  "graph_gpu": "GPU / VRAM, %",
+  "mcp_t0": "T0 : Lecture seule",
+  "mcp_t0_tip": "T0 (Lecture seule) : consulter l’état, les séries, incidents, captures, rapports, configuration et diagnostics. Ne modifie rien.",
+  "mcp_redact_private": "Masquer les chemins privés et titres de fenêtre",
+  "mcp_copy_config": "Copier config MCP",
+  "mcp_revoke": "Révoquer / Couper",
+  "hud_customize_overlay": "Personnaliser overlay et nœuds",
+  "android_16_required": "Android 16+ (API 36) requis",
+  "export_footer": "Capturé localement avec Stutter Watch (sans hooks, GPLv3)",
+  "run_summary_heading": "Exécutions répétées",
+  "run_summary_intro": "Exécutions : {count}. Chaque ligne décrit des statistiques indépendantes."
 }

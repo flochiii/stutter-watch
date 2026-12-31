@@ -364,8 +364,8 @@ impl App {
                     mcp_changed |= mcp_scope_row(
                         right,
                         &mut self.config.mcp.scopes.read,
-                        "T0: Read-only",
-                        "T0 (Read-only): inspect status, series, incidents, captures, reports, config, and diagnostics. Never modifies files or settings.",
+                        t.get("mcp_t0"),
+                        t.get("mcp_t0_tip"),
                     );
                     mcp_changed |= mcp_scope_row(
                         right,
@@ -388,11 +388,11 @@ impl App {
                     mcp_changed |= right
                         .checkbox(
                             &mut self.config.mcp.redact_private,
-                            "Redact private paths and window titles",
+                            t.get("mcp_redact_private"),
                         )
                         .changed();
                     right.horizontal_wrapped(|ui| {
-                        if ui.button("Copy MCP config").clicked() {
+                        if ui.button(t.get("mcp_copy_config")).clicked() {
                             let exe = std::env::current_exe()
                                 .unwrap_or_else(|_| std::path::PathBuf::from("stutter-watch"));
                             let snippet = stutter_watch::mcp::format_client_config(
@@ -402,7 +402,7 @@ impl App {
                             );
                             ui.ctx().copy_text(snippet);
                         }
-                        if ui.button("Revoke / Disable").clicked() {
+                        if ui.button(t.get("mcp_revoke")).clicked() {
                             self.config.mcp.enabled = false;
                             self.config.mcp.scopes = stutter_watch::config::McpScopes::default();
                             mcp_changed = true;

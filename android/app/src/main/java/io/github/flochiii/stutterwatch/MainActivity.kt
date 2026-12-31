@@ -460,7 +460,7 @@ class MainActivity : ComponentActivity() {
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text(
-                                        if (overlayExpanded) "▾ ${tr["hud_node_editor"]} & style" else "▸ ${tr["hud_node_editor"]} & style",
+                                        if (overlayExpanded) "▾ ${tr["hud_customize_overlay"]}" else "▸ ${tr["hud_customize_overlay"]}",
                                         fontSize = 13.sp,
                                         color = Blue
                                     )
@@ -499,7 +499,7 @@ class MainActivity : ComponentActivity() {
                                     }
                                     val hasPriv = prefs.access != Access.Standard
                                     val privReason = tr["system_access_required"]
-                                    val headroomReason = if (Build.VERSION.SDK_INT < 36) "Android 16+ (API 36) required" else null
+                                    val headroomReason = if (Build.VERSION.SDK_INT < 36) tr["android_16_required"] else null
                                     OverlayMetricRow(tr["fps"], prefs.overlayFps, hasPriv && prefs.frames, privReason, { customReasonDialog = it }) { save(prefs.copy(overlayFps = it)) }
                                     OverlayMetricRow(tr["frame_duration"], prefs.overlayFrameMs, hasPriv && prefs.frames, privReason, { customReasonDialog = it }) { save(prefs.copy(overlayFrameMs = it)) }
                                     OverlayMetricRow("CPU", prefs.overlayCpu, hasPriv && prefs.cpu, privReason, { customReasonDialog = it }) { save(prefs.copy(overlayCpu = it)) }
@@ -766,7 +766,7 @@ private data class PlotSeries(val name:String,val color:Color,val get:(JSONObjec
     val graphs = remember(prefs.overlayGraphsJson) { parseOverlayGraphs(prefs.overlayGraphsJson).toMutableList() }
     val hasPriv = prefs.access != Access.Standard
     val privReason = tr["system_access_required"]
-    val headroomReason = if (Build.VERSION.SDK_INT < 36) "Android 16+ (API 36) required" else privReason
+    val headroomReason = if (Build.VERSION.SDK_INT < 36) tr["android_16_required"] else privReason
     val allMetrics = listOf(
         Triple("frametime_ms", tr["frame_duration"], hasPriv && prefs.frames),
         Triple("fps", tr["fps"], hasPriv && prefs.frames),
