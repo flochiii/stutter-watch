@@ -1350,15 +1350,53 @@ pub(super) unsafe fn layout(hwnd: HWND, s: &mut State) {
                 }
                 656 => (settings_x, 580 + b, 230, 28),
                 670 => (settings_x, 616 + b, (width - settings_x - 18).max(200), 20),
-                671 => (settings_x, 638 + b, 300, 22),
-                679 => (settings_x + 304, 640 + b, 18, 18),
-                672 => (settings_x, 662 + b, 154, 22),
-                675 => (settings_x + 156, 664 + b, 18, 18),
-                673 => (settings_x + 180, 662 + b, 142, 22),
-                676 => (settings_x + 324, 664 + b, 18, 18),
-                674 => (settings_x + 348, 662 + b, 142, 22),
-                677 => (settings_x + 492, 664 + b, 18, 18),
-                678 => (settings_x, 688 + b, (width - settings_x - 18).max(200), 38),
+                671 | 679 | 672 | 675 | 673 | 676 | 674 | 677 | 678 => {
+                    let measure_ctrl = |ctrl_id: i32| -> i32 {
+                        let txt = s
+                            .controls
+                            .iter()
+                            .find(|(ch, _)| GetDlgCtrlID(*ch) == ctrl_id)
+                            .map(|(ch, _)| window_text(*ch))
+                            .unwrap_or_default();
+                        let wide_txt: Vec<u16> = txt.encode_utf16().collect();
+                        let dc = GetDC(None);
+                        let prev = SelectObject(dc, HGDIOBJ(s.font.0));
+                        let mut sz = SIZE::default();
+                        let _ = GetTextExtentPoint32W(dc, &wide_txt, &mut sz);
+                        SelectObject(dc, prev);
+                        ReleaseDC(None, dc);
+                        (sz.cx * 96 / s.dpi.max(1)) + 26
+                    };
+                    let right_edge = (width - 18).max(settings_x + 220);
+                    let max_w = right_edge - settings_x;
+                    let w671 = measure_ctrl(671).min((max_w - 24).max(160));
+                    let tiers: [(i32, i32); 3] = [(672, 675), (673, 676), (674, 677)];
+                    let mut tx = settings_x;
+                    let mut ty = 662 + b;
+                    let mut placements = [(0i32, 0i32, 0i32, 0i32); 6];
+                    for (idx, &(cid, _)) in tiers.iter().enumerate() {
+                        let cw = measure_ctrl(cid).min((max_w - 24).max(100));
+                        let group_w = cw + 22;
+                        if tx > settings_x && tx + group_w > right_edge {
+                            tx = settings_x;
+                            ty += 24;
+                        }
+                        placements[idx * 2] = (tx, ty, cw, 22);
+                        placements[idx * 2 + 1] = (tx + cw + 2, ty + 2, 18, 18);
+                        tx += group_w + 10;
+                    }
+                    match id {
+                        671 => (settings_x, 638 + b, w671, 22),
+                        679 => (settings_x + w671 + 4, 640 + b, 18, 18),
+                        672 => placements[0],
+                        675 => placements[1],
+                        673 => placements[2],
+                        676 => placements[3],
+                        674 => placements[4],
+                        677 => placements[5],
+                        _ => (settings_x, ty + 26, max_w.max(200), 40),
+                    }
+                }
                 680 => (
                     18,
                     398 + b + theme::preview_height(&window_text(s.tray_preview)),
