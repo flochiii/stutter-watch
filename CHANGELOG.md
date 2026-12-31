@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.8.5] - 2026-12-31
+
+### Added
+- Android `LinearProgressIndicator` (`0–100%`) for APK update downloads and explicit borders on **Check now** / **Update** buttons.
+
+### Changed
+- Compact default and vertically resizable minimum window sizes on Windows (`960 × 680`, min `780 × 560`) and Linux (`940 × 660`, min `780 × 540`).
+- Set **Present / UI, ms** as the default bottom-left Windows Monitor chart slot (`[CpuRam, DiskLatency, PresentUi, GpuVram]`).
+
+### Fixed
+- Routed `monitor_charts` slot changes through `submit_config` so selections persist across updates and restarts.
+- Removed `RDW_ERASE` from `RedrawWindow` in `src/panel/layout.rs` to stop white flicker on redraws and slider drags.
+- Details: [docs/releases/v0.8.5.md](docs/releases/v0.8.5.md)
+
 ## [0.8.4] - 2026-12-31
 
 ### Added
