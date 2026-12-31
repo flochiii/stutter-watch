@@ -56,6 +56,17 @@ pub struct CompareArgs {
     pub format: OutputFormat,
     #[arg(long)]
     pub output: Option<PathBuf>,
+    #[arg(
+        long,
+        help = "Exit with code 3 when p99 frame time regresses beyond threshold"
+    )]
+    pub fail_on_regression: bool,
+    #[arg(
+        long,
+        default_value_t = 5.0,
+        help = "Allowed p99 regression percentage before failing"
+    )]
+    pub max_regression_pct: f64,
 }
 #[derive(Args, Debug)]
 pub struct LibraryArgs {
@@ -155,7 +166,20 @@ pub fn compare(args: &CompareArgs) -> Result<()> {
         &result.markdown(),
         args.format,
         args.output.as_deref(),
-    )
+    )?;
+    if args.fail_on_regression && p99_regressed(&result, args.max_regression_pct) {
+        std::process::exit(3);
+    }
+    Ok(())
+}
+
+fn p99_regressed(result: &analysis::ComparisonResult, max_pct: f64) -> bool {
+    let threshold = max_pct.max(0.0);
+    result
+        .metrics
+        .get("p99_ms")
+        .and_then(|c| c.relative_change_pct)
+        .is_some_and(|pct| pct > threshold)
 }
 pub fn library(root: &Path, args: &LibraryArgs) -> Result<()> {
     let result = crate::workflow::command(

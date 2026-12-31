@@ -61,7 +61,7 @@ pub fn command(root: &Path, operation: &str, payload: &str) -> Result<Value> {
             selected.metadata = Some(library.load_metadata(capture_id)?);
             let result = analysis::analyze_many(&library.resolve_group(capture_id)?, &selected)?;
             let result_json = serde_json::to_value(&result)?;
-            let verdict = analysis::build_verdict_from_json(&result_json);
+            let verdict = analysis::build_verdict_from_json_localized(&result_json, lang);
             Ok(
                 json!({"schema_version":1,"result":result,"verdict":verdict,"markdown":analysis::render_localized_markdown(&result, lang)}),
             )

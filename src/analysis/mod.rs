@@ -20,6 +20,7 @@ pub use render::{
 };
 pub use verdict::{
     CoverageReport, EvidenceItem, Hypothesis, Verdict, VerdictStatus, build_verdict_from_json,
+    build_verdict_from_json_localized,
 };
 
 use crate::{model::*, session_library::CaptureMetadata};

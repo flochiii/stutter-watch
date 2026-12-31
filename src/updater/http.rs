@@ -284,9 +284,8 @@ fn windows_once(
     let parts = parse_url(url)?;
     let resource = url
         .strip_prefix("https://")
-        .unwrap()
-        .strip_prefix(parts.host)
-        .unwrap();
+        .and_then(|rest| rest.strip_prefix(parts.host))
+        .context("Invalid HTTPS download URL")?;
     let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<_>>();
     let agent = wide(USER_AGENT);
     let host = wide(parts.host);

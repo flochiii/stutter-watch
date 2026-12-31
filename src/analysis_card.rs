@@ -175,7 +175,7 @@ pub fn render_for_language(report: &str, result: &Value, language: &str) -> Resu
         16.0,
         32,
         footer_y,
-        "github.com/flochiii/stutter-watch",
+        "Captured locally with Stutter Watch (no hooks, GPLv3) · github.com/flochiii/stutter-watch",
         crate::design::MUTED,
     );
     crate::incident_card::encode_rgba_png(WIDTH, height, &rgba)

@@ -36,22 +36,20 @@ pub fn reduce(points: &mut Vec<crate::dashboard::Point>) {
     }
     let mut reduced = Vec::with_capacity(points.len() / 2 + 2);
     for chunk in points.chunks(4) {
-        let min = chunk
-            .iter()
-            .min_by(|a, b| {
-                a.values[3]
-                    .unwrap_or_default()
-                    .total_cmp(&b.values[3].unwrap_or_default())
-            })
-            .unwrap();
-        let max = chunk
-            .iter()
-            .max_by(|a, b| {
-                a.values[3]
-                    .unwrap_or_default()
-                    .total_cmp(&b.values[3].unwrap_or_default())
-            })
-            .unwrap();
+        let Some(min) = chunk.iter().min_by(|a, b| {
+            a.values[3]
+                .unwrap_or_default()
+                .total_cmp(&b.values[3].unwrap_or_default())
+        }) else {
+            continue;
+        };
+        let Some(max) = chunk.iter().max_by(|a, b| {
+            a.values[3]
+                .unwrap_or_default()
+                .total_cmp(&b.values[3].unwrap_or_default())
+        }) else {
+            continue;
+        };
         let (first, second) = if min.ts <= max.ts {
             (min, max)
         } else {

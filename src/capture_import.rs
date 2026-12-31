@@ -554,9 +554,10 @@ fn convert(
     if format == Format::PresentMon2
         && !has_qpc_freq
         && !has_time_in_seconds
+        && let (Some(first), Some(last)) = (pm2_raw_times.first(), pm2_raw_times.last())
         && pm2_raw_times.len() >= 2
     {
-        let delta_cpu = pm2_raw_times.last().unwrap().0 - pm2_raw_times.first().unwrap().0;
+        let delta_cpu = last.0 - first.0;
         let sum_frame_ms: f64 = pm2_raw_times
             .iter()
             .map(|(_, d)| *d)
