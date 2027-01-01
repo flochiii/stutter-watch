@@ -687,6 +687,19 @@ fn menu(hwnd: HWND, context: &Context) {
             let _ = AppendMenuW(menu, flags, id, PCWSTR(text.as_ptr()));
         }
         if let Some(program_key) = stutter_watch::game_profile::canonical_program_key(&program) {
+            let current_profile = context
+                .dashboard
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .config
+                .game_profiles
+                .get(&program_key)
+                .copied();
+            let active_id = match current_profile {
+                Some(stutter_watch::game_profile::GameProfile::Game) => 9,
+                Some(stutter_watch::game_profile::GameProfile::NotGame) => 10,
+                None => 11,
+            };
             let display = std::path::Path::new(&program)
                 .file_name()
                 .and_then(|name| name.to_str())
@@ -702,7 +715,7 @@ fn menu(hwnd: HWND, context: &Context) {
                 let label = wide(text.get(key));
                 let _ = AppendMenuW(menu, MF_STRING, id, PCWSTR(label.as_ptr()));
             }
-            let _ = program_key;
+            let _ = CheckMenuRadioItem(menu, 9, 11, active_id, MF_BYCOMMAND.0);
         }
         let mut point = POINT::default();
         let _ = GetCursorPos(&mut point);

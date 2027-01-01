@@ -90,9 +90,7 @@ pub(super) fn refresh(s: &mut State) {
         let old_height = theme::preview_height(&window_text(s.tray_preview));
         let new_height = theme::preview_height(&preview);
         let old_width = s.preview_width;
-        s.preview_width = s
-            .preview_width
-            .max(unsafe { theme::preview_width(s.tray_preview, s.font, &preview, s.dpi) });
+        s.preview_width = unsafe { theme::preview_width(s.tray_preview, s.font, &preview, s.dpi) };
         set_text(s.tray_preview, &preview);
         if old_height != new_height || old_width != s.preview_width {
             unsafe {

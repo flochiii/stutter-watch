@@ -14,10 +14,11 @@ use windows::{
         Graphics::Gdi::*,
         System::LibraryLoader::GetModuleHandleW,
         UI::{
-            Controls::{SetScrollInfo, ShowScrollBar},
+            Controls::{SetScrollInfo, WM_MOUSELEAVE},
             HiDpi::GetDpiForWindow,
             Input::KeyboardAndMouse::{
-                ReleaseCapture, SetCapture, VK_END, VK_HOME, VK_NEXT, VK_PRIOR,
+                ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_END,
+                VK_HOME, VK_NEXT, VK_PRIOR,
             },
             WindowsAndMessaging::*,
         },
@@ -41,6 +42,10 @@ struct NodeState {
     last_graphs: Vec<HudGraphConfig>,
     scroll: i32,
     scroll_to_end: bool,
+    scroll_dragging: bool,
+    scroll_drag_offset: i32,
+    scroll_hover: bool,
+    hover_chip_close: Option<(usize, HudMetric)>,
     error: String,
     text: Text,
     theme: Theme,
@@ -97,6 +102,10 @@ pub fn open(
             last_graphs: Vec::new(),
             scroll: 0,
             scroll_to_end: false,
+            scroll_dragging: false,
+            scroll_drag_offset: 0,
+            scroll_hover: false,
+            hover_chip_close: None,
             error: String::new(),
             text,
             theme: Theme::new(),
@@ -169,12 +178,56 @@ unsafe fn update_scroll(hwnd: HWND, s: &mut NodeState, graph_count: usize) {
             nPos: s.scroll,
             ..Default::default()
         };
-        SetScrollInfo(hwnd, SB_VERT, &info, true);
-        let need_bar = maximum > 0;
-        let has_bar = (GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 & WS_VSCROLL.0) != 0;
-        if need_bar != has_bar {
-            let _ = ShowScrollBar(hwnd, SB_VERT, need_bar);
-        }
+        SetScrollInfo(hwnd, SB_VERT, &info, false);
+    }
+}
+
+const NODE_SCROLLBAR_W: i32 = 10;
+
+fn node_thumb_rect(w: i32, h: i32, s: &NodeState, graph_count: usize) -> Option<RECT> {
+    let (top, extent, maximum) = scroll_bounds(s.dpi, h, graph_count);
+    if maximum <= 0 {
+        return None;
+    }
+    let track_top = top + 4;
+    let track_h = (h - track_top - 4).max(20);
+    let page = (h - top).max(1);
+    let ratio = (page as f64 / extent.max(1) as f64).clamp(0.1, 1.0);
+    let thumb_h = ((track_h as f64 * ratio).round() as i32).max(28);
+    let travel = (track_h - thumb_h).max(0);
+    let frac = (s.scroll as f64 / maximum.max(1) as f64).clamp(0.0, 1.0);
+    let y = track_top + (travel as f64 * frac).round() as i32;
+    let left = (w - NODE_SCROLLBAR_W).max(0);
+    Some(RECT {
+        left,
+        top: y,
+        right: (w - 2).max(left + 4),
+        bottom: y + thumb_h,
+    })
+}
+
+unsafe fn draw_cross(dc: HDC, cx: i32, cy: i32, half: i32, color: COLORREF, width: i32) {
+    unsafe {
+        let pen = CreatePen(PS_SOLID, width.max(1), color);
+        let old = SelectObject(dc, HGDIOBJ(pen.0));
+        let _ = MoveToEx(dc, cx - half, cy - half, None);
+        let _ = LineTo(dc, cx + half + 1, cy + half + 1);
+        let _ = MoveToEx(dc, cx + half, cy - half, None);
+        let _ = LineTo(dc, cx - half - 1, cy + half + 1);
+        SelectObject(dc, old);
+        let _ = DeleteObject(HGDIOBJ(pen.0));
+    }
+}
+
+unsafe fn draw_chevron(dc: HDC, cx: i32, cy: i32, size: i32, color: COLORREF) {
+    unsafe {
+        let pen = CreatePen(PS_SOLID, 1, color);
+        let old = SelectObject(dc, HGDIOBJ(pen.0));
+        let _ = MoveToEx(dc, cx - size, cy - size / 2, None);
+        let _ = LineTo(dc, cx, cy + size / 2);
+        let _ = LineTo(dc, cx + size + 1, cy - size / 2 - 1);
+        SelectObject(dc, old);
+        let _ = DeleteObject(HGDIOBJ(pen.0));
     }
 }
 
@@ -318,8 +371,14 @@ unsafe fn paint_nodes(hwnd: HWND, s: &mut NodeState) {
             s.metric_rects.push((m, r));
         }
 
-        let right_x = (w - pad - (260.0 * k) as i32).max(left_x + left_w + (80.0 * k) as i32);
-        let right_w = (w - pad - right_x).max(160);
+        let right_pad = if node_thumb_rect(w, h, s, graphs.len()).is_some() {
+            NODE_SCROLLBAR_W + 6
+        } else {
+            0
+        };
+        let right_x =
+            (w - pad - right_pad - (260.0 * k) as i32).max(left_x + left_w + (80.0 * k) as i32);
+        let right_w = (w - pad - right_pad - right_x).max(160);
         let mut gy = top_y - s.scroll;
         for (gi, g) in graphs.iter().enumerate() {
             let card_h = (64.0 * k) as i32;
@@ -332,15 +391,15 @@ unsafe fn paint_nodes(hwnd: HWND, s: &mut NodeState) {
             draw_box(mem, card, theme::FIELD, theme::BORDER);
             draw_label(
                 mem,
-                card.left + (8.0 * k) as i32,
+                card.left + (10.0 * k) as i32,
                 card.top + (6.0 * k) as i32,
                 &format!("G{}", gi + 1),
                 theme::BLUE,
             );
             let style_r = RECT {
-                left: card.left + (44.0 * k) as i32,
+                left: card.left + (42.0 * k) as i32,
                 top: card.top + (4.0 * k) as i32,
-                right: card.left + (116.0 * k) as i32,
+                right: card.left + (122.0 * k) as i32,
                 bottom: card.top + (26.0 * k) as i32,
             };
             let style_s = match g.style {
@@ -349,43 +408,117 @@ unsafe fn paint_nodes(hwnd: HWND, s: &mut NodeState) {
                 HudGraphStyle::Bars => "Bars",
             };
             draw_box(mem, style_r, theme::BUTTON, theme::BORDER);
-            draw_label(
+            let mut st_text = RECT {
+                left: style_r.left + (8.0 * k) as i32,
+                top: style_r.top,
+                right: style_r.right - (18.0 * k) as i32,
+                bottom: style_r.bottom,
+            };
+            let st_w = wide(style_s);
+            SetTextColor(mem, theme::FOREGROUND);
+            DrawTextW(
                 mem,
-                style_r.left + (8.0 * k) as i32,
-                style_r.top + (2.0 * k) as i32,
-                style_s,
-                theme::FOREGROUND,
+                &mut st_w[..st_w.len().saturating_sub(1)].to_vec(),
+                &mut st_text,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
             );
+            draw_chevron(
+                mem,
+                style_r.right - (11.0 * k) as i32,
+                (style_r.top + style_r.bottom) / 2,
+                (4.0 * k).round() as i32,
+                theme::MUTED,
+            );
+            let del_sz = (20.0 * k).round() as i32;
             let del_r = RECT {
-                left: card.right - (28.0 * k) as i32,
-                top: card.top + (4.0 * k) as i32,
+                left: card.right - (6.0 * k) as i32 - del_sz,
+                top: card.top + (5.0 * k) as i32,
                 right: card.right - (6.0 * k) as i32,
-                bottom: card.top + (24.0 * k) as i32,
+                bottom: card.top + (5.0 * k) as i32 + del_sz,
             };
             draw_box(mem, del_r, theme::BUTTON, theme::DANGER);
-            draw_label(
+            draw_cross(
                 mem,
-                del_r.left + (6.0 * k) as i32,
-                del_r.top + (2.0 * k) as i32,
-                "×",
+                (del_r.left + del_r.right) / 2,
+                (del_r.top + del_r.bottom) / 2,
+                (4.0 * k).round().max(3.0) as i32,
                 theme::DANGER,
+                (1.5 * k).round().max(1.0) as i32,
             );
-            let mut cx = card.left + (8.0 * k) as i32;
-            let cy = card.top + (32.0 * k) as i32;
-            for &m in &g.metrics {
-                let lbl = format!("{} ×", m.short_label());
-                let cw = (52.0 * k) as i32;
+            let mut cx = card.left + (10.0 * k) as i32;
+            let cy = card.top + (34.0 * k) as i32;
+            let chip_h = (22.0 * k).round() as i32;
+            for (mi, &m) in g.metrics.iter().enumerate() {
+                let name = m.short_label();
+                let mut nw = SIZE::default();
+                let nw_units = wide(name);
+                let _ = GetTextExtentPoint32W(
+                    mem,
+                    &nw_units[..nw_units.len().saturating_sub(1)],
+                    &mut nw,
+                );
+                let cw = nw.cx + (34.0 * k).round() as i32;
                 let cr = RECT {
                     left: cx,
                     top: cy,
-                    right: (cx + cw).min(card.right - 6),
-                    bottom: cy + (22.0 * k) as i32,
+                    right: (cx + cw).min(card.right - (6.0 * k) as i32),
+                    bottom: cy + chip_h,
                 };
-                draw_box(mem, cr, theme::BUTTON, theme::BORDER);
-                draw_label(mem, cr.left + 4, cr.top + 3, &lbl, theme::FOREGROUND);
+                let hovered = s.hover_chip_close == Some((gi, m));
+                draw_box(
+                    mem,
+                    cr,
+                    theme::BUTTON,
+                    if hovered {
+                        theme::DANGER
+                    } else {
+                        theme::BORDER
+                    },
+                );
+                let dot_r = (3.0 * k).round().max(2.0) as i32;
+                let dot_cx = cr.left + (8.0 * k).round() as i32;
+                let dot_cy = (cr.top + cr.bottom) / 2;
+                let dc_color = SERIES_COLORS[mi % SERIES_COLORS.len()];
+                let db = CreateSolidBrush(dc_color);
+                let dp = CreatePen(PS_SOLID, 1, dc_color);
+                let ob = SelectObject(mem, HGDIOBJ(db.0));
+                let op = SelectObject(mem, HGDIOBJ(dp.0));
+                let _ = Ellipse(
+                    mem,
+                    dot_cx - dot_r,
+                    dot_cy - dot_r,
+                    dot_cx + dot_r,
+                    dot_cy + dot_r,
+                );
+                SelectObject(mem, ob);
+                SelectObject(mem, op);
+                let _ = DeleteObject(HGDIOBJ(db.0));
+                let _ = DeleteObject(HGDIOBJ(dp.0));
+
+                let mut ch_rect = RECT {
+                    left: dot_cx + dot_r + (5.0 * k).round() as i32,
+                    top: cr.top,
+                    right: cr.right - (16.0 * k).round() as i32,
+                    bottom: cr.bottom,
+                };
+                SetTextColor(mem, theme::FOREGROUND);
+                DrawTextW(
+                    mem,
+                    &mut nw_units[..nw_units.len().saturating_sub(1)].to_vec(),
+                    &mut ch_rect,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                );
+                draw_cross(
+                    mem,
+                    cr.right - (9.0 * k).round() as i32,
+                    dot_cy,
+                    (3.0 * k).round().max(2.0) as i32,
+                    if hovered { theme::DANGER } else { theme::MUTED },
+                    1,
+                );
                 s.chip_rects.push((gi, m, cr));
-                cx += cw + (4.0 * k) as i32;
-                if cx + cw > card.right {
+                cx += cw + (5.0 * k) as i32;
+                if cx + (40.0 * k) as i32 > card.right {
                     break;
                 }
             }
@@ -449,6 +582,31 @@ unsafe fn paint_nodes(hwnd: HWND, s: &mut NodeState) {
         }
 
         let _ = BitBlt(hdc, 0, 0, w, h, Some(mem), 0, 0, SRCCOPY);
+        if let Some(thumb) = node_thumb_rect(w, h, s, graphs.len()) {
+            let track = RECT {
+                left: w - NODE_SCROLLBAR_W - 1,
+                top: top_y + 2,
+                right: w - 1,
+                bottom: h - 2,
+            };
+            let tb = CreateSolidBrush(theme::FIELD);
+            FillRect(mem, &track, tb);
+            let _ = DeleteObject(HGDIOBJ(tb.0));
+            let col = if s.scroll_dragging || s.scroll_hover {
+                theme::BLUE
+            } else {
+                theme::BORDER
+            };
+            let brush = CreateSolidBrush(col);
+            let pen = CreatePen(PS_SOLID, 1, col);
+            let ob = SelectObject(mem, HGDIOBJ(brush.0));
+            let op = SelectObject(mem, HGDIOBJ(pen.0));
+            let _ = RoundRect(mem, thumb.left, thumb.top, thumb.right, thumb.bottom, 6, 6);
+            SelectObject(mem, ob);
+            SelectObject(mem, op);
+            let _ = DeleteObject(HGDIOBJ(brush.0));
+            let _ = DeleteObject(HGDIOBJ(pen.0));
+        }
         SelectObject(mem, old_font);
         SelectObject(mem, old_bmp);
         let _ = DeleteObject(HGDIOBJ(bmp.0));
@@ -550,6 +708,30 @@ unsafe extern "system" fn node_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: LP
                         let _ = InvalidateRect(Some(hwnd), None, false);
                         return LRESULT(0);
                     }
+                    let mut client = RECT::default();
+                    let _ = GetClientRect(hwnd, &mut client);
+                    if let Some(thumb) =
+                        node_thumb_rect(client.right, client.bottom, s, s.graph_ids.len())
+                        && x >= client.right - NODE_SCROLLBAR_W - 4
+                    {
+                        let (top, _, maximum) =
+                            scroll_bounds(s.dpi, client.bottom, s.graph_ids.len());
+                        if y >= thumb.top && y <= thumb.bottom {
+                            s.scroll_dragging = true;
+                            s.scroll_drag_offset = y - thumb.top;
+                            SetCapture(hwnd);
+                        } else {
+                            let thumb_h = thumb.bottom - thumb.top;
+                            let track_h = (client.bottom - top - 8).max(20);
+                            let travel = (track_h - thumb_h).max(1);
+                            let target_y = (y - top - 4 - thumb_h / 2).clamp(0, travel);
+                            s.scroll =
+                                ((target_y as f64 / travel as f64) * maximum as f64).round() as i32;
+                            update_scroll(hwnd, s, s.graph_ids.len());
+                        }
+                        let _ = InvalidateRect(Some(hwnd), None, false);
+                        return LRESULT(0);
+                    }
                     if !content_hit(hwnd, s.dpi, y) {
                         return LRESULT(0);
                     }
@@ -602,10 +784,73 @@ unsafe extern "system" fn node_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: LP
                         }
                     }
                 }
-                WM_MOUSEMOVE if s.dragging_metric.is_some() => {
+                WM_MOUSEMOVE => {
                     let x = (lp.0 & 0xffff) as i16 as i32;
                     let y = ((lp.0 >> 16) & 0xffff) as i16 as i32;
-                    s.drag_pos = POINT { x, y };
+                    if s.scroll_dragging {
+                        let mut client = RECT::default();
+                        let _ = GetClientRect(hwnd, &mut client);
+                        if let Some(thumb) =
+                            node_thumb_rect(client.right, client.bottom, s, s.graph_ids.len())
+                        {
+                            let (top, _, maximum) =
+                                scroll_bounds(s.dpi, client.bottom, s.graph_ids.len());
+                            let thumb_h = thumb.bottom - thumb.top;
+                            let track_h = (client.bottom - top - 8).max(20);
+                            let travel = (track_h - thumb_h).max(1);
+                            let target_y = (y - top - 4 - s.scroll_drag_offset).clamp(0, travel);
+                            let next =
+                                ((target_y as f64 / travel as f64) * maximum as f64).round() as i32;
+                            if next != s.scroll {
+                                s.scroll = next;
+                                update_scroll(hwnd, s, s.graph_ids.len());
+                                let _ = InvalidateRect(Some(hwnd), None, false);
+                            }
+                        }
+                        return LRESULT(0);
+                    }
+                    if s.dragging_metric.is_some() {
+                        s.drag_pos = POINT { x, y };
+                        let _ = InvalidateRect(Some(hwnd), None, false);
+                        return LRESULT(0);
+                    }
+                    let mut client = RECT::default();
+                    let _ = GetClientRect(hwnd, &mut client);
+                    let sb_hover =
+                        node_thumb_rect(client.right, client.bottom, s, s.graph_ids.len())
+                            .is_some_and(|t| {
+                                x >= client.right - NODE_SCROLLBAR_W - 4
+                                    && y >= t.top
+                                    && y <= t.bottom
+                            });
+                    let chip_hover = s
+                        .chip_rects
+                        .iter()
+                        .find(|(_, _, r)| pt_in(*r, x, y))
+                        .map(|(gi, m, _)| (*gi, *m));
+                    if sb_hover != s.scroll_hover || chip_hover != s.hover_chip_close {
+                        s.scroll_hover = sb_hover;
+                        s.hover_chip_close = chip_hover;
+                        let mut tracking = TRACKMOUSEEVENT {
+                            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                            dwFlags: TME_LEAVE,
+                            hwndTrack: hwnd,
+                            ..Default::default()
+                        };
+                        let _ = TrackMouseEvent(&mut tracking);
+                        let _ = InvalidateRect(Some(hwnd), None, false);
+                    }
+                }
+                WM_MOUSELEAVE => {
+                    if s.scroll_hover || s.hover_chip_close.is_some() {
+                        s.scroll_hover = false;
+                        s.hover_chip_close = None;
+                        let _ = InvalidateRect(Some(hwnd), None, false);
+                    }
+                }
+                WM_LBUTTONUP if s.scroll_dragging => {
+                    s.scroll_dragging = false;
+                    let _ = ReleaseCapture();
                     let _ = InvalidateRect(Some(hwnd), None, false);
                     return LRESULT(0);
                 }

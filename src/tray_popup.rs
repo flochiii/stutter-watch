@@ -86,7 +86,7 @@ impl Popup {
             let _ = SetWindowTextW(self.hwnd, PCWSTR(wide(text).as_ptr()));
             let width =
                 crate::theme::preview_width(self.hwnd, self.font, text, self.dpi) * self.dpi / 96;
-            self.width = self.width.max(width);
+            self.width = width;
             let mut monitor = MONITORINFO {
                 cbSize: std::mem::size_of::<MONITORINFO>() as u32,
                 ..Default::default()

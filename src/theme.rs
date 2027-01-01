@@ -364,7 +364,7 @@ pub unsafe fn font_scale(font: HFONT) -> f64 {
 }
 pub fn preview_height(text: &str) -> i32 {
     let lines = text.lines().count().max(1) as i32;
-    56 + lines * 20
+    48 + lines.saturating_sub(1) * 18
 }
 pub unsafe fn preview_width(hwnd: HWND, font: HFONT, text: &str, _dpi: i32) -> i32 {
     unsafe {
@@ -378,15 +378,14 @@ pub unsafe fn preview_width(hwnd: HWND, font: HFONT, text: &str, _dpi: i32) -> i
             let _ = GetTextExtentPoint32W(dc, &units, &mut size);
             let logical_w = size.cx as f64 / k;
             measured = measured.max(if i == 0 {
-                logical_w * 16.0 / 14.0 + 70.0
+                logical_w * 16.0 / 14.0 + 62.0
             } else {
-                logical_w + 38.0
+                logical_w + 28.0
             });
         }
         SelectObject(dc, old);
         ReleaseDC(Some(hwnd), dc);
-        // Reserve changing digit widths without resizing on every sample.
-        (((measured as i32) + 47) / 32 * 32).clamp(220, 480)
+        ((measured.ceil() as i32) + 8).clamp(160, 420)
     }
 }
 pub unsafe fn set_active(hwnd: HWND, active: bool) {
@@ -510,14 +509,14 @@ unsafe fn paint_control(hwnd: HWND, style: &mut ControlStyle) {
                 SelectObject(dc, old_pen);
                 let _ = DeleteObject(HGDIOBJ(pen.0));
                 let old_color = SetDCBrushColor(dc, BLUE);
-                for (x, top) in [(16, 26), (23, 18), (30, 22)] {
+                for (x, top) in [(14, 22), (21, 15), (28, 18)] {
                     FillRect(
                         dc,
                         &RECT {
                             left: scale(x),
                             top: scale(top),
                             right: scale(x + 4),
-                            bottom: scale(34),
+                            bottom: scale(30),
                         },
                         HBRUSH(GetStockObject(DC_BRUSH).0),
                     );
@@ -532,10 +531,10 @@ unsafe fn paint_control(hwnd: HWND, style: &mut ControlStyle) {
                 label_fit(
                     dc,
                     RECT {
-                        left: scale(48),
-                        top: scale(12),
-                        right: r.right - scale(14),
-                        bottom: scale(40),
+                        left: scale(44),
+                        top: scale(9),
+                        right: r.right - scale(12),
+                        bottom: scale(34),
                     },
                     lines.next().unwrap_or(""),
                     heading_font,
@@ -550,14 +549,14 @@ unsafe fn paint_control(hwnd: HWND, style: &mut ControlStyle) {
                             FOREGROUND
                         },
                     );
-                    let top = 46 + i as i32 * 20;
+                    let top = 38 + i as i32 * 18;
                     label_fit(
                         dc,
                         RECT {
-                            left: scale(14),
+                            left: scale(12),
                             top: scale(top),
-                            right: r.right - scale(14),
-                            bottom: scale(top + 20),
+                            right: r.right - scale(12),
+                            bottom: scale(top + 18),
                         },
                         line,
                         style.font,
@@ -748,5 +747,273 @@ unsafe extern "system" fn control_proc(
             let _ = RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE | RDW_UPDATENOW);
         }
         result
+    }
+}
+
+const TBM_GETPOS: u32 = WM_USER;
+const TBM_SETPOS: u32 = WM_USER + 5;
+const TBM_SETRANGE: u32 = WM_USER + 6;
+const TB_THUMBTRACK: u32 = 5;
+
+struct SliderState {
+    min: i32,
+    max: i32,
+    pos: i32,
+    hover: bool,
+    dragging: bool,
+    buffer: Option<Buffer>,
+}
+
+/// Replace the bright native Win32 trackbar painting with a double-buffered dark slider.
+pub unsafe fn attach_slider(hwnd: HWND, min: i32, max: i32, pos: i32) {
+    unsafe {
+        let state = Box::new(SliderState {
+            min,
+            max: max.max(min + 1),
+            pos: pos.clamp(min, max.max(min + 1)),
+            hover: false,
+            dragging: false,
+            buffer: None,
+        });
+        let ptr = Box::into_raw(state);
+        if !SetWindowSubclass(hwnd, Some(slider_proc), 2, ptr as usize).as_bool() {
+            drop(Box::from_raw(ptr));
+        }
+        let _ = SetWindowTheme(hwnd, w!(""), w!(""));
+    }
+}
+
+fn slider_pos_from_x(x: i32, width: i32, min: i32, max: i32) -> i32 {
+    let pad = 8;
+    let span = (width - 2 * pad).max(1);
+    let frac = ((x - pad) as f64 / span as f64).clamp(0.0, 1.0);
+    (min as f64 + frac * (max - min) as f64).round() as i32
+}
+
+unsafe fn slider_notify_parent(hwnd: HWND) {
+    unsafe {
+        if let Ok(parent) = GetParent(hwnd) {
+            let _ = SendMessageW(
+                parent,
+                WM_HSCROLL,
+                Some(WPARAM(TB_THUMBTRACK as usize)),
+                Some(LPARAM(hwnd.0 as isize)),
+            );
+        }
+    }
+}
+
+unsafe extern "system" fn slider_proc(
+    hwnd: HWND,
+    message: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+    _id: usize,
+    data: usize,
+) -> LRESULT {
+    unsafe {
+        let s = &mut *(data as *mut SliderState);
+        match message {
+            TBM_GETPOS => return LRESULT(s.pos as isize),
+            TBM_SETPOS => {
+                let next = (lp.0 as i32).clamp(s.min, s.max);
+                if next != s.pos {
+                    s.pos = next;
+                    if wp.0 != 0 {
+                        let _ = InvalidateRect(Some(hwnd), None, false);
+                    }
+                }
+                return LRESULT(0);
+            }
+            TBM_SETRANGE => {
+                let min = (lp.0 & 0xffff) as i16 as i32;
+                let max = ((lp.0 >> 16) & 0xffff) as i16 as i32;
+                s.min = min;
+                s.max = max.max(min + 1);
+                s.pos = s.pos.clamp(s.min, s.max);
+                let _ = InvalidateRect(Some(hwnd), None, false);
+                return LRESULT(0);
+            }
+            WM_ERASEBKGND => return LRESULT(1),
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                let target = BeginPaint(hwnd, &mut ps);
+                let mut r = RECT::default();
+                let _ = GetClientRect(hwnd, &mut r);
+                if s.buffer
+                    .as_ref()
+                    .is_none_or(|b| b.width != r.right || b.height != r.bottom)
+                {
+                    s.buffer = Buffer::new(target, r.right, r.bottom);
+                }
+                let dc = s.buffer.as_ref().map(|b| b.dc).unwrap_or(target);
+                let bg = CreateSolidBrush(BACKGROUND);
+                FillRect(dc, &r, bg);
+                let _ = DeleteObject(HGDIOBJ(bg.0));
+
+                let pad = 8;
+                let track_h = 4;
+                let cy = r.bottom / 2;
+                let track_l = pad;
+                let track_r = (r.right - pad).max(track_l + 4);
+                let track_rect = RECT {
+                    left: track_l,
+                    top: cy - track_h / 2,
+                    right: track_r,
+                    bottom: cy + track_h / 2,
+                };
+                let tb = CreateSolidBrush(FIELD);
+                let tp = CreatePen(PS_SOLID, 1, BORDER);
+                let old_b = SelectObject(dc, HGDIOBJ(tb.0));
+                let old_p = SelectObject(dc, HGDIOBJ(tp.0));
+                let _ = RoundRect(
+                    dc,
+                    track_rect.left,
+                    track_rect.top,
+                    track_rect.right,
+                    track_rect.bottom,
+                    track_h,
+                    track_h,
+                );
+                SelectObject(dc, old_b);
+                SelectObject(dc, old_p);
+                let _ = DeleteObject(HGDIOBJ(tb.0));
+                let _ = DeleteObject(HGDIOBJ(tp.0));
+
+                let frac = ((s.pos - s.min) as f64 / (s.max - s.min).max(1) as f64).clamp(0.0, 1.0);
+                let thumb_x = track_l + ((track_r - track_l) as f64 * frac).round() as i32;
+
+                let active_color = if s.dragging || s.hover {
+                    rgb(0x88, 0xba, 0xf2)
+                } else {
+                    BLUE
+                };
+                if thumb_x > track_l {
+                    let ab = CreateSolidBrush(active_color);
+                    let ap = CreatePen(PS_SOLID, 1, active_color);
+                    let old_b = SelectObject(dc, HGDIOBJ(ab.0));
+                    let old_p = SelectObject(dc, HGDIOBJ(ap.0));
+                    let _ = RoundRect(
+                        dc,
+                        track_l,
+                        track_rect.top,
+                        thumb_x,
+                        track_rect.bottom,
+                        track_h,
+                        track_h,
+                    );
+                    SelectObject(dc, old_b);
+                    SelectObject(dc, old_p);
+                    let _ = DeleteObject(HGDIOBJ(ab.0));
+                    let _ = DeleteObject(HGDIOBJ(ap.0));
+                }
+
+                let radius = if s.dragging { 7 } else { 6 };
+                let thb = CreateSolidBrush(active_color);
+                let thp = CreatePen(PS_SOLID, 1, BACKGROUND);
+                let old_b = SelectObject(dc, HGDIOBJ(thb.0));
+                let old_p = SelectObject(dc, HGDIOBJ(thp.0));
+                let _ = Ellipse(
+                    dc,
+                    thumb_x - radius,
+                    cy - radius,
+                    thumb_x + radius,
+                    cy + radius,
+                );
+                SelectObject(dc, old_b);
+                SelectObject(dc, old_p);
+                let _ = DeleteObject(HGDIOBJ(thb.0));
+                let _ = DeleteObject(HGDIOBJ(thp.0));
+
+                if dc != target {
+                    let _ = BitBlt(target, 0, 0, r.right, r.bottom, Some(dc), 0, 0, SRCCOPY);
+                }
+                let _ = EndPaint(hwnd, &ps);
+                return LRESULT(0);
+            }
+            WM_LBUTTONDOWN => {
+                let mut r = RECT::default();
+                let _ = GetClientRect(hwnd, &mut r);
+                let x = (lp.0 & 0xffff) as i16 as i32;
+                s.dragging = true;
+                let _ = SetFocus(Some(hwnd));
+                SetCapture(hwnd);
+                let next = slider_pos_from_x(x, r.right, s.min, s.max);
+                if next != s.pos {
+                    s.pos = next;
+                    slider_notify_parent(hwnd);
+                }
+                let _ = InvalidateRect(Some(hwnd), None, false);
+                return LRESULT(0);
+            }
+            WM_MOUSEMOVE => {
+                let mut r = RECT::default();
+                let _ = GetClientRect(hwnd, &mut r);
+                let x = (lp.0 & 0xffff) as i16 as i32;
+                if s.dragging {
+                    let next = slider_pos_from_x(x, r.right, s.min, s.max);
+                    if next != s.pos {
+                        s.pos = next;
+                        slider_notify_parent(hwnd);
+                        let _ = InvalidateRect(Some(hwnd), None, false);
+                    }
+                    return LRESULT(0);
+                }
+                if !s.hover {
+                    s.hover = true;
+                    let mut tracking = TRACKMOUSEEVENT {
+                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        ..Default::default()
+                    };
+                    let _ = TrackMouseEvent(&mut tracking);
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+                return LRESULT(0);
+            }
+            WM_MOUSELEAVE => {
+                if s.hover {
+                    s.hover = false;
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+                return LRESULT(0);
+            }
+            WM_LBUTTONUP if s.dragging => {
+                s.dragging = false;
+                let _ = ReleaseCapture();
+                let _ = InvalidateRect(Some(hwnd), None, false);
+                return LRESULT(0);
+            }
+            WM_KEYDOWN => {
+                let step = ((s.max - s.min) / 25).max(1);
+                let next = match wp.0 as u16 {
+                    x if x == VK_LEFT.0 || x == VK_DOWN.0 => s.pos - 1,
+                    x if x == VK_RIGHT.0 || x == VK_UP.0 => s.pos + 1,
+                    x if x == VK_PRIOR.0 => s.pos + step,
+                    x if x == VK_NEXT.0 => s.pos - step,
+                    x if x == VK_HOME.0 => s.min,
+                    x if x == VK_END.0 => s.max,
+                    _ => return DefSubclassProc(hwnd, message, wp, lp),
+                }
+                .clamp(s.min, s.max);
+                if next != s.pos {
+                    s.pos = next;
+                    slider_notify_parent(hwnd);
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+                return LRESULT(0);
+            }
+            WM_SHOWWINDOW if wp.0 == 0 => {
+                s.buffer = None;
+            }
+            WM_NCDESTROY => {
+                let _ = RemoveWindowSubclass(hwnd, Some(slider_proc), 2);
+                drop(Box::from_raw(data as *mut SliderState));
+                return DefSubclassProc(hwnd, message, wp, lp);
+            }
+            _ => {}
+        }
+        DefSubclassProc(hwnd, message, wp, lp)
     }
 }

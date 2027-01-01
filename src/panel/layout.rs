@@ -174,6 +174,188 @@ unsafe extern "system" fn scroll_host_proc(
     }
 }
 
+fn list_thumb_rect(bar_h: i32, bar_w: i32, list: HWND) -> Option<(RECT, i32, i32)> {
+    unsafe {
+        let count = send(list, LB_GETCOUNT, WPARAM(0), LPARAM(0)).0 as i32;
+        if count <= 0 {
+            return None;
+        }
+        let item_h = (send(list, LB_GETITEMHEIGHT, WPARAM(0), LPARAM(0)).0 as i32).max(1);
+        let mut lr = RECT::default();
+        let _ = GetClientRect(list, &mut lr);
+        let visible = (lr.bottom / item_h).max(1);
+        let max_top = (count - visible).max(0);
+        if max_top <= 0 {
+            return None;
+        }
+        let top = (send(list, LB_GETTOPINDEX, WPARAM(0), LPARAM(0)).0 as i32).clamp(0, max_top);
+        let track_h = (bar_h - 4).max(16);
+        let ratio = (visible as f64 / count.max(1) as f64).clamp(0.12, 1.0);
+        let thumb_h = ((track_h as f64 * ratio).round() as i32).max(24);
+        let travel = (track_h - thumb_h).max(0);
+        let frac = top as f64 / max_top.max(1) as f64;
+        let y = 2 + (travel as f64 * frac).round() as i32;
+        let rect = RECT {
+            left: 1,
+            top: y,
+            right: (bar_w - 1).max(4),
+            bottom: y + thumb_h,
+        };
+        Some((rect, max_top, travel))
+    }
+}
+
+unsafe extern "system" fn list_scroll_proc(
+    hwnd: HWND,
+    message: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+) -> LRESULT {
+    unsafe {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+        };
+        let Ok(parent) = GetParent(hwnd) else {
+            return DefWindowProcW(hwnd, message, wp, lp);
+        };
+        let ptr = GetWindowLongPtrW(parent, GWLP_USERDATA) as *mut State;
+        let Some(s) = ptr.as_mut() else {
+            return DefWindowProcW(hwnd, message, wp, lp);
+        };
+        match message {
+            WM_ERASEBKGND => return LRESULT(1),
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                let dc = BeginPaint(hwnd, &mut ps);
+                let mut r = RECT::default();
+                let _ = GetClientRect(hwnd, &mut r);
+                let tb = CreateSolidBrush(theme::FIELD);
+                FillRect(dc, &r, tb);
+                let _ = DeleteObject(HGDIOBJ(tb.0));
+                if let Some((thumb, _, _)) = list_thumb_rect(r.bottom, r.right, s.list) {
+                    let col = if s.list_scroll_dragging || s.list_scroll_hover {
+                        theme::BLUE
+                    } else {
+                        theme::BORDER
+                    };
+                    let brush = CreateSolidBrush(col);
+                    let pen = CreatePen(PS_SOLID, 1, col);
+                    let ob = SelectObject(dc, HGDIOBJ(brush.0));
+                    let op = SelectObject(dc, HGDIOBJ(pen.0));
+                    let _ = RoundRect(dc, thumb.left, thumb.top, thumb.right, thumb.bottom, 6, 6);
+                    SelectObject(dc, ob);
+                    SelectObject(dc, op);
+                    let _ = DeleteObject(HGDIOBJ(brush.0));
+                    let _ = DeleteObject(HGDIOBJ(pen.0));
+                }
+                let _ = EndPaint(hwnd, &ps);
+                return LRESULT(0);
+            }
+            WM_LBUTTONDOWN => {
+                let mut r = RECT::default();
+                let _ = GetClientRect(hwnd, &mut r);
+                let y = ((lp.0 >> 16) & 0xffff) as i16 as i32;
+                if let Some((thumb, max_top, travel)) = list_thumb_rect(r.bottom, r.right, s.list) {
+                    if y >= thumb.top && y <= thumb.bottom {
+                        s.list_scroll_dragging = true;
+                        s.list_scroll_offset = y - thumb.top;
+                        SetCapture(hwnd);
+                    } else if travel > 0 {
+                        let thumb_h = thumb.bottom - thumb.top;
+                        let target_y = (y - thumb_h / 2 - 2).clamp(0, travel);
+                        let next =
+                            ((target_y as f64 / travel as f64) * max_top as f64).round() as i32;
+                        send(s.list, LB_SETTOPINDEX, WPARAM(next as usize), LPARAM(0));
+                    }
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                    return LRESULT(0);
+                }
+            }
+            WM_MOUSEMOVE => {
+                let mut r = RECT::default();
+                let _ = GetClientRect(hwnd, &mut r);
+                let y = ((lp.0 >> 16) & 0xffff) as i16 as i32;
+                if s.list_scroll_dragging {
+                    if let Some((thumb, max_top, travel)) =
+                        list_thumb_rect(r.bottom, r.right, s.list)
+                        && travel > 0
+                    {
+                        let thumb_h = thumb.bottom - thumb.top;
+                        let _ = thumb_h;
+                        let target_y = (y - s.list_scroll_offset - 2).clamp(0, travel);
+                        let next =
+                            ((target_y as f64 / travel as f64) * max_top as f64).round() as i32;
+                        send(s.list, LB_SETTOPINDEX, WPARAM(next as usize), LPARAM(0));
+                        let _ = InvalidateRect(Some(hwnd), None, false);
+                    }
+                    return LRESULT(0);
+                }
+                let hover = list_thumb_rect(r.bottom, r.right, s.list)
+                    .is_some_and(|(t, _, _)| y >= t.top && y <= t.bottom);
+                if hover != s.list_scroll_hover {
+                    s.list_scroll_hover = hover;
+                    if hover {
+                        let mut tracking = TRACKMOUSEEVENT {
+                            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                            dwFlags: TME_LEAVE,
+                            hwndTrack: hwnd,
+                            ..Default::default()
+                        };
+                        let _ = TrackMouseEvent(&mut tracking);
+                    }
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+            }
+            WM_MOUSELEAVE => {
+                if s.list_scroll_hover {
+                    s.list_scroll_hover = false;
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+            }
+            WM_LBUTTONUP if s.list_scroll_dragging => {
+                s.list_scroll_dragging = false;
+                let _ = ReleaseCapture();
+                let _ = InvalidateRect(Some(hwnd), None, false);
+                return LRESULT(0);
+            }
+            WM_MOUSEWHEEL => {
+                return SendMessageW(s.list, message, Some(wp), Some(lp));
+            }
+            _ => {}
+        }
+        DefWindowProcW(hwnd, message, wp, lp)
+    }
+}
+
+unsafe extern "system" fn listbox_sync_proc(
+    hwnd: HWND,
+    message: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+    _id: usize,
+    data: usize,
+) -> LRESULT {
+    unsafe {
+        use windows::Win32::UI::Shell::DefSubclassProc;
+        let bar = HWND(data as *mut _);
+        let res = DefSubclassProc(hwnd, message, wp, lp);
+        if matches!(
+            message,
+            WM_MOUSEWHEEL
+                | WM_KEYDOWN
+                | LB_ADDSTRING
+                | LB_DELETESTRING
+                | LB_RESETCONTENT
+                | LB_SETCURSEL
+                | LB_SETTOPINDEX
+        ) && !bar.is_invalid()
+        {
+            let _ = InvalidateRect(Some(bar), None, false);
+        }
+        res
+    }
+}
+
 pub(super) unsafe fn control(
     hwnd: HWND,
     s: &mut State,
@@ -598,11 +780,37 @@ pub(super) unsafe fn setup(hwnd: HWND, s: &mut State) {
             w!("LISTBOX"),
             "",
             300,
-            WS_BORDER
-                | WS_VSCROLL
-                | WS_TABSTOP
-                | WINDOW_STYLE((LBS_NOTIFY | LBS_NOINTEGRALHEIGHT) as u32),
+            WS_BORDER | WS_TABSTOP | WINDOW_STYLE((LBS_NOTIFY | LBS_NOINTEGRALHEIGHT) as u32),
             2,
+        );
+        let bar_class = w!("stutter-watch-list-scroll");
+        let _ = RegisterClassW(&WNDCLASSW {
+            lpfnWndProc: Some(list_scroll_proc),
+            hInstance: instance,
+            lpszClassName: bar_class,
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            ..Default::default()
+        });
+        s.list_scroll = CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            bar_class,
+            w!(""),
+            WS_CHILD | WS_CLIPSIBLINGS,
+            0,
+            0,
+            SCROLLBAR_W,
+            100,
+            Some(hwnd),
+            None,
+            Some(instance),
+            None,
+        )
+        .unwrap_or_default();
+        let _ = windows::Win32::UI::Shell::SetWindowSubclass(
+            s.list,
+            Some(listbox_sync_proc),
+            3,
+            s.list_scroll.0 as usize,
         );
         let init_item_h = ((20.0 * s.ui_k).round().max(16.0)) as isize;
         send(
@@ -1019,18 +1227,7 @@ pub(super) unsafe fn setup(hwnd: HWND, s: &mut State) {
             WINDOW_STYLE(TBS_HORZ | TBS_NOTICKS) | WS_TABSTOP,
             3,
         );
-        send(
-            opacity_slider,
-            TBM_SETRANGE,
-            WPARAM(1),
-            LPARAM((100 << 16) as isize),
-        );
-        send(
-            opacity_slider,
-            TBM_SETPOS,
-            WPARAM(1),
-            LPARAM(config.hud.opacity_pct as isize),
-        );
+        theme::attach_slider(opacity_slider, 0, 100, config.hud.opacity_pct as i32);
 
         control(
             hwnd,
@@ -1050,18 +1247,7 @@ pub(super) unsafe fn setup(hwnd: HWND, s: &mut State) {
             WINDOW_STYLE(TBS_HORZ | TBS_NOTICKS) | WS_TABSTOP,
             3,
         );
-        send(
-            width_slider,
-            TBM_SETRANGE,
-            WPARAM(1),
-            LPARAM(((600 << 16) | 120) as isize),
-        );
-        send(
-            width_slider,
-            TBM_SETPOS,
-            WPARAM(1),
-            LPARAM(config.hud.graph_width as isize),
-        );
+        theme::attach_slider(width_slider, 120, 600, config.hud.graph_width as i32);
         control(
             hwnd,
             s,
@@ -1090,18 +1276,7 @@ pub(super) unsafe fn setup(hwnd: HWND, s: &mut State) {
             WINDOW_STYLE(TBS_HORZ | TBS_NOTICKS) | WS_TABSTOP,
             3,
         );
-        send(
-            scale_slider,
-            TBM_SETRANGE,
-            WPARAM(1),
-            LPARAM(((200 << 16) | 75) as isize),
-        );
-        send(
-            scale_slider,
-            TBM_SETPOS,
-            WPARAM(1),
-            LPARAM(config.hud.scale_pct as isize),
-        );
+        theme::attach_slider(scale_slider, 75, 200, config.hud.scale_pct as i32);
 
         let accent_combo = control(
             hwnd,
@@ -1761,7 +1936,7 @@ pub(super) unsafe fn layout(hwnd: HWND, s: &mut State) {
                     300 => (
                         margin,
                         if inc_wrap { 146 + b } else { 112 + b },
-                        inner_w,
+                        (width - 2 * margin - SCROLLBAR_W - 2).max(160),
                         if inc_wrap { 86 } else { 120 },
                     ),
                     400..=409 => legend_geometry(s, id - 400, width, height),
@@ -1794,6 +1969,31 @@ pub(super) unsafe fn layout(hwnd: HWND, s: &mut State) {
                     && !(s.page == 2 && id == 304 && s.copied_until.is_none())
                     && !(s.page == 2 && s.card_preview.is_some() && page != usize::MAX);
             let _ = ShowWindow(c, if visible { SW_SHOW } else { SW_HIDE });
+        }
+        if !s.list_scroll.is_invalid() {
+            let show_list_bar = s.page == 2 && s.card_preview.is_none();
+            let list_y = if inc_wrap { 146 + b } else { 112 + b };
+            let list_h = if inc_wrap { 86 } else { 120 };
+            let list_w = (width - 2 * margin - SCROLLBAR_W - 2).max(160);
+            let _ = MoveWindow(
+                s.list_scroll,
+                ((margin + list_w + 2) as f64 * k) as i32,
+                (list_y as f64 * k) as i32,
+                ((SCROLLBAR_W as f64 * k).round().max(8.0)) as i32,
+                (list_h as f64 * k) as i32,
+                false,
+            );
+            let show_thumb = show_list_bar
+                && list_thumb_rect(
+                    (list_h as f64 * k) as i32,
+                    ((SCROLLBAR_W as f64 * k).round().max(8.0)) as i32,
+                    s.list,
+                )
+                .is_some();
+            let _ = ShowWindow(s.list_scroll, if show_thumb { SW_SHOW } else { SW_HIDE });
+            if show_thumb {
+                let _ = InvalidateRect(Some(s.list_scroll), None, false);
+            }
         }
         let _ = RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE | RDW_ALLCHILDREN);
     }
