@@ -1,0 +1,46 @@
+name: Publish to WinGet
+
+on:
+  release:
+    types: [released]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Release tag to publish to WinGet (for example v0.8.5)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: winget-${{ inputs.release_tag || github.event.release.tag_name }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Submit PR to microsoft/winget-pkgs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check WINGET_TOKEN configuration
+        id: check-token
+        env:
+          HAS_WINGET_TOKEN: ${{ secrets.WINGET_TOKEN != '' }}
+        run: |
+          if [ "$HAS_WINGET_TOKEN" != "true" ]; then
+            echo "::warning::Secret WINGET_TOKEN is not configured; skipping automated WinGet PR creation. Add a fine-grained or classic GitHub token with public_repo scope as repository secret WINGET_TOKEN."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Update flochiii.StutterWatch in winget-pkgs
+        if: steps.check-token.outputs.configured == 'true'
+        uses: vedantmgoyal9/winget-releaser@b7370d4d152efdce803a26cc6ca9eee58cb2ad54 # v2
+        with:
+          identifier: flochiii.StutterWatch
+          installers-regex: '^stutter-watch-.*-windows-(x64|arm64)-setup\.exe$'
+          fork-user: flochiii
+          release-tag: ${{ inputs.release_tag || github.event.release.tag_name }}
+          token: ${{ secrets.WINGET_TOKEN }}
