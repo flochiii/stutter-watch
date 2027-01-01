@@ -201,6 +201,8 @@ pub(super) struct State {
     pub(super) banner_label: HWND,
     pub(super) banner_action: HWND,
     pub(super) banner_dismiss: HWND,
+    pub(super) syncing_hud: bool,
+    pub(super) pending_slider: Option<(Config, Config)>,
 }
 impl Drop for State {
     fn drop(&mut self) {
@@ -312,6 +314,8 @@ pub fn open(shared: Arc<Mutex<Dashboard>>, sender: SyncSender<Command>) -> Resul
             banner_label: HWND::default(),
             banner_action: HWND::default(),
             banner_dismiss: HWND::default(),
+            syncing_hud: false,
+            pending_slider: None,
         });
         let raw = Box::into_raw(state);
         let result = CreateWindowExW(
@@ -531,6 +535,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                             }
                         }
                     }
+                    if let Some((before, after)) = s.pending_slider.take() {
+                        queue_slider_config(hwnd, s, before, after);
+                    }
                     poll_save_png_and_timers(hwnd, s);
                     poll_updates(hwnd, s);
                     refresh(s);
@@ -618,7 +625,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                             }
                             647 => {
                                 if let Some(ed) = control_by_id(s, 648) {
+                                    s.syncing_hud = true;
                                     set_text(ed, &gw.to_string());
+                                    s.syncing_hud = false;
                                 }
                             }
                             650 => {
@@ -631,7 +640,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                             }
                             _ => {}
                         }
-                        submit_config(hwnd, s, before, cfg_snap);
+                        let code = (wp.0 & 0xffff) as u32;
+                        if code != 5 {
+                            queue_slider_config(hwnd, s, before, cfg_snap);
+                        }
                         return LRESULT(0);
                     }
                 }
@@ -649,6 +661,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                             s.scroll_y = 0;
                             if s.page == 2 {
                                 load_incidents(s);
+                            }
+                            if let Some((before, after)) = s.pending_slider.take() {
+                                queue_slider_config(hwnd, s, before, after);
                             }
                             poll_save_png_and_timers(hwnd, s);
                             refresh(s);
@@ -920,6 +935,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                             submit_config(hwnd, s, before, cfg);
                         }
                         631..=663 => {
+                            if s.syncing_hud {
+                                return LRESULT(0);
+                            }
                             let cid = wp.0 & 0xffff;
                             if cid == 656 {
                                 if IsWindow(Some(s.node_window)).as_bool() {

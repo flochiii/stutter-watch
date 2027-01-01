@@ -27,6 +27,9 @@ pub(super) struct Window {
     pub(super) details_open: bool,
     pub(super) busy_tick: usize,
     pub(super) report_scroll: i32,
+    pub(super) report_scroll_dragging: bool,
+    pub(super) report_scroll_offset: i32,
+    pub(super) report_scroll_hover: bool,
     pub(super) list_signature: Vec<String>,
     pub(super) region_signature: Vec<String>,
 }
@@ -100,6 +103,9 @@ pub(super) fn create(
             details_open: false,
             busy_tick: 0,
             report_scroll: 0,
+            report_scroll_dragging: false,
+            report_scroll_offset: 0,
+            report_scroll_hover: false,
             list_signature: Vec::new(),
             region_signature: Vec::new(),
         });
@@ -228,8 +234,9 @@ unsafe fn setup(hwnd: HWND, s: &mut Window, c: &Config) {
             102,
             w!("LISTBOX"),
             "",
-            WS_BORDER | WS_VSCROLL | WINDOW_STYLE((LBS_NOTIFY | LBS_NOINTEGRALHEIGHT) as u32),
+            WS_BORDER | WINDOW_STYLE((LBS_NOTIFY | LBS_NOINTEGRALHEIGHT) as u32),
         );
+        let _ = crate::theme::attach_dark_scrollbar(hwnd, s.list, false);
         add(
             hwnd,
             theme,
@@ -494,6 +501,91 @@ unsafe extern "system" fn proc(hwnd: HWND, message: u32, wp: WPARAM, lp: LPARAM)
                 let step = if delta > 0 { -48 } else { 48 };
                 s.report_scroll = (s.report_scroll + step).clamp(0, max_s);
                 layout(hwnd, s);
+                return LRESULT(0);
+            }
+            WM_LBUTTONDOWN => {
+                let mut client = RECT::default();
+                let _ = GetClientRect(hwnd, &mut client);
+                let k = s.dpi as f64 / 96.0;
+                let width = (client.right as f64 / k) as i32;
+                let height = (client.bottom as f64 / k) as i32;
+                let x = (lp.0 & 0xffff) as i16 as i32;
+                let y = ((lp.0 >> 16) & 0xffff) as i16 as i32;
+                if let Some((thumb, max_s, track_top, travel)) =
+                    right_pane_thumb_rect(s, width, height)
+                    && x >= thumb.left - 4
+                    && x <= thumb.right + 4
+                {
+                    use windows::Win32::UI::Input::KeyboardAndMouse::SetCapture;
+                    if y >= thumb.top && y <= thumb.bottom {
+                        s.report_scroll_dragging = true;
+                        s.report_scroll_offset = y - thumb.top;
+                        SetCapture(hwnd);
+                    } else if travel > 0 {
+                        let thumb_h = thumb.bottom - thumb.top;
+                        let target_y = (y - track_top - thumb_h / 2).clamp(0, travel);
+                        s.report_scroll =
+                            ((target_y as f64 / travel as f64) * max_s as f64).round() as i32;
+                        layout(hwnd, s);
+                    }
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                    return LRESULT(0);
+                }
+            }
+            WM_MOUSEMOVE => {
+                let mut client = RECT::default();
+                let _ = GetClientRect(hwnd, &mut client);
+                let k = s.dpi as f64 / 96.0;
+                let width = (client.right as f64 / k) as i32;
+                let height = (client.bottom as f64 / k) as i32;
+                let x = (lp.0 & 0xffff) as i16 as i32;
+                let y = ((lp.0 >> 16) & 0xffff) as i16 as i32;
+                if s.report_scroll_dragging {
+                    if let Some((_, max_s, track_top, travel)) =
+                        right_pane_thumb_rect(s, width, height)
+                        && travel > 0
+                    {
+                        let target_y = (y - track_top - s.report_scroll_offset).clamp(0, travel);
+                        let next =
+                            ((target_y as f64 / travel as f64) * max_s as f64).round() as i32;
+                        if next != s.report_scroll {
+                            s.report_scroll = next;
+                            layout(hwnd, s);
+                        }
+                    }
+                    return LRESULT(0);
+                }
+                let hover = right_pane_thumb_rect(s, width, height).is_some_and(|(t, _, _, _)| {
+                    x >= t.left - 4 && x <= t.right + 4 && y >= t.top && y <= t.bottom
+                });
+                if hover != s.report_scroll_hover {
+                    s.report_scroll_hover = hover;
+                    if hover {
+                        use windows::Win32::UI::Input::KeyboardAndMouse::{
+                            TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+                        };
+                        let mut tracking = TRACKMOUSEEVENT {
+                            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                            dwFlags: TME_LEAVE,
+                            hwndTrack: hwnd,
+                            ..Default::default()
+                        };
+                        let _ = TrackMouseEvent(&mut tracking);
+                    }
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+            }
+            msg if msg == windows::Win32::UI::Controls::WM_MOUSELEAVE => {
+                if s.report_scroll_hover {
+                    s.report_scroll_hover = false;
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+            }
+            WM_LBUTTONUP if s.report_scroll_dragging => {
+                use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
+                s.report_scroll_dragging = false;
+                let _ = ReleaseCapture();
+                let _ = InvalidateRect(Some(hwnd), None, false);
                 return LRESULT(0);
             }
             WM_ERASEBKGND => {

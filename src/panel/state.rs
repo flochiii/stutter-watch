@@ -933,3 +933,27 @@ pub(super) fn submit_config(
         show_config_error(hwnd, s, &format!("{error:#}"));
     }
 }
+
+pub(super) fn queue_slider_config(
+    hwnd: HWND,
+    s: &mut State,
+    before: crate::config::Config,
+    after: crate::config::Config,
+) {
+    if let Err(error) = after.validate() {
+        show_config_error(hwnd, s, &format!("{error:#}"));
+        return;
+    }
+    match s.sender.try_send(Command::Apply(
+        Box::new(before.clone()),
+        Box::new(after.clone()),
+    )) {
+        Ok(()) => s.pending_slider = None,
+        Err(std::sync::mpsc::TrySendError::Full(_)) => {
+            s.pending_slider = Some((before, after));
+        }
+        Err(err @ std::sync::mpsc::TrySendError::Disconnected(_)) => {
+            show_config_error(hwnd, s, &err.to_string());
+        }
+    }
+}

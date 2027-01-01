@@ -2050,27 +2050,7 @@ pub(super) unsafe fn details_text(edit: HWND, text: &str) {
         let _ = InvalidateRect(Some(edit), None, false);
     }
 }
-unsafe fn details_scrollbar(edit: HWND) {
-    unsafe {
-        let mut rect = RECT::default();
-        let _ = GetClientRect(edit, &mut rect);
-        let dc = GetDC(Some(edit));
-        let old = SelectObject(
-            dc,
-            HGDIOBJ(send(edit, WM_GETFONT, WPARAM(0), LPARAM(0)).0 as *mut _),
-        );
-        let mut metrics = TEXTMETRICW::default();
-        let _ = GetTextMetricsW(dc, &mut metrics);
-        SelectObject(dc, old);
-        ReleaseDC(Some(edit), dc);
-        let lines = send(edit, EM_GETLINECOUNT, WPARAM(0), LPARAM(0)).0 as i32;
-        let needed = lines * (metrics.tmHeight + metrics.tmExternalLeading) > rect.bottom - 4;
-        let visible = GetWindowLongPtrW(edit, GWL_STYLE) as u32 & WS_VSCROLL.0 != 0;
-        if needed != visible {
-            let _ = ShowScrollBar(edit, SB_VERT, needed);
-        }
-    }
-}
+unsafe fn details_scrollbar(_edit: HWND) {}
 struct Details {
     edit: HWND,
     font: HFONT,
@@ -2137,7 +2117,6 @@ pub(super) unsafe fn open_details(owner: HWND, s: &mut State) {
             w!(""),
             WS_CHILD
                 | WS_VISIBLE
-                | WS_VSCROLL
                 | WS_TABSTOP
                 | WINDOW_STYLE((ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32),
             12,
@@ -2151,6 +2130,7 @@ pub(super) unsafe fn open_details(owner: HWND, s: &mut State) {
         ) {
             (*raw).edit = edit;
             send(edit, WM_SETFONT, WPARAM((*raw).font.0 as usize), LPARAM(1));
+            let _ = theme::attach_dark_scrollbar(hwnd, edit, true);
             s.details_edit = edit;
         }
         s.details_window = hwnd;

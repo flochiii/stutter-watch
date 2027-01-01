@@ -29,13 +29,18 @@ pub(super) unsafe fn paint_window(hwnd: HWND, s: &Window) {
         let k = s.dpi as f64 / 96.0;
         let width = (w as f64 / k) as i32;
         let height = (h as f64 / k) as i32;
-        let scroll_y = s.report_scroll.clamp(0, max_right_scroll(s, height));
+        let max_s = max_right_scroll(s, height);
+        let scroll_y = s.report_scroll.clamp(0, max_s);
+        let scroll_pad = if max_s > 0 { 14 } else { 0 };
         let vp = scaled_rect(right_pane_rect_logical(width, height), s.dpi);
         let pane_clip = SaveDC(mem);
         let _ = IntersectClipRect(mem, vp.left, vp.top, vp.right, vp.bottom);
 
         // Draw 2x2 Grid of 4 Charts
-        let g = scaled_rect(graph_rect_logical(width, s.details_open, scroll_y), s.dpi);
+        let g = scaled_rect(
+            graph_rect_logical(width, s.details_open, scroll_y, scroll_pad),
+            s.dpi,
+        );
         SetTextColor(mem, theme::MUTED);
         SetBkMode(mem, TRANSPARENT);
         let old_font = SelectObject(mem, HGDIOBJ(s.font.0));
@@ -184,7 +189,14 @@ pub(super) unsafe fn paint_window(hwnd: HWND, s: &Window) {
         // Draw Styled Report Box
         let rows = build_report_rows(s);
         let r_box = scaled_rect(
-            report_rect_logical(width, height, s.details_open, scroll_y, rows.len()),
+            report_rect_logical(
+                width,
+                height,
+                s.details_open,
+                scroll_y,
+                rows.len(),
+                scroll_pad,
+            ),
             s.dpi,
         );
         FillRect(mem, &r_box, s.theme.field);
@@ -270,6 +282,7 @@ pub(super) unsafe fn paint_window(hwnd: HWND, s: &Window) {
         }
         let _ = RestoreDC(mem, saved_clip);
         let _ = RestoreDC(mem, pane_clip);
+        paint_right_scrollbar(mem, s, width, height);
 
         // Draw Progress Bar at bottom-right ONLY while busy
         if s.work.busy() {
@@ -315,5 +328,72 @@ pub(super) unsafe fn paint_window(hwnd: HWND, s: &Window) {
         let _ = DeleteObject(HGDIOBJ(bmp.0));
         let _ = DeleteDC(mem);
         let _ = EndPaint(hwnd, &ps);
+    }
+}
+
+pub(super) fn right_pane_thumb_rect(
+    s: &Window,
+    width: i32,
+    height: i32,
+) -> Option<(RECT, i32, i32, i32)> {
+    let max_s = max_right_scroll(s, height);
+    if max_s <= 0 {
+        return None;
+    }
+    let vp = scaled_rect(right_pane_rect_logical(width, height), s.dpi);
+    let k = s.dpi as f64 / 96.0;
+    let bar_w = (10.0 * k).round().max(8.0) as i32;
+    let track_top = vp.top + 4;
+    let track_h = (vp.bottom - vp.top - 8).max(24);
+    let vp_h = (vp.bottom - vp.top).max(1) as f64;
+    let total_h = vp_h + (max_s as f64 * k);
+    let ratio = (vp_h / total_h.max(1.0)).clamp(0.12, 1.0);
+    let thumb_h = ((track_h as f64 * ratio).round() as i32).max(28);
+    let travel = (track_h - thumb_h).max(0);
+    let frac = (s.report_scroll.clamp(0, max_s) as f64 / max_s.max(1) as f64).clamp(0.0, 1.0);
+    let y = track_top + (travel as f64 * frac).round() as i32;
+    let right = (vp.right - 2).max(bar_w + 2);
+    Some((
+        RECT {
+            left: right - bar_w + 2,
+            top: y,
+            right,
+            bottom: y + thumb_h,
+        },
+        max_s,
+        track_top,
+        travel,
+    ))
+}
+
+unsafe fn paint_right_scrollbar(dc: HDC, s: &Window, width: i32, height: i32) {
+    unsafe {
+        let Some((thumb, _, track_top, _)) = right_pane_thumb_rect(s, width, height) else {
+            return;
+        };
+        let vp = scaled_rect(right_pane_rect_logical(width, height), s.dpi);
+        let track = RECT {
+            left: thumb.left - 1,
+            top: track_top - 2,
+            right: thumb.right + 1,
+            bottom: vp.bottom - 2,
+        };
+        let tb = CreateSolidBrush(theme::FIELD);
+        FillRect(dc, &track, tb);
+        let _ = DeleteObject(HGDIOBJ(tb.0));
+        let col = if s.report_scroll_dragging || s.report_scroll_hover {
+            theme::BLUE
+        } else {
+            theme::BORDER
+        };
+        let brush = CreateSolidBrush(col);
+        let pen = CreatePen(PS_SOLID, 1, col);
+        let ob = SelectObject(dc, HGDIOBJ(brush.0));
+        let op = SelectObject(dc, HGDIOBJ(pen.0));
+        let _ = RoundRect(dc, thumb.left, thumb.top, thumb.right, thumb.bottom, 6, 6);
+        SelectObject(dc, ob);
+        SelectObject(dc, op);
+        let _ = DeleteObject(HGDIOBJ(brush.0));
+        let _ = DeleteObject(HGDIOBJ(pen.0));
     }
 }

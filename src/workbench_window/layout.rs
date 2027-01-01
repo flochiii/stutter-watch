@@ -16,9 +16,15 @@ pub(super) fn graph_rect_logical(
     width: i32,
     details_open: bool,
     scroll_y: i32,
+    scroll_pad: i32,
 ) -> (i32, i32, i32, i32) {
     let extra = extra_details_offset(details_open);
-    (320, 96 + extra - scroll_y, (width - 338).max(400), 214)
+    (
+        320,
+        96 + extra - scroll_y,
+        (width - 338 - scroll_pad).max(400),
+        214,
+    )
 }
 pub(super) fn report_rect_logical(
     width: i32,
@@ -26,11 +32,17 @@ pub(super) fn report_rect_logical(
     details_open: bool,
     scroll_y: i32,
     rows_count: usize,
+    scroll_pad: i32,
 ) -> (i32, i32, i32, i32) {
     let extra = extra_details_offset(details_open);
     let min_h = (height - 376 - extra).max(140);
     let full_h = (rows_count as i32 * 26 + 24).max(min_h);
-    (320, 320 + extra - scroll_y, (width - 338).max(400), full_h)
+    (
+        320,
+        320 + extra - scroll_y,
+        (width - 338 - scroll_pad).max(400),
+        full_h,
+    )
 }
 pub(super) fn max_right_scroll(s: &Window, height: i32) -> i32 {
     let extra = extra_details_offset(s.details_open);
@@ -66,10 +78,13 @@ pub(super) unsafe fn layout(hwnd: HWND, s: &mut Window) {
         let width = (rect.right as f64 / k) as i32;
         let height = (rect.bottom as f64 / k) as i32;
         let right = (width - 338).max(400);
-        let half = (right - 12) / 2;
+        let max_s = max_right_scroll(s, height);
+        let scroll_pad = if max_s > 0 { 14 } else { 0 };
+        let detail_right = (right - scroll_pad).max(400);
+        let half = (detail_right - 12) / 2;
         let top_btn = ((right - 20) / 3).max(140);
         let exp_btn = ((right - 24) / 3).max(140);
-        let col4_w = ((right - 36) / 4).max(90);
+        let col4_w = ((detail_right - 36) / 4).max(90);
 
         let load_prof_w = measure_btn(hwnd, s.font, k, 134, 150);
         let save_prof_w = measure_btn(hwnd, s.font, k, 135, 140);
@@ -77,7 +92,7 @@ pub(super) unsafe fn layout(hwnd: HWND, s: &mut Window) {
         let apply_src_w = measure_btn(hwnd, s.font, k, 139, 150);
         let analyze_w = measure_btn(hwnd, s.font, k, 130, 140);
         let delete_w = measure_btn(hwnd, s.font, k, 144, 84).min(126);
-        s.report_scroll = s.report_scroll.clamp(0, max_right_scroll(s, height));
+        s.report_scroll = s.report_scroll.clamp(0, max_s);
 
         for id in (100..=171).filter(|id| GetDlgItem(Some(hwnd), *id).is_ok()) {
             let control = GetDlgItem(Some(hwnd), id).unwrap();
@@ -107,8 +122,8 @@ pub(super) unsafe fn layout(hwnd: HWND, s: &mut Window) {
                 119 => (332 + col4_w, 172, col4_w, 26),
                 120 => (344 + col4_w * 2, 150, col4_w, 20),
                 121 => (344 + col4_w * 2, 172, col4_w, 26),
-                122 => (356 + col4_w * 3, 150, right - (36 + col4_w * 3), 20),
-                123 => (356 + col4_w * 3, 172, right - (36 + col4_w * 3), 26),
+                122 => (356 + col4_w * 3, 150, detail_right - (36 + col4_w * 3), 20),
+                123 => (356 + col4_w * 3, 172, detail_right - (36 + col4_w * 3), 26),
                 124 => (320, 204, 140, 20),
                 125 => (320, 226, 140, 28),
                 134 => (470, 224, load_prof_w, 30),
@@ -116,12 +131,13 @@ pub(super) unsafe fn layout(hwnd: HWND, s: &mut Window) {
                 131 => (
                     490 + load_prof_w + save_prof_w,
                     224,
-                    save_meta_w.min((320 + right - (490 + load_prof_w + save_prof_w)).max(110)),
+                    save_meta_w
+                        .min((320 + detail_right - (490 + load_prof_w + save_prof_w)).max(110)),
                     30,
                 ),
                 140 => (320, 266, 200, 26),
                 142 => (530, 266, 180, 26),
-                139 => (320 + right - apply_src_w, 264, apply_src_w, 30),
+                139 => (320 + detail_right - apply_src_w, 264, apply_src_w, 30),
                 114 | 115 | 126 | 127 | 160..=171 => {
                     let _ = ShowWindow(control, SW_HIDE);
                     continue;

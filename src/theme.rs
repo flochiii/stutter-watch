@@ -753,7 +753,9 @@ unsafe extern "system" fn control_proc(
 const TBM_GETPOS: u32 = WM_USER;
 const TBM_SETPOS: u32 = WM_USER + 5;
 const TBM_SETRANGE: u32 = WM_USER + 6;
+const TB_THUMBPOSITION: u32 = 4;
 const TB_THUMBTRACK: u32 = 5;
+const TB_ENDTRACK: u32 = 8;
 
 struct SliderState {
     min: i32,
@@ -790,13 +792,13 @@ fn slider_pos_from_x(x: i32, width: i32, min: i32, max: i32) -> i32 {
     (min as f64 + frac * (max - min) as f64).round() as i32
 }
 
-unsafe fn slider_notify_parent(hwnd: HWND) {
+unsafe fn slider_notify_parent(hwnd: HWND, code: u32) {
     unsafe {
         if let Ok(parent) = GetParent(hwnd) {
             let _ = SendMessageW(
                 parent,
                 WM_HSCROLL,
-                Some(WPARAM(TB_THUMBTRACK as usize)),
+                Some(WPARAM(code as usize)),
                 Some(LPARAM(hwnd.0 as isize)),
             );
         }
@@ -941,7 +943,7 @@ unsafe extern "system" fn slider_proc(
                 let next = slider_pos_from_x(x, r.right, s.min, s.max);
                 if next != s.pos {
                     s.pos = next;
-                    slider_notify_parent(hwnd);
+                    slider_notify_parent(hwnd, TB_THUMBTRACK);
                 }
                 let _ = InvalidateRect(Some(hwnd), None, false);
                 return LRESULT(0);
@@ -954,7 +956,7 @@ unsafe extern "system" fn slider_proc(
                     let next = slider_pos_from_x(x, r.right, s.min, s.max);
                     if next != s.pos {
                         s.pos = next;
-                        slider_notify_parent(hwnd);
+                        slider_notify_parent(hwnd, TB_THUMBTRACK);
                         let _ = InvalidateRect(Some(hwnd), None, false);
                     }
                     return LRESULT(0);
@@ -982,6 +984,7 @@ unsafe extern "system" fn slider_proc(
             WM_LBUTTONUP if s.dragging => {
                 s.dragging = false;
                 let _ = ReleaseCapture();
+                slider_notify_parent(hwnd, TB_ENDTRACK);
                 let _ = InvalidateRect(Some(hwnd), None, false);
                 return LRESULT(0);
             }
@@ -999,7 +1002,7 @@ unsafe extern "system" fn slider_proc(
                 .clamp(s.min, s.max);
                 if next != s.pos {
                     s.pos = next;
-                    slider_notify_parent(hwnd);
+                    slider_notify_parent(hwnd, TB_THUMBPOSITION);
                     let _ = InvalidateRect(Some(hwnd), None, false);
                 }
                 return LRESULT(0);
@@ -1015,5 +1018,328 @@ unsafe extern "system" fn slider_proc(
             _ => {}
         }
         DefSubclassProc(hwnd, message, wp, lp)
+    }
+}
+
+struct DarkScrollState {
+    target: HWND,
+    is_edit: bool,
+    dragging: bool,
+    drag_offset: i32,
+    hover: bool,
+}
+
+const DARK_SCROLL_W: i32 = 10;
+
+fn dark_scroll_send(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> isize {
+    unsafe { SendMessageW(hwnd, msg, Some(WPARAM(wp)), Some(LPARAM(lp))).0 }
+}
+
+unsafe fn dark_scroll_metrics(target: HWND, is_edit: bool, bar_h: i32) -> Option<(RECT, i32, i32)> {
+    unsafe {
+        let mut tr = RECT::default();
+        let _ = GetClientRect(target, &mut tr);
+        let (count, visible, top) = if is_edit {
+            let dc = GetDC(Some(target));
+            let font = HFONT(dark_scroll_send(target, WM_GETFONT, 0, 0) as *mut _);
+            let old = SelectObject(dc, HGDIOBJ(font.0));
+            let mut tm = TEXTMETRICW::default();
+            let _ = GetTextMetricsW(dc, &mut tm);
+            SelectObject(dc, old);
+            ReleaseDC(Some(target), dc);
+            let line_h = (tm.tmHeight + tm.tmExternalLeading).max(1);
+            let lines = dark_scroll_send(target, EM_GETLINECOUNT, 0, 0) as i32;
+            let vis = (tr.bottom / line_h).max(1);
+            let first = dark_scroll_send(target, EM_GETFIRSTVISIBLELINE, 0, 0) as i32;
+            (lines, vis, first)
+        } else {
+            let c = dark_scroll_send(target, LB_GETCOUNT, 0, 0) as i32;
+            let ih = (dark_scroll_send(target, LB_GETITEMHEIGHT, 0, 0) as i32).max(1);
+            let vis = (tr.bottom / ih).max(1);
+            let first = dark_scroll_send(target, LB_GETTOPINDEX, 0, 0) as i32;
+            (c, vis, first)
+        };
+        let max_top = (count - visible).max(0);
+        if max_top <= 0 {
+            return None;
+        }
+        let clamped = top.clamp(0, max_top);
+        let track_h = (bar_h - 4).max(16);
+        let ratio = (visible as f64 / count.max(1) as f64).clamp(0.12, 1.0);
+        let thumb_h = ((track_h as f64 * ratio).round() as i32).max(24);
+        let travel = (track_h - thumb_h).max(0);
+        let frac = clamped as f64 / max_top.max(1) as f64;
+        let y = 2 + (travel as f64 * frac).round() as i32;
+        Some((
+            RECT {
+                left: 1,
+                top: y,
+                right: DARK_SCROLL_W - 1,
+                bottom: y + thumb_h,
+            },
+            max_top,
+            travel,
+        ))
+    }
+}
+
+unsafe fn sync_dark_scrollbar(bar: HWND, target: HWND, is_edit: bool) {
+    unsafe {
+        if bar.is_invalid() || target.is_invalid() {
+            return;
+        }
+        let Ok(owner) = GetParent(bar) else {
+            return;
+        };
+        let mut r = RECT::default();
+        if GetWindowRect(target, &mut r).is_err() {
+            return;
+        }
+        let mut tl = POINT {
+            x: r.left,
+            y: r.top,
+        };
+        let mut br = POINT {
+            x: r.right,
+            y: r.bottom,
+        };
+        let _ = ScreenToClient(owner, &mut tl);
+        let _ = ScreenToClient(owner, &mut br);
+        let bar_h = (br.y - tl.y).max(1);
+        let visible = IsWindowVisible(target).as_bool()
+            && dark_scroll_metrics(target, is_edit, bar_h).is_some();
+        let _ = SetWindowPos(
+            bar,
+            Some(HWND_TOP),
+            (br.x - DARK_SCROLL_W - 1).max(tl.x),
+            tl.y + 1,
+            DARK_SCROLL_W,
+            (bar_h - 2).max(1),
+            SWP_NOACTIVATE
+                | if visible {
+                    SWP_SHOWWINDOW
+                } else {
+                    SWP_HIDEWINDOW
+                },
+        );
+        if visible {
+            let _ = InvalidateRect(Some(bar), None, false);
+        }
+    }
+}
+
+unsafe extern "system" fn dark_scroll_proc(
+    hwnd: HWND,
+    message: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+) -> LRESULT {
+    unsafe {
+        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut DarkScrollState;
+        let Some(s) = ptr.as_mut() else {
+            return DefWindowProcW(hwnd, message, wp, lp);
+        };
+        match message {
+            WM_ERASEBKGND => return LRESULT(1),
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                let dc = BeginPaint(hwnd, &mut ps);
+                let mut r = RECT::default();
+                let _ = GetClientRect(hwnd, &mut r);
+                let tb = CreateSolidBrush(FIELD);
+                FillRect(dc, &r, tb);
+                let _ = DeleteObject(HGDIOBJ(tb.0));
+                if let Some((thumb, _, _)) = dark_scroll_metrics(s.target, s.is_edit, r.bottom) {
+                    let col = if s.dragging || s.hover { BLUE } else { BORDER };
+                    let brush = CreateSolidBrush(col);
+                    let pen = CreatePen(PS_SOLID, 1, col);
+                    let ob = SelectObject(dc, HGDIOBJ(brush.0));
+                    let op = SelectObject(dc, HGDIOBJ(pen.0));
+                    let _ = RoundRect(dc, thumb.left, thumb.top, thumb.right, thumb.bottom, 6, 6);
+                    SelectObject(dc, ob);
+                    SelectObject(dc, op);
+                    let _ = DeleteObject(HGDIOBJ(brush.0));
+                    let _ = DeleteObject(HGDIOBJ(pen.0));
+                }
+                let _ = EndPaint(hwnd, &ps);
+                return LRESULT(0);
+            }
+            WM_LBUTTONDOWN => {
+                let mut r = RECT::default();
+                let _ = GetClientRect(hwnd, &mut r);
+                let y = ((lp.0 >> 16) & 0xffff) as i16 as i32;
+                if let Some((thumb, max_top, travel)) =
+                    dark_scroll_metrics(s.target, s.is_edit, r.bottom)
+                {
+                    if y >= thumb.top && y <= thumb.bottom {
+                        s.dragging = true;
+                        s.drag_offset = y - thumb.top;
+                        SetCapture(hwnd);
+                    } else if travel > 0 {
+                        let thumb_h = thumb.bottom - thumb.top;
+                        let target_y = (y - thumb_h / 2 - 2).clamp(0, travel);
+                        let next =
+                            ((target_y as f64 / travel as f64) * max_top as f64).round() as i32;
+                        apply_dark_scroll(s.target, s.is_edit, next);
+                    }
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                    return LRESULT(0);
+                }
+            }
+            WM_MOUSEMOVE => {
+                let mut r = RECT::default();
+                let _ = GetClientRect(hwnd, &mut r);
+                let y = ((lp.0 >> 16) & 0xffff) as i16 as i32;
+                if s.dragging {
+                    if let Some((_, max_top, travel)) =
+                        dark_scroll_metrics(s.target, s.is_edit, r.bottom)
+                        && travel > 0
+                    {
+                        let target_y = (y - s.drag_offset - 2).clamp(0, travel);
+                        let next =
+                            ((target_y as f64 / travel as f64) * max_top as f64).round() as i32;
+                        apply_dark_scroll(s.target, s.is_edit, next);
+                        let _ = InvalidateRect(Some(hwnd), None, false);
+                    }
+                    return LRESULT(0);
+                }
+                let hover = dark_scroll_metrics(s.target, s.is_edit, r.bottom)
+                    .is_some_and(|(t, _, _)| y >= t.top && y <= t.bottom);
+                if hover != s.hover {
+                    s.hover = hover;
+                    if hover {
+                        let mut tracking = TRACKMOUSEEVENT {
+                            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                            dwFlags: TME_LEAVE,
+                            hwndTrack: hwnd,
+                            ..Default::default()
+                        };
+                        let _ = TrackMouseEvent(&mut tracking);
+                    }
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+            }
+            WM_MOUSELEAVE => {
+                if s.hover {
+                    s.hover = false;
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+            }
+            WM_LBUTTONUP if s.dragging => {
+                s.dragging = false;
+                let _ = ReleaseCapture();
+                let _ = InvalidateRect(Some(hwnd), None, false);
+                return LRESULT(0);
+            }
+            WM_MOUSEWHEEL => {
+                let res = SendMessageW(s.target, message, Some(wp), Some(lp));
+                let _ = InvalidateRect(Some(hwnd), None, false);
+                return res;
+            }
+            WM_NCDESTROY => {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                drop(Box::from_raw(ptr));
+                return DefWindowProcW(hwnd, message, wp, lp);
+            }
+            _ => {}
+        }
+        DefWindowProcW(hwnd, message, wp, lp)
+    }
+}
+
+fn apply_dark_scroll(target: HWND, is_edit: bool, next_top: i32) {
+    if is_edit {
+        let current = dark_scroll_send(target, EM_GETFIRSTVISIBLELINE, 0, 0) as i32;
+        if next_top != current {
+            dark_scroll_send(target, EM_LINESCROLL, 0, (next_top - current) as isize);
+        }
+    } else {
+        dark_scroll_send(target, LB_SETTOPINDEX, next_top.max(0) as usize, 0);
+    }
+}
+
+unsafe extern "system" fn dark_scroll_target_proc(
+    hwnd: HWND,
+    message: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+    _id: usize,
+    data: usize,
+) -> LRESULT {
+    unsafe {
+        let packed = data;
+        let is_edit = (packed & 1) != 0;
+        let bar = HWND((packed & !1) as *mut _);
+        let res = DefSubclassProc(hwnd, message, wp, lp);
+        if matches!(
+            message,
+            WM_WINDOWPOSCHANGED
+                | WM_SIZE
+                | WM_SHOWWINDOW
+                | WM_MOUSEWHEEL
+                | WM_KEYDOWN
+                | WM_SETTEXT
+                | WM_SETFONT
+                | LB_ADDSTRING
+                | LB_DELETESTRING
+                | LB_RESETCONTENT
+                | LB_SETCURSEL
+                | LB_SETTOPINDEX
+                | EM_LINESCROLL
+        ) {
+            sync_dark_scrollbar(bar, hwnd, is_edit);
+        } else if message == WM_NCDESTROY {
+            let _ = RemoveWindowSubclass(hwnd, Some(dark_scroll_target_proc), 4);
+        }
+        res
+    }
+}
+
+/// Attach a sleek auto-hiding dark vertical scrollbar overlaid on the right edge
+/// of a Win32 `LISTBOX` (`is_edit = false`) or multiline `EDIT` (`is_edit = true`).
+pub unsafe fn attach_dark_scrollbar(owner: HWND, target: HWND, is_edit: bool) -> HWND {
+    unsafe {
+        let instance = HINSTANCE(
+            windows::Win32::System::LibraryLoader::GetModuleHandleW(None)
+                .unwrap_or_default()
+                .0,
+        );
+        let class = w!("stutter-watch-dark-scroll");
+        let _ = RegisterClassW(&WNDCLASSW {
+            lpfnWndProc: Some(dark_scroll_proc),
+            hInstance: instance,
+            lpszClassName: class,
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            ..Default::default()
+        });
+        let state = Box::new(DarkScrollState {
+            target,
+            is_edit,
+            dragging: false,
+            drag_offset: 0,
+            hover: false,
+        });
+        let Ok(bar) = CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            class,
+            w!(""),
+            WS_CHILD | WS_CLIPSIBLINGS,
+            0,
+            0,
+            DARK_SCROLL_W,
+            40,
+            Some(owner),
+            None,
+            Some(instance),
+            None,
+        ) else {
+            drop(state);
+            return HWND::default();
+        };
+        SetWindowLongPtrW(bar, GWLP_USERDATA, Box::into_raw(state) as isize);
+        let packed = (bar.0 as usize) | usize::from(is_edit);
+        let _ = SetWindowSubclass(target, Some(dark_scroll_target_proc), 4, packed);
+        sync_dark_scrollbar(bar, target, is_edit);
+        bar
     }
 }
