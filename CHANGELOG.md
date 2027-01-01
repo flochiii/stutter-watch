@@ -6,6 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.8.6] - 2027-01-01
+
+### Added
+- Encrypted, `zstd`-compressed `.swlog` storage container (`ChaCha20-Poly1305` AEAD, Windows `DPAPI` key sealing, `0600` key file on Linux/Android) across all three platforms while keeping all recorded fields intact inside the container.
+- Shared `ui_scale` responsive scaling and Win32 vertical scrolling on **Data** and **Settings** tabs.
+
+### Changed
+- Replaced rigid Windows coordinates with a flow-based adaptive layout (2-column to 1-column fallback, header collision protection, non-overlapping HUD sliders and edit boxes).
+- Moved **Monitor charts** and log/report buttons (**Open logs**, **24h report**, **Export log report**) from **Settings** to **Data**.
+- Updated Cargo dependencies (`zbus 5.19.3`, `zvariant 5.15.3`, `zstd 0.14.6`, `tokio 1.55.1`, `chrono 0.4.46`, `flate2 1.2.0`, `ksni 0.3.9`, `libc 0.2.192`, `toml 1.2.3`).
+
+### Fixed
+- Fixed Windows initial window size override (`960 × 680`, min `640 × 460`).
+- Passed Android NDK `CC`/`AR`/`RANLIB`/`CFLAGS` in `scripts/build-android-native.py` so `zstd-sys` builds cleanly for Android targets.
+- Details: [docs/releases/v0.8.6.md](docs/releases/v0.8.6.md)
+
 ## [0.8.5] - 2026-12-31
 
 ### Added
