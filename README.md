@@ -46,8 +46,6 @@
 
 ![Analysis and comparison](docs/images/windows-analysis.png)
 
-![Linux monitor](docs/images/linux-monitor.png)
-
 ![Android overview](docs/images/android-collage.png)
 
 ## Privacy &amp; Security

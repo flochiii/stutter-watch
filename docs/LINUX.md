@@ -4,13 +4,11 @@
 
 Download Debian, RPM, AppImage or portable tar packages from [Releases](https://github.com/flochiii/stutter-watch/releases/latest). Supported architectures: `x86_64` (`amd64` / `x64`) and `aarch64` (`arm64`), glibc 2.35 or later. The desktop runs on X11 and Wayland; compositor integrations expose different capabilities.
 
-![Monitor](https://raw.githubusercontent.com/flochiii/stutter-watch/main/docs/images/linux-monitor.png)
-
 ## Install
 
-- Debian/Ubuntu: `sudo apt install ./stutter-watch_0.7.0_amd64.deb` (or `_arm64.deb`)
-- Fedora: `sudo dnf install ./stutter-watch-0.7.0-1.x86_64.rpm` (or `.aarch64.rpm`)
-- AppImage: make `stutter-watch-0.7.0-linux-x64.AppImage` (or `-linux-arm64.AppImage`) executable, then open it. Keep it at a stable path if you enable autostart. If FUSE is unavailable, use `./stutter-watch-0.7.0-linux-x64.AppImage --appimage-extract-and-run`.
+- Debian/Ubuntu: `sudo apt install ./stutter-watch_0.8.7_amd64.deb` (or `_arm64.deb`)
+- Fedora: `sudo dnf install ./stutter-watch-0.8.7-1.x86_64.rpm` (or `.aarch64.rpm`)
+- AppImage: make `stutter-watch-0.8.7-linux-x64.AppImage` (or `-linux-arm64.AppImage`) executable, then open it. Keep it at a stable path if you enable autostart. If FUSE is unavailable, use `./stutter-watch-0.8.7-linux-x64.AppImage --appimage-extract-and-run`.
 - Verify downloads against `SHA256SUMS.txt` (`sha256sum -c --ignore-missing SHA256SUMS.txt`).
 
 Run the desktop entry or `stutter-watch`. Closing the window leaves the recorder running; Quit stops it and flushes pending writes. Open it again to restore the last ten minutes. Desktop packages do not enable autostart automatically. Enable or disable it on the **Settings** tab.
@@ -20,8 +18,6 @@ Configuration: `$XDG_CONFIG_HOME/stutter-watch/config.toml` (default `~/.config/
 ## Shared features and platform sources
 
 Windows and Linux share protected bookmarks, compressed history, configurable collection, automatic annotations, reports, ten languages, and local MangoHud CSV import. On either platform, choose **Import MangoHud CSV** on Incidents or run `stutter-watch --config PATH import-mangohud finished.csv`. MangoHud logging is configured by the user. Imported FPS and frame time use a relative timeline; they are not silently correlated with system timestamps.
-
-![Collection settings](https://raw.githubusercontent.com/flochiii/stutter-watch/main/docs/images/linux-data.png)
 
 Linux reads CPU, memory, disks, processes and pressure stalls from procfs. GPU coverage depends on readable DRM fdinfo/sysfs, permissions and driver support. Sleeping or unconfirmed GPUs are not queried for detailed sensors. Missing measurements remain unavailable. PSI identifies time waiting for resources; high CPU utilization alone does not prove a stutter.
 

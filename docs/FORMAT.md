@@ -7,7 +7,7 @@ Capture files (`.swlog`, container format `SWLOG2`) store chunked `zstd`-compres
 Every capture file written by current builds starts with a `format` record:
 
 ```json
-{"type":"format","schema_version":1,"app_version":"0.7.0"}
+{"type":"format","schema_version":1,"app_version":"0.8.7"}
 ```
 
 `RECORD_SCHEMA_VERSION` is currently `1`.

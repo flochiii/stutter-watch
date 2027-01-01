@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Release tag to publish to WinGet (for example v0.8.5)
+        description: Release tag to publish to WinGet (for example v0.8.7)
         required: true
         type: string
 
