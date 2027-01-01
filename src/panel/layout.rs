@@ -1256,7 +1256,7 @@ pub(super) unsafe fn layout(hwnd: HWND, s: &mut State) {
         } else if s.page == 3 {
             // === SETTINGS TAB (page 3): Decluttered, proportional 2-column -> 1-column ===
             let left_w = if two_col {
-                (inner_w * 38 / 100).max(240).min(380)
+                (inner_w * 38 / 100).clamp(240, 380)
             } else {
                 inner_w
             };

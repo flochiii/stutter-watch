@@ -1210,7 +1210,7 @@ mod configuration_tests {
         current.save(&path).unwrap();
         let original = std::fs::read(&path).unwrap();
         let mut recorder = recorder::Recorder::new(&current).unwrap();
-        let capture = current.logs_dir.join("stutter-existing.jsonl.lz4");
+        let capture = current.logs_dir.join("stutter-existing.swlog");
         std::fs::write(&capture, vec![b'x'; 2_000_001]).unwrap();
         let dashboard = Arc::new(Mutex::new(panel::Dashboard::new(&current)));
         let (ui, _receiver) =

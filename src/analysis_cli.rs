@@ -295,7 +295,7 @@ fn collect_capture_files(logs_dir: &Path) -> Result<Vec<PathBuf>> {
         if path
             .extension()
             .and_then(|e| e.to_str())
-            .is_some_and(|ext| ext == "lz4" || ext == "jsonl")
+            .is_some_and(|ext| ext == "swlog" || ext == "jsonl")
         {
             paths.push(path);
         }

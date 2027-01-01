@@ -4,7 +4,7 @@
 //! - Magic:  `b"SWLOG1\0\0"` (8 bytes)
 //! - Nonce:  random 96-bit ChaCha20-Poly1305 nonce (12 bytes)
 //! - Cipher: ChaCha20-Poly1305(key, nonce, aad = Magic, plaintext = zstd_compress(bytes))
-//!           with trailing 16-byte Poly1305 authentication tag.
+//!   with trailing 16-byte Poly1305 authentication tag.
 //!
 //! All recorded field names and values remain intact inside the encrypted container.
 

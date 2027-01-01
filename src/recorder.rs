@@ -313,7 +313,7 @@ mod preparation_tests {
             logs_dir: temp.path().into(),
             ..Config::default()
         };
-        let old = temp.path().join("stutter-existing.jsonl.lz4");
+        let old = temp.path().join("stutter-existing.swlog");
         std::fs::write(&old, vec![b'x'; 2_000_001]).unwrap();
         let mut recorder = Recorder::new(&config).unwrap();
         let mut changed = config.clone();

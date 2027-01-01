@@ -1,4 +1,4 @@
-//! Android's service adapter uses the same bounded recorder, LZ4 storage and incident windows.
+//! Android's service adapter uses the same bounded recorder, encrypted `.swlog` storage and incident windows.
 mod offline;
 mod session;
 #[cfg(test)]

@@ -134,7 +134,7 @@ pub fn read_records_tolerant(path: &Path, mut visit: impl FnMut(Record)) -> Resu
     Ok(stats)
 }
 
-/// Reads plain JSONL and native LZ4 archives without an unbounded decompression or line allocation.
+/// Reads plain JSONL and encrypted `.swlog` archives without an unbounded decompression or line allocation.
 pub fn analyze(path: &Path, options: &AnalysisOptions) -> Result<AnalysisResult> {
     analyze_many(&[path.to_path_buf()], options)
 }

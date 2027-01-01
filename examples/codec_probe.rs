@@ -11,16 +11,15 @@ fn main() -> anyhow::Result<()> {
         serde_json::to_writer(&mut input, &value)?;
         input.push(b'\n');
     }
-    for codec in ["lz4-64k", "zstd-1-64k", "gzip-1"] {
+    for codec in ["zstd-3-64k", "zstd-1-64k", "gzip-1"] {
         let mut sizes = Vec::new();
         let mut times = Vec::new();
         for _ in 0..21 {
             let start = Instant::now();
             let output = match codec {
-                "lz4-64k" => {
-                    let info = lz4_flex::frame::FrameInfo::new()
-                        .block_size(lz4_flex::frame::BlockSize::Max64KB);
-                    let mut w = lz4_flex::frame::FrameEncoder::with_frame_info(info, Vec::new());
+                "zstd-3-64k" => {
+                    let mut w = zstd::stream::Encoder::new(Vec::new(), 3)?;
+                    w.window_log(16)?;
                     w.write_all(&input)?;
                     w.finish()?
                 }
@@ -41,11 +40,7 @@ fn main() -> anyhow::Result<()> {
             sizes.push(output.len());
             let mut decoded = Vec::new();
             match codec {
-                "lz4-64k" => {
-                    lz4_flex::frame::FrameDecoder::new(output.as_slice())
-                        .read_to_end(&mut decoded)?;
-                }
-                "zstd-1-64k" => {
+                "zstd-3-64k" | "zstd-1-64k" => {
                     zstd::stream::Decoder::new(output.as_slice())?.read_to_end(&mut decoded)?;
                 }
                 _ => {

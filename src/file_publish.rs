@@ -89,7 +89,7 @@ mod tests {
     fn publication_consumes_staging_and_preserves_a_colliding_destination() {
         let root = tempfile::tempdir().unwrap();
         let staging = root.path().join("staging.partial");
-        let destination = root.path().join("capture.jsonl.lz4");
+        let destination = root.path().join("capture.swlog");
         std::fs::write(&staging, b"complete capture").unwrap();
         rename_no_replace(&staging, &destination).unwrap();
         assert!(!staging.exists());

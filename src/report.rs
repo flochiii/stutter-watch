@@ -129,7 +129,7 @@ pub fn resolve_report_window(
 pub fn runtime_status(config: &Config) -> Result<serde_json::Value> {
     let mut files = managed_files(&config.logs_dir)?;
     files.retain(|(p, _, _)| {
-        p.parent() == Some(config.logs_dir.as_path()) && p.extension().is_some_and(|e| e == "lz4")
+        p.parent() == Some(config.logs_dir.as_path()) && p.extension().is_some_and(|e| e == "swlog")
     });
     files.sort_by_key(|(_, m, _)| std::cmp::Reverse(*m));
     let mut samples = 0;
@@ -165,7 +165,7 @@ pub fn runtime_status(config: &Config) -> Result<serde_json::Value> {
 pub fn recent_incidents(config: &Config, limit: usize) -> Result<Vec<serde_json::Value>> {
     let mut files = managed_files(&config.logs_dir)?;
     files.retain(|(p, _, _)| {
-        p.extension().is_some_and(|e| e == "lz4")
+        p.extension().is_some_and(|e| e == "swlog")
             && p.parent()
                 .and_then(|d| d.file_name())
                 .is_some_and(|n| n == "incidents" || n == "protected")
@@ -209,7 +209,7 @@ pub fn recent_series(config: &Config, minutes: u64) -> Result<serde_json::Value>
     let mut raw = Vec::new();
     let mut files = managed_files(&config.logs_dir)?;
     files.retain(|(p, _, _)| {
-        p.parent() == Some(config.logs_dir.as_path()) && p.extension().is_some_and(|e| e == "lz4")
+        p.parent() == Some(config.logs_dir.as_path()) && p.extension().is_some_and(|e| e == "swlog")
     });
     files.sort_by_key(|(_, m, _)| std::cmp::Reverse(*m));
     for (path, _, _) in files.into_iter().take(48) {
