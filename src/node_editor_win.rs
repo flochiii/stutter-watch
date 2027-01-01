@@ -14,7 +14,7 @@ use windows::{
         Graphics::Gdi::*,
         System::LibraryLoader::GetModuleHandleW,
         UI::{
-            Controls::SetScrollInfo,
+            Controls::{SetScrollInfo, ShowScrollBar},
             HiDpi::GetDpiForWindow,
             Input::KeyboardAndMouse::{
                 ReleaseCapture, SetCapture, VK_END, VK_HOME, VK_NEXT, VK_PRIOR,
@@ -116,7 +116,7 @@ pub fn open(
             WINDOW_EX_STYLE::default(),
             class,
             PCWSTR(title.as_ptr()),
-            WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_VSCROLL,
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             760 * dpi / 96,
@@ -162,7 +162,7 @@ unsafe fn update_scroll(hwnd: HWND, s: &mut NodeState, graph_count: usize) {
         s.scroll = s.scroll.clamp(0, maximum);
         let info = SCROLLINFO {
             cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
-            fMask: SIF_RANGE | SIF_PAGE | SIF_POS | SIF_DISABLENOSCROLL,
+            fMask: SIF_RANGE | SIF_PAGE | SIF_POS,
             nMin: 0,
             nMax: extent - 1,
             nPage: (client.bottom - top).max(1) as u32,
@@ -170,6 +170,11 @@ unsafe fn update_scroll(hwnd: HWND, s: &mut NodeState, graph_count: usize) {
             ..Default::default()
         };
         SetScrollInfo(hwnd, SB_VERT, &info, true);
+        let need_bar = maximum > 0;
+        let has_bar = (GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 & WS_VSCROLL.0) != 0;
+        if need_bar != has_bar {
+            let _ = ShowScrollBar(hwnd, SB_VERT, need_bar);
+        }
     }
 }
 
