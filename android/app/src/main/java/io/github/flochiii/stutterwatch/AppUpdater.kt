@@ -135,8 +135,10 @@ object AppUpdater {
 
     private fun ensureOwnedDirectory(directory: File) {
         val parentFile = directory.parentFile ?: error("Update cache has no parent")
+        require(parentFile.isDirectory) { "Update cache parent is not a directory" }
+        // Android may expose app cacheDir through a system symlink (e.g. /data/user/0 -> /data/data),
+        // so validate that the updates directory itself stays under the canonical parent.
         val parent = parentFile.canonicalFile
-        require(parent == parentFile.absoluteFile.normalize()) { "Update cache parent changed unexpectedly" }
         if (!directory.exists()) {
             require(directory.mkdir()) { "Could not create update cache" }
             val owner = File(directory, "OWNER")
@@ -144,6 +146,9 @@ object AppUpdater {
         }
         require(directory.isDirectory && !Files.isSymbolicLink(directory.toPath())) {
             "Update cache is not a regular private directory"
+        }
+        require(directory.canonicalFile == File(parent, directory.name)) {
+            "Update cache resolved outside app cache directory"
         }
         val owner = File(directory, "OWNER")
         require(owner.isFile && !Files.isSymbolicLink(owner.toPath())
