@@ -16,9 +16,9 @@ Logs resolve relative to the configuration file. New ordinary history defaults t
 
 | Data | Behavior |
 | --- | --- |
-| `lossless` ordinary history | Every received selected sample is stored in checksummed JSONL/LZ4 segments, preserving recorded timestamps and `f64` values. |
+| `lossless` ordinary history | Every received selected sample is stored in chunked, `zstd`-compressed, `ChaCha20-Poly1305`-encrypted `.swlog` (`SWLOG2`) segments, preserving recorded timestamps and `f64` values. |
 | `summary` ordinary history | Lossy time buckets with count/min/max/average/p95 and extrema timestamps. Detection happens before aggregation. |
-| Automatic incidents | Full selected samples in checksummed JSONL/LZ4, within ordinary retention. |
+| Automatic incidents | Full selected samples in encrypted `.swlog` (`SWLOG2`), within ordinary retention. |
 | Manual captures | Full selected samples in compressed protected storage; excluded from ordinary rotation. |
 
 **Protected captures can grow beyond the ordinary budget.** Review and archive or delete them yourself after stopping the recorder. There is no automatic cleanup of protected recordings. The UI reports ordinary and protected usage separately, plus observed MB/hour.

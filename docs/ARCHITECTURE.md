@@ -11,7 +11,7 @@ flowchart LR
     Samples --> History[Bounded chart projection]
     Samples --> Writer[Bounded writer queue]
     Detector --> Writer
-    Writer --> Disk[JSONL / LZ4 history and captures]
+    Writer --> Disk[Encrypted .swlog (SWLOG2) history and captures]
     History --> Panel[Windows and Linux desktop panels]
     Disk --> Panel
 ```

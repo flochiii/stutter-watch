@@ -1,6 +1,6 @@
 # Capture record format
 
-Capture files (`.jsonl` and `.jsonl.lz4`) store one JSON-serialized [`Record`](../src/model.rs) per line, tagged with `"type"`.
+Capture files (`.swlog`, container format `SWLOG2`) store chunked `zstd`-compressed, `ChaCha20-Poly1305`-encrypted streams of JSON-serialized [`Record`](../src/model.rs) lines, each tagged with `"type"`. Legacy `.jsonl` and `.jsonl.lz4` capture files are no longer supported (internal metadata `index.jsonl` and `mcp-audit.jsonl` remain plain JSONL).
 
 ## Format marker
 
@@ -31,7 +31,7 @@ Every capture file written by current builds starts with a `format` record:
 To avoid scanning and decompressing every segment when generating time-bounded reports, `logs_dir` may contain an `index.jsonl` file with one JSON object (`SegmentIndexEntry`) per managed capture file:
 
 ```json
-{"path":"stutter-1735000000000-1234-000001.jsonl.lz4","first_ts":1735000000000,"last_ts":1735003600000,"records":7201,"compressed_bytes":145280,"protected":false,"modified_ms":1735003600120}
+{"path":"stutter-1735000000000-1234-000001.swlog","first_ts":1735000000000,"last_ts":1735003600000,"records":7201,"compressed_bytes":145280,"protected":false,"modified_ms":1735003600120}
 ```
 
 - **Fields:** `path` (relative path from `logs_dir` using `/`), `first_ts` and `last_ts` (inclusive timestamp bounds across all valid records, including `Summary.start_ms..=end_ms`), `records` (count of valid records), `compressed_bytes`, `protected`, and `modified_ms`.

@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Stutter Watch — Sample Incident Report</title>
+  <meta name="description" content="Static synthetic sample of a privacy-safe Stutter Watch incident report.">
+  <style>
+    :root {
+      --bg: #12161c;
+      --panel: #191f28;
+      --border: #2a3340;
+      --text: #e6ebf2;
+      --muted: #98a6b8;
+      --blue: #5ea1f5;
+      --amber: #f0b35a;
+      --red: #e56b73;
+      --green: #4ec98f;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 32px 16px 48px;
+      background: var(--bg);
+      color: var(--text);
+      font: 15px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    }
+    .wrap { max-width: 900px; margin: 0 auto; }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 12px;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--border);
+      flex-wrap: wrap;
+    }
+    h1 { margin: 0; font-size: 22px; font-weight: 650; }
+    .meta { color: var(--muted); font-size: 13px; }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 12px;
+      border: 1px solid var(--border);
+      background: var(--panel);
+      color: var(--amber);
+    }
+    .card {
+      margin-top: 20px;
+      padding: 18px 20px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+    }
+    .card h2 {
+      margin: 0 0 12px;
+      font-size: 15px;
+      color: var(--muted);
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: .04em;
+    }
+    .summary-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 12px;
+    }
+    .stat {
+      padding: 12px 14px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+    }
+    .stat .label { font-size: 12px; color: var(--muted); }
+    .stat .value { font-size: 20px; font-weight: 650; margin-top: 2px; }
+    .charts {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+      gap: 14px;
+      margin-top: 20px;
+    }
+    .chart-box {
+      padding: 14px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+    }
+    .chart-title {
+      display: flex;
+      justify-content: space-between;
+      font-size: 13px;
+      margin-bottom: 8px;
+      color: var(--muted);
+    }
+    svg { width: 100%; height: 140px; display: block; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td {
+      text-align: left;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border);
+    }
+    th { color: var(--muted); font-weight: 600; }
+    code {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 1px 6px;
+      font-size: 13px;
+    }
+    footer {
+      margin-top: 28px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 13px;
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    a { color: var(--blue); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .note { color: var(--muted); font-size: 13px; margin-top: 8px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1>Stutter Watch — Sample Incident Report</h1>
+        <div class="meta">Synthetic example window · 40 seconds (-30s / +10s) · Windows x64</div>
+      </div>
+      <span class="badge">Disk latency spike</span>
+    </header>
+
+    <div class="card">
+      <h2>Summary</h2>
+      <div class="summary-grid">
+        <div class="stat"><div class="label">Worst frame time</div><div class="value" style="color:var(--red)">118.4 ms</div></div>
+        <div class="stat"><div class="label">Disk read peak</div><div class="value" style="color:var(--blue)">84.2 ms</div></div>
+        <div class="stat"><div class="label">CPU / RAM peak</div><div class="value">48.6% / 61.2%</div></div>
+        <div class="stat"><div class="label">DPC / ISR peak</div><div class="value" style="color:var(--amber)">1.4% / 0.6%</div></div>
+      </div>
+      <p class="note">Window titles are disabled by default (<code>privacy.window_titles = false</code>). This page is a synthetic example created without personal recordings, usernames, or local paths.</p>
+    </div>
+
+    <div class="charts">
+      <div class="chart-box">
+        <div class="chart-title"><span>CPU / RAM, %</span><span><span style="color:var(--blue)">CPU</span> · <span style="color:var(--amber)">RAM</span></span></div>
+        <svg viewBox="0 0 360 120" aria-label="CPU and RAM chart">
+          <line x1="0" y1="30" x2="360" y2="30" stroke="#252e3a" stroke-width="1"/>
+          <line x1="0" y1="60" x2="360" y2="60" stroke="#252e3a" stroke-width="1"/>
+          <line x1="0" y1="90" x2="360" y2="90" stroke="#252e3a" stroke-width="1"/>
+          <polyline fill="none" stroke="#f0b35a" stroke-width="2" points="0,48 60,47 120,46 180,44 240,45 300,45 360,46"/>
+          <polyline fill="none" stroke="#5ea1f5" stroke-width="2" points="0,98 40,92 80,88 120,95 160,86 200,72 240,62 270,84 310,94 360,96"/>
+        </svg>
+      </div>
+      <div class="chart-box">
+        <div class="chart-title"><span>Disk latency, ms</span><span><span style="color:var(--blue)">Read</span> · <span style="color:var(--amber)">Write</span></span></div>
+        <svg viewBox="0 0 360 120" aria-label="Disk latency chart">
+          <line x1="0" y1="30" x2="360" y2="30" stroke="#252e3a" stroke-width="1"/>
+          <line x1="0" y1="60" x2="360" y2="60" stroke="#252e3a" stroke-width="1"/>
+          <line x1="0" y1="90" x2="360" y2="90" stroke="#252e3a" stroke-width="1"/>
+          <line x1="230" y1="0" x2="230" y2="120" stroke="#e56b73" stroke-width="1" stroke-dasharray="4 3"/>
+          <polyline fill="none" stroke="#f0b35a" stroke-width="2" points="0,115 80,112 160,114 220,108 240,96 270,113 360,115"/>
+          <polyline fill="none" stroke="#5ea1f5" stroke-width="2" points="0,116 80,115 160,112 215,104 230,14 248,100 290,114 360,116"/>
+        </svg>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Top correlated processes during spike</h2>
+      <table>
+        <thead>
+          <tr><th>Process</th><th>Metric</th><th>Peak observed</th><th>Role</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>example-game.exe</code></td><td>Frame time</td><td>118.4 ms</td><td>Foreground app</td></tr>
+          <tr><td><code>indexer-service.exe</code></td><td>Disk I/O</td><td>42.8 MB/s</td><td>Background read burst</td></tr>
+          <tr><td><code>dwm.exe</code></td><td>GPU / Present</td><td>12.1%</td><td>Compositor</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <footer>
+      <span>Captured locally with Stutter Watch</span>
+      <span><a href="./">Back to overview</a> · <a href="https://github.com/flochiii/stutter-watch">GitHub</a></span>
+    </footer>
+  </div>
+</body>
+</html>

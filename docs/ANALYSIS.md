@@ -30,15 +30,15 @@ Export a versioned JSON report, Markdown or PNG. Desktop exports appear in the r
 
 ```sh
 stutter-watch import-capture capture.csv
-stutter-watch analyze recording.jsonl.lz4 --target-fps 120 --format markdown
-stutter-watch analyze recording.jsonl.lz4 --start-ms 10000 --end-ms 40000 --format json --output analysis.json
-stutter-watch compare before.jsonl.lz4 after.jsonl.lz4 --format png --output comparison.png
+stutter-watch analyze recording.swlog --target-fps 120 --format markdown
+stutter-watch analyze recording.swlog --start-ms 10000 --end-ms 40000 --format json --output analysis.json
+stutter-watch compare before.swlog after.swlog --format png --output comparison.png
 stutter-watch library --query "loading"
 stutter-watch verify
-stutter-watch verify recording.jsonl.lz4 --json
+stutter-watch verify recording.swlog --json
 ```
 
-By default, analysis skips malformed lines and truncated LZ4 tails while reporting skipped records and incomplete segments in warnings and the integrity counters; pass `--strict` to fail on the first damaged record. `verify` is strictly read-only (when files are passed explicitly, it neither reads nor creates `config.toml`) and exits with `0` when every checked capture is intact, `3` when any capture is damaged (corrupt lines, truncated tail, empty file, or undecodable format), `1` when a file cannot be opened (missing file or permission denied), and `2` on invalid CLI arguments (`clap`); missing an incident header is not treated as damage because rotated segments normally start with session, sample, or summary records. Loss counters are unknown for captures without a format marker (see [Format](FORMAT.md)).
+By default, analysis skips malformed lines and truncated `.swlog` (`SWLOG2`) chunk tails while reporting skipped records and incomplete segments in warnings and the integrity counters; pass `--strict` to fail on the first damaged record. `verify` is strictly read-only (when files are passed explicitly, it neither reads nor creates `config.toml`) and exits with `0` when every checked capture is intact, `3` when any capture is damaged (corrupt lines, truncated tail, empty file, or undecodable format), `1` when a file cannot be opened (missing file or permission denied), and `2` on invalid CLI arguments (`clap`); missing an incident header is not treated as damage because rotated segments normally start with session, sample, or summary records. Loss counters are unknown for captures without a format marker (see [Format](FORMAT.md)).
 
 ## Optional diagnostic sources
 
