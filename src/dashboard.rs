@@ -270,6 +270,7 @@ pub struct Dashboard {
     pub game_active: bool,
     pub game_target: bool,
     pub game_decision: Option<GameDecision>,
+    pub last_user_program: String,
 }
 impl Dashboard {
     pub fn new(config: &Config) -> Self {
@@ -291,6 +292,7 @@ impl Dashboard {
             game_active: false,
             game_target: false,
             game_decision: None,
+            last_user_program: String::new(),
         }
     }
     pub fn publish_with_live(&mut self, s: Arc<Sample>, has_live_frames: bool) {
@@ -475,6 +477,32 @@ pub fn is_non_game_app(program: &str) -> bool {
     classify_app(program) == AppKind::NonGame
 }
 
+/// Windows shell surfaces and Stutter Watch itself must never be targeted as a game
+/// (for example, clicking the taskbar tray icon temporarily focuses `explorer.exe`).
+pub fn is_shell_or_self(program: &str) -> bool {
+    let name = program
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(program)
+        .trim()
+        .to_ascii_lowercase();
+    let stem = name.strip_suffix(".exe").unwrap_or(&name);
+    matches!(
+        stem,
+        "" | "explorer"
+            | "dwm"
+            | "lockapp"
+            | "searchhost"
+            | "shellexperiencehost"
+            | "startmenuexperiencehost"
+            | "applicationframehost"
+            | "textinputhost"
+            | "stutter-watch"
+            | "taskmgr"
+            | "systemsettings"
+    )
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct GameDecision {
     pub score: i16,
@@ -544,7 +572,10 @@ pub fn game_decision(
         Some(_) => ("available", None),
     };
     let mut reasons = Vec::with_capacity(7);
-    let score = if let Some(profile) = profile {
+    let score = if is_shell_or_self(program) {
+        reasons.push("known_non_game_minus_80");
+        -80
+    } else if let Some(profile) = profile {
         reasons.push(match profile {
             crate::game_profile::GameProfile::Game => "user_profile_game",
             crate::game_profile::GameProfile::NotGame => "user_profile_not_game",

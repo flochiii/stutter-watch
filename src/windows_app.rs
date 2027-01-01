@@ -1027,16 +1027,28 @@ fn run(
             let sample = sources.collect(start, tick.duration_since(last).as_millis() as u64);
             last = tick;
             let foreground_status = sample.source_status.get("foreground");
-            let attributed_fps = (sample.foreground.pid != 0
-                && sample.frames.pid == sample.foreground.pid)
+            let fg_pid = sample.foreground.pid;
+            let attributed_fps = (fg_pid != 0 && sample.frames.pid == fg_pid)
                 .then_some(sample.frames.fps)
                 .flatten();
+            let attributed_gpu_pct = (fg_pid != 0)
+                .then(|| {
+                    sample
+                        .gpu
+                        .adapters
+                        .iter()
+                        .flat_map(|a| &a.processes)
+                        .filter(|p| p.pid == fg_pid)
+                        .map(|p| p.usage_pct)
+                        .fold(0.0f64, f64::max)
+                })
+                .filter(|v| v.is_finite() && *v > 0.0);
             let game_decision = stutter_watch::dashboard::game_decision(
                 &sample.foreground.program,
                 config.game_profile_for(&sample.foreground.program),
                 &stutter_watch::dashboard::Signals {
                     fps: attributed_fps,
-                    gpu_pct: None,
+                    gpu_pct: attributed_gpu_pct,
                     fullscreen: sample.foreground.fullscreen,
                     listed: false,
                 },
@@ -1063,6 +1075,11 @@ fn run(
                 d.game_active = game_active;
                 d.game_target = game_target;
                 d.game_decision = Some(game_decision);
+                if !sample.foreground.program.is_empty()
+                    && !stutter_watch::dashboard::is_shell_or_self(&sample.foreground.program)
+                {
+                    d.last_user_program = sample.foreground.program.clone();
+                }
                 let hud_visible = !d.paused
                     && (d.config.hud.enabled || (d.config.hud.auto_show_in_game && game_target));
                 hud_active_flag.store(hud_visible, Ordering::Relaxed);

@@ -653,14 +653,18 @@ fn menu(hwnd: HWND, context: &Context) {
             .config
             .language
             .clone();
-        let program = context
-            .dashboard
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .latest
-            .as_ref()
-            .map(|sample| sample.foreground.program.clone())
-            .unwrap_or_default();
+        let program = {
+            let d = context.dashboard.lock().unwrap_or_else(|p| p.into_inner());
+            if !d.last_user_program.is_empty() {
+                d.last_user_program.clone()
+            } else {
+                d.latest
+                    .as_ref()
+                    .map(|sample| sample.foreground.program.clone())
+                    .filter(|p| !stutter_watch::dashboard::is_shell_or_self(p))
+                    .unwrap_or_default()
+            }
+        };
         let text = crate::i18n::Text::new(&language);
         let Ok(menu) = CreatePopupMenu() else {
             return;
