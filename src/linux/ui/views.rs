@@ -1244,7 +1244,7 @@ impl eframe::App for App {
                     let grid = egui::Grid::new("charts")
                         .spacing([design::CHART_GAP, design::CHART_GAP])
                         .show(ui, |ui| {
-                            let charts: Vec<(&str, Vec<(usize, &str)>, usize)> =
+                            let charts: Vec<LinuxChartSpec> =
                                 if self.page == 2 && self.mango_view {
                                     vec![
                                         ("frame_time", vec![(2, "frame_time")], 4),
@@ -1507,9 +1507,9 @@ impl eframe::App for App {
     }
 }
 
-fn linux_chart_spec(
-    slot: stutter_watch::config::MonitorChart,
-) -> (&'static str, Vec<(usize, &'static str)>, usize) {
+type LinuxChartSpec = (&'static str, Vec<(usize, &'static str)>, usize);
+
+fn linux_chart_spec(slot: stutter_watch::config::MonitorChart) -> LinuxChartSpec {
     use stutter_watch::config::MonitorChart;
     match slot {
         MonitorChart::CpuRam => ("graph_cpu", vec![(0, "cpu_total"), (1, "memory")], 0),
