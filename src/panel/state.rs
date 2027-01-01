@@ -96,8 +96,9 @@ pub(super) fn refresh(s: &mut State) {
         set_text(s.tray_preview, &preview);
         if old_height != new_height || old_width != s.preview_width {
             unsafe {
-                if let Ok(parent) = GetParent(s.tray_preview) {
-                    layout(parent, s);
+                let root = GetAncestor(s.tray_preview, GA_ROOT);
+                if !root.is_invalid() {
+                    layout(root, s);
                 }
             }
         }
@@ -290,7 +291,7 @@ pub(super) fn update_banner_ui(hwnd: HWND, s: &mut State) {
                 UpdatePhase::Available(_) | UpdatePhase::Error(_)
             ),
         );
-        if let Ok(btn) = GetDlgItem(Some(hwnd), 626) {
+        if let Some(btn) = control_by_id(s, 626) {
             let _ = EnableWindow(btn, !s.updater.is_busy());
         }
     }

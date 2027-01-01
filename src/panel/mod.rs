@@ -173,6 +173,12 @@ pub(super) struct State {
     pub(super) shown: [bool; 10],
     pub(super) scroll_y: i32,
     pub(super) content_height: i32,
+    pub(super) scroll_host: HWND,
+    pub(super) scroll_viewport_h: i32,
+    pub(super) scroll_content_h: i32,
+    pub(super) scroll_dragging: bool,
+    pub(super) scroll_drag_offset: i32,
+    pub(super) scroll_thumb_hover: bool,
     pub(super) ui_k: f64,
     pub(super) surface: Option<Surface>,
     pub(super) theme: Theme,
@@ -274,6 +280,12 @@ pub fn open(shared: Arc<Mutex<Dashboard>>, sender: SyncSender<Command>) -> Resul
             shown: [true; 10],
             scroll_y: 0,
             content_height: 0,
+            scroll_host: HWND::default(),
+            scroll_viewport_h: 0,
+            scroll_content_h: 0,
+            scroll_dragging: false,
+            scroll_drag_offset: 0,
+            scroll_thumb_hover: false,
             ui_k: 0.85,
             surface: None,
             theme: Theme::new(),
@@ -409,7 +421,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                 WM_MEASUREITEM => {
                     let item = &mut *(lp.0 as *mut MEASUREITEMSTRUCT);
                     if item.CtlType == ODT_COMBOBOX {
-                        item.itemHeight = ((26.0 * s.ui_k).round().max(18.0)) as u32;
+                        item.itemHeight = ((20.0 * s.ui_k).round().max(16.0)) as u32;
                         return LRESULT(1);
                     }
                 }
@@ -437,32 +449,20 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                 }
                 WM_VSCROLL => {
                     if matches!(s.page, 1 | 3) {
-                        let mut si = SCROLLINFO {
-                            cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
-                            fMask: SIF_ALL,
-                            ..Default::default()
-                        };
-                        if GetScrollInfo(hwnd, SB_VERT, &mut si).is_ok() {
-                            let old = si.nPos;
-                            let code = (wp.0 & 0xffff) as u32;
-                            let max_pos = s.content_height.max(0);
-                            let next = match code {
-                                x if x == SB_LINEUP.0 as u32 => old - 28,
-                                x if x == SB_LINEDOWN.0 as u32 => old + 28,
-                                x if x == SB_PAGEUP.0 as u32 => old - si.nPage as i32,
-                                x if x == SB_PAGEDOWN.0 as u32 => old + si.nPage as i32,
-                                x if x == SB_THUMBTRACK.0 as u32
-                                    || x == SB_THUMBPOSITION.0 as u32 =>
-                                {
-                                    si.nTrackPos
-                                }
-                                _ => old,
-                            }
-                            .clamp(0, max_pos);
-                            if next != old {
-                                s.scroll_y = next;
-                                layout(hwnd, s);
-                            }
+                        let code = (wp.0 & 0xffff) as u32;
+                        let max_pos = s.content_height.max(0);
+                        let page = s.scroll_viewport_h.max(1);
+                        let next = match code {
+                            x if x == SB_LINEUP.0 as u32 => s.scroll_y - 28,
+                            x if x == SB_LINEDOWN.0 as u32 => s.scroll_y + 28,
+                            x if x == SB_PAGEUP.0 as u32 => s.scroll_y - page,
+                            x if x == SB_PAGEDOWN.0 as u32 => s.scroll_y + page,
+                            _ => s.scroll_y,
+                        }
+                        .clamp(0, max_pos);
+                        if next != s.scroll_y {
+                            s.scroll_y = next;
+                            layout(hwnd, s);
                         }
                     }
                     return LRESULT(0);
@@ -601,7 +601,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                         };
                         match cid {
                             638 => {
-                                if let Ok(lbl) = GetDlgItem(Some(hwnd), 639) {
+                                if let Some(lbl) = control_by_id(s, 639) {
                                     set_text(
                                         lbl,
                                         &format!("{}: {}%", s.text.get("hud_opacity"), opacity),
@@ -609,12 +609,12 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                                 }
                             }
                             647 => {
-                                if let Ok(ed) = GetDlgItem(Some(hwnd), 648) {
+                                if let Some(ed) = control_by_id(s, 648) {
                                     set_text(ed, &gw.to_string());
                                 }
                             }
                             650 => {
-                                if let Ok(lbl) = GetDlgItem(Some(hwnd), 651) {
+                                if let Some(lbl) = control_by_id(s, 651) {
                                     set_text(
                                         lbl,
                                         &format!("{}: {}%", s.text.get("hud_scale"), scale),
@@ -981,18 +981,17 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                                 return LRESULT(0);
                             }
                             let is_checked = |id: i32| {
-                                GetDlgItem(Some(hwnd), id).is_ok_and(|c| {
+                                control_by_id(s, id).is_some_and(|c| {
                                     send(c, BM_GETCHECK, WPARAM(0), LPARAM(0)).0 == 1
                                 })
                             };
                             let combo_sel = |id: i32| {
-                                GetDlgItem(Some(hwnd), id)
+                                control_by_id(s, id)
                                     .map(|c| send(c, CB_GETCURSEL, WPARAM(0), LPARAM(0)).0 as usize)
                                     .unwrap_or(0)
                             };
                             let edit_u16 = |id: i32| {
-                                GetDlgItem(Some(hwnd), id)
-                                    .ok()
+                                control_by_id(s, id)
                                     .and_then(|c| window_text(c).trim().parse::<u16>().ok())
                             };
                             let gw_edit = if cid == 648 && (wp.0 >> 16) as u32 == EN_CHANGE {
@@ -1073,7 +1072,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                                 (sync_gw, before, config)
                             };
                             if let Some(gw) = sync_slider_gw
-                                && let Ok(sl) = GetDlgItem(Some(hwnd), 647)
+                                && let Some(sl) = control_by_id(s, 647)
                             {
                                 send(sl, TBM_SETPOS, WPARAM(1), LPARAM(gw as isize));
                             }

@@ -348,28 +348,45 @@ impl Drop for ControlStyle {
         }
     }
 }
-pub fn preview_height(text: &str) -> i32 {
-    64 + text.lines().count().saturating_sub(1) as i32 * 22
-}
-pub unsafe fn preview_width(hwnd: HWND, font: HFONT, text: &str, dpi: i32) -> i32 {
+pub unsafe fn font_scale(font: HFONT) -> f64 {
     unsafe {
+        let mut lf = LOGFONTW::default();
+        if GetObjectW(
+            HGDIOBJ(font.0),
+            std::mem::size_of::<LOGFONTW>() as i32,
+            Some((&mut lf as *mut LOGFONTW).cast()),
+        ) == 0
+        {
+            return 1.0;
+        }
+        (lf.lfHeight.abs() as f64 / crate::design::BODY_SIZE as f64).clamp(0.55, 3.0)
+    }
+}
+pub fn preview_height(text: &str) -> i32 {
+    let lines = text.lines().count().max(1) as i32;
+    56 + lines * 20
+}
+pub unsafe fn preview_width(hwnd: HWND, font: HFONT, text: &str, _dpi: i32) -> i32 {
+    unsafe {
+        let k = font_scale(font);
         let dc = GetDC(Some(hwnd));
         let old = SelectObject(dc, HGDIOBJ(font.0));
-        let mut measured = 0;
+        let mut measured = 0.0f64;
         for (i, line) in text.lines().enumerate() {
             let units: Vec<_> = line.encode_utf16().collect();
             let mut size = SIZE::default();
             let _ = GetTextExtentPoint32W(dc, &units, &mut size);
+            let logical_w = size.cx as f64 / k;
             measured = measured.max(if i == 0 {
-                size.cx * 16 / 14 + 70 * dpi / 96
+                logical_w * 16.0 / 14.0 + 70.0
             } else {
-                size.cx + 36 * dpi / 96
+                logical_w + 38.0
             });
         }
         SelectObject(dc, old);
         ReleaseDC(Some(hwnd), dc);
         // Reserve changing digit widths without resizing on every sample.
-        ((measured * 96 / dpi.max(1) + 47) / 32 * 32).clamp(220, 460)
+        (((measured as i32) + 47) / 32 * 32).clamp(220, 480)
     }
 }
 pub unsafe fn set_active(hwnd: HWND, active: bool) {
@@ -395,6 +412,57 @@ pub unsafe fn label(dc: HDC, mut rect: RECT, text: &str, format: DRAW_TEXT_FORMA
         );
     }
 }
+/// Draw single-line text, shrinking the font down to `8px` if needed so labels never clip.
+pub unsafe fn label_fit(
+    dc: HDC,
+    rect: RECT,
+    text: &str,
+    base_font: HFONT,
+    format: DRAW_TEXT_FORMAT,
+) {
+    unsafe {
+        let avail_w = (rect.right - rect.left).max(1);
+        let units: Vec<_> = text.encode_utf16().collect();
+        let prev = SelectObject(dc, HGDIOBJ(base_font.0));
+        let mut sz = SIZE::default();
+        let _ = GetTextExtentPoint32W(dc, &units, &mut sz);
+        let mut temp_font = HFONT::default();
+        if sz.cx > avail_w && !units.is_empty() {
+            let mut lf = LOGFONTW::default();
+            if GetObjectW(
+                HGDIOBJ(base_font.0),
+                std::mem::size_of::<LOGFONTW>() as i32,
+                Some((&mut lf as *mut LOGFONTW).cast()),
+            ) != 0
+            {
+                let start_h = lf.lfHeight.abs();
+                let sign = if lf.lfHeight < 0 { -1 } else { 1 };
+                for h in (8..start_h).rev() {
+                    let mut scaled = lf;
+                    scaled.lfHeight = h * sign;
+                    let candidate = CreateFontIndirectW(&scaled);
+                    if candidate.is_invalid() {
+                        break;
+                    }
+                    let _ = SelectObject(dc, HGDIOBJ(candidate.0));
+                    let _ = GetTextExtentPoint32W(dc, &units, &mut sz);
+                    if !temp_font.is_invalid() {
+                        let _ = DeleteObject(HGDIOBJ(temp_font.0));
+                    }
+                    temp_font = candidate;
+                    if sz.cx <= avail_w {
+                        break;
+                    }
+                }
+            }
+        }
+        label(dc, rect, text, format);
+        let _ = SelectObject(dc, prev);
+        if !temp_font.is_invalid() {
+            let _ = DeleteObject(HGDIOBJ(temp_font.0));
+        }
+    }
+}
 
 unsafe fn paint_control(hwnd: HWND, style: &mut ControlStyle) {
     unsafe {
@@ -416,8 +484,9 @@ unsafe fn paint_control(hwnd: HWND, style: &mut ControlStyle) {
         SelectObject(dc, HGDIOBJ(style.font.0));
         SetBkMode(dc, TRANSPARENT);
         SetTextColor(dc, FOREGROUND);
-        let dpi = windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd).max(96) as i32;
-        let pad = 10 * dpi / 96;
+        let k = font_scale(style.font);
+        let scale = |v: i32| ((v as f64) * k).round() as i32;
+        let pad = scale(8).max(4);
         let count = GetWindowTextLengthW(hwnd).max(0) as usize;
         let mut title = vec![0u16; count + 1];
         let n = GetWindowTextW(hwnd, &mut title).max(0) as usize;
@@ -434,43 +503,44 @@ unsafe fn paint_control(hwnd: HWND, style: &mut ControlStyle) {
                     1,
                     r.right - 1,
                     r.bottom - 1,
-                    8 * dpi / 96,
-                    8 * dpi / 96,
+                    scale(8).max(4),
+                    scale(8).max(4),
                 );
                 SelectObject(dc, old_brush);
                 SelectObject(dc, old_pen);
                 let _ = DeleteObject(HGDIOBJ(pen.0));
-                let scale = |v: i32| v * dpi / 96;
                 let old_color = SetDCBrushColor(dc, BLUE);
-                for (x, top) in [(18, 28), (25, 20), (32, 24)] {
+                for (x, top) in [(16, 26), (23, 18), (30, 22)] {
                     FillRect(
                         dc,
                         &RECT {
                             left: scale(x),
                             top: scale(top),
                             right: scale(x + 4),
-                            bottom: scale(36),
+                            bottom: scale(34),
                         },
                         HBRUSH(GetStockObject(DC_BRUSH).0),
                     );
                 }
                 SetDCBrushColor(dc, old_color);
                 let mut lines = title.lines();
-                if !style.heading.is_invalid() {
-                    SelectObject(dc, HGDIOBJ(style.heading.0));
-                }
-                label(
+                let heading_font = if !style.heading.is_invalid() {
+                    style.heading
+                } else {
+                    style.font
+                };
+                label_fit(
                     dc,
                     RECT {
-                        left: scale(52),
-                        top: scale(14),
-                        right: r.right - scale(18),
-                        bottom: scale(42),
+                        left: scale(48),
+                        top: scale(12),
+                        right: r.right - scale(14),
+                        bottom: scale(40),
                     },
                     lines.next().unwrap_or(""),
+                    heading_font,
                     DT_LEFT | DT_VCENTER,
                 );
-                SelectObject(dc, HGDIOBJ(style.font.0));
                 for (i, line) in lines.enumerate() {
                     SetTextColor(
                         dc,
@@ -480,16 +550,17 @@ unsafe fn paint_control(hwnd: HWND, style: &mut ControlStyle) {
                             FOREGROUND
                         },
                     );
-                    let top = 50 + i as i32 * 22;
-                    label(
+                    let top = 46 + i as i32 * 20;
+                    label_fit(
                         dc,
                         RECT {
-                            left: scale(18),
+                            left: scale(14),
                             top: scale(top),
-                            right: r.right - scale(18),
-                            bottom: scale(top + 22),
+                            right: r.right - scale(14),
+                            bottom: scale(top + 20),
                         },
                         line,
+                        style.font,
                         DT_LEFT | DT_VCENTER,
                     );
                 }
@@ -508,7 +579,7 @@ unsafe fn paint_control(hwnd: HWND, style: &mut ControlStyle) {
                 let pen = CreatePen(PS_SOLID, 1, if style.active { BLUE } else { BORDER });
                 let old_pen = SelectObject(dc, HGDIOBJ(pen.0));
                 let old_brush = SelectObject(dc, HGDIOBJ(fill.0));
-                let radius = (6 * dpi / 96).max(4);
+                let radius = scale(6).max(4);
                 let _ = RoundRect(dc, 0, 0, r.right, r.bottom, radius, radius);
                 SelectObject(dc, old_brush);
                 SelectObject(dc, old_pen);
@@ -516,7 +587,7 @@ unsafe fn paint_control(hwnd: HWND, style: &mut ControlStyle) {
                 if style.active {
                     let line = RECT {
                         left: r.left + radius / 2,
-                        top: r.bottom - 3 * dpi / 96,
+                        top: r.bottom - scale(3).max(2),
                         right: r.right - radius / 2,
                         bottom: r.bottom - 1,
                     };
@@ -527,11 +598,11 @@ unsafe fn paint_control(hwnd: HWND, style: &mut ControlStyle) {
                 let mut text = r;
                 text.left += pad;
                 text.right -= pad;
-                label(dc, text, &title, DT_CENTER | DT_VCENTER);
+                label_fit(dc, text, &title, style.font, DT_CENTER | DT_VCENTER);
             }
             Kind::Checkbox => {
                 FillRect(dc, &r, theme.background);
-                let size = 14 * dpi / 96;
+                let size = scale(14).max(10);
                 let y = (r.bottom - size) / 2;
                 let box_rect = RECT {
                     left: 0,
@@ -547,7 +618,7 @@ unsafe fn paint_control(hwnd: HWND, style: &mut ControlStyle) {
                 );
                 FrameRect(dc, &box_rect, theme.border);
                 if checked {
-                    let pen = CreatePen(PS_SOLID, (2 * dpi / 96).max(1), BLUE);
+                    let pen = CreatePen(PS_SOLID, scale(2).max(1), BLUE);
                     let old = SelectObject(dc, HGDIOBJ(pen.0));
                     let _ = MoveToEx(dc, box_rect.left + size / 5, y + size / 2, None);
                     let _ = LineTo(dc, box_rect.left + size * 2 / 5, y + size * 3 / 4);
@@ -556,21 +627,21 @@ unsafe fn paint_control(hwnd: HWND, style: &mut ControlStyle) {
                     let _ = DeleteObject(HGDIOBJ(pen.0));
                 }
                 let mut text = r;
-                text.left = box_rect.right + 4 * dpi / 96;
+                text.left = box_rect.right + scale(5).max(3);
                 let id = GetDlgCtrlID(hwnd);
                 if (400..=409).contains(&id) {
                     SetTextColor(dc, series_color((id - 400) as usize));
                 }
-                label(dc, text, &title, DT_LEFT | DT_VCENTER);
+                label_fit(dc, text, &title, style.font, DT_LEFT | DT_VCENTER);
             }
             Kind::Combo => {
                 FillRect(dc, &r, theme.field);
                 FrameRect(dc, &r, theme.border);
                 let mut text = r;
                 text.left += pad;
-                text.right -= 28 * dpi / 96;
-                label(dc, text, &title, DT_LEFT | DT_VCENTER);
-                let x = r.right - 15 * dpi / 96;
+                text.right -= scale(24).max(18);
+                label_fit(dc, text, &title, style.font, DT_LEFT | DT_VCENTER);
+                let x = r.right - scale(13).max(10);
                 let y = r.bottom / 2;
                 let pen = CreatePen(PS_SOLID, 1, MUTED);
                 let old = SelectObject(dc, HGDIOBJ(pen.0));
@@ -619,6 +690,7 @@ unsafe extern "system" fn control_proc(
             }
             WM_SETFONT => {
                 (*ptr).font = HFONT(wp.0 as *mut _);
+                (*ptr).buffer = None;
                 if !(*ptr).heading.is_invalid() {
                     let _ = DeleteObject(HGDIOBJ((*ptr).heading.0));
                     let mut lf = LOGFONTW::default();
