@@ -556,7 +556,7 @@ const MIN_RENDER_GPU_PCT: f64 = 20.0;
 const GAME_ENTER_SCORE: i16 = 60;
 const GAME_EXIT_SCORE: i16 = 30;
 const GAME_ENTER_DELAY_MS: u64 = 800;
-const GAME_EXIT_DELAY_MS: u64 = 5_000;
+const GAME_EXIT_DELAY_MS: u64 = 3_000;
 
 pub fn game_decision(
     program: &str,
