@@ -556,7 +556,7 @@ const MIN_RENDER_GPU_PCT: f64 = 20.0;
 const GAME_ENTER_SCORE: i16 = 60;
 const GAME_EXIT_SCORE: i16 = 30;
 const GAME_ENTER_DELAY_MS: u64 = 800;
-const GAME_EXIT_DELAY_MS: u64 = 3_000;
+const GAME_EXIT_DELAY_MS: u64 = 5_000;
 
 pub fn game_decision(
     program: &str,
@@ -618,6 +618,15 @@ pub fn game_decision(
         if signals.fullscreen {
             score += 30;
             reasons.push("fullscreen_plus_30");
+            // Keep fullscreen games above the exit threshold during brief menu/loading dips.
+            if app_kind == AppKind::Candidate
+                && signals
+                    .gpu_pct
+                    .is_some_and(|gpu| gpu.is_finite() && gpu >= 5.0)
+                && score < GAME_EXIT_SCORE + 5
+            {
+                score = GAME_EXIT_SCORE + 5;
+            }
         } else {
             reasons.push("windowed_no_fullscreen_signal");
         }

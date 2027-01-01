@@ -750,7 +750,7 @@ fn run(
                         let d = pacer_dash.lock().unwrap_or_else(|p| p.into_inner());
                         let vis = !d.paused
                             && (d.config.hud.enabled
-                                || (d.config.hud.auto_show_in_game && d.game_target));
+                                || (d.config.hud.auto_show_in_game && d.game_active));
                         (vis, Arc::clone(&d.hud_live))
                     };
                     if hud_on {
@@ -1081,7 +1081,7 @@ fn run(
                     d.last_user_program = sample.foreground.program.clone();
                 }
                 let hud_visible = !d.paused
-                    && (d.config.hud.enabled || (d.config.hud.auto_show_in_game && game_target));
+                    && (d.config.hud.enabled || (d.config.hud.auto_show_in_game && game_active));
                 hud_active_flag.store(hud_visible, Ordering::Relaxed);
                 d.publish_with_live(Arc::clone(&sample), hud_visible);
             }
