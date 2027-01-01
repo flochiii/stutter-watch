@@ -432,7 +432,17 @@ pub(super) unsafe fn render_card_bytes(
 
         SetTextColor(dc, theme::MUTED);
         let _ = SelectObject(dc, HGDIOBJ(small_font.0));
-        draw_text(dc, 20, card_h - 26, "github.com/flochiii/stutter-watch");
+        let card_footer = text.format(
+            "recorded_with",
+            &[
+                ("name", crate::branding::NAME.to_owned()),
+                (
+                    "url",
+                    stutter_watch::incident_analysis::PROJECT_URL.to_owned(),
+                ),
+            ],
+        );
+        draw_text(dc, 20, card_h - 26, &card_footer);
 
         let _ = GdiFlush();
         let mut rgba = vec![0u8; (W * card_h * 4) as usize];
@@ -532,11 +542,18 @@ pub(super) unsafe fn paint(hwnd: HWND, s: &mut State) {
         if s.page == 2
             && let Some((bmp, cw, ch)) = s.card_preview
         {
+            if s.surface
+                .as_ref()
+                .is_none_or(|b| b.width != client.right || b.height != client.bottom)
+            {
+                s.surface = Surface::new(target, client.right, client.bottom);
+            }
+            let dc = s.surface.as_ref().map(|b| b.dc).unwrap_or(target);
             let dim_brush = CreateSolidBrush(theme::ACTIVE);
-            FillRect(target, &client, dim_brush);
+            FillRect(dc, &client, dim_brush);
             let _ = DeleteObject(HGDIOBJ(dim_brush.0));
             let k = s.ui_k;
-            paint_dividers(target, client, k);
+            paint_dividers(dc, client, k);
             let top_pad = (72.0 * k) as i32;
             let bot_pad = (58.0 * k) as i32;
             let avail_w = (client.right - 36).max(1);
@@ -548,13 +565,26 @@ pub(super) unsafe fn paint(hwnd: HWND, s: &mut State) {
             let dh = ((ch as f64 * scale).round() as i32).max(1);
             let dx = (client.right - dw) / 2;
             let dy = top_pad + (avail_h - dh) / 2;
-            let mem = CreateCompatibleDC(Some(target));
+            let mem = CreateCompatibleDC(Some(dc));
             if !mem.is_invalid() {
                 let prev = SelectObject(mem, HGDIOBJ(bmp.0));
-                let _ = SetStretchBltMode(target, HALFTONE);
-                let _ = StretchBlt(target, dx, dy, dw, dh, Some(mem), 0, 0, cw, ch, SRCCOPY);
+                let _ = SetStretchBltMode(dc, HALFTONE);
+                let _ = StretchBlt(dc, dx, dy, dw, dh, Some(mem), 0, 0, cw, ch, SRCCOPY);
                 SelectObject(mem, prev);
                 let _ = DeleteDC(mem);
+            }
+            if dc != target {
+                let _ = BitBlt(
+                    target,
+                    0,
+                    0,
+                    client.right,
+                    client.bottom,
+                    Some(dc),
+                    0,
+                    0,
+                    SRCCOPY,
+                );
             }
             let _ = EndPaint(hwnd, &ps);
             return;
@@ -588,13 +618,6 @@ pub(super) unsafe fn paint(hwnd: HWND, s: &mut State) {
             .monitor_charts;
         let definitions: Vec<(&'static str, Vec<usize>)> = if mango {
             vec![("frame_time", vec![3]), ("fps", vec![4])]
-        } else if s.page == 2 {
-            vec![
-                ("graph_cpu", vec![0, 1]),
-                ("graph_disk", vec![2, 7]),
-                ("graph_response", vec![3, 4]),
-                ("graph_dpc", vec![5, 6]),
-            ]
         } else {
             chart_slots
                 .iter()

@@ -547,7 +547,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                         load_incidents(s);
                         s.last_incident_refresh = std::time::Instant::now();
                     }
-                    let _ = InvalidateRect(Some(hwnd), None, false);
+                    if !(s.page == 2 && s.card_preview.is_some()) {
+                        let _ = InvalidateRect(Some(hwnd), None, false);
+                    }
                     return LRESULT(0);
                 }
                 WM_ERASEBKGND => return LRESULT(1),

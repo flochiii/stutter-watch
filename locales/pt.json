@@ -392,7 +392,8 @@
   "mcp_revoke": "Revogar / Desativar",
   "hud_customize_overlay": "Personalizar overlay e nós",
   "android_16_required": "Requer Android 16+ (API 36)",
-  "export_footer": "Capturado localmente com Stutter Watch (sem hooks, GPLv3)",
+  "export_footer": "Capturado localmente com Stutter Watch",
+  "recorded_with": "Gravado com {name} — {url}",
   "run_summary_heading": "Execuções repetidas",
   "run_summary_intro": "Execuções: {count}. Cada linha descreve estatísticas independentes."
 }

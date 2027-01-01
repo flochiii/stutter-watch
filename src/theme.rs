@@ -1270,6 +1270,26 @@ unsafe extern "system" fn dark_scroll_target_proc(
         let packed = data;
         let is_edit = (packed & 1) != 0;
         let bar = HWND((packed & !1) as *mut _);
+        if message == WM_MOUSEWHEEL {
+            let delta = ((wp.0 >> 16) & 0xffff) as i16 as i32;
+            let lines = if delta > 0 { -3 } else { 3 };
+            let mut br = RECT::default();
+            let _ = GetClientRect(bar, &mut br);
+            if let Some((_, max_top, _)) = dark_scroll_metrics(hwnd, is_edit, br.bottom.max(24))
+                && max_top > 0
+            {
+                let first = if is_edit {
+                    dark_scroll_send(hwnd, EM_GETFIRSTVISIBLELINE, 0, 0) as i32
+                } else {
+                    dark_scroll_send(hwnd, LB_GETTOPINDEX, 0, 0) as i32
+                };
+                let next = (first + lines).clamp(0, max_top);
+                apply_dark_scroll(hwnd, is_edit, next);
+                sync_dark_scrollbar(bar, hwnd, is_edit);
+                let _ = InvalidateRect(Some(bar), None, false);
+                return LRESULT(0);
+            }
+        }
         let res = DefSubclassProc(hwnd, message, wp, lp);
         if matches!(
             message,

@@ -10,6 +10,7 @@ import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -49,6 +50,9 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.json.JSONArray
 import org.json.JSONObject
@@ -403,6 +407,24 @@ class MainActivity : ComponentActivity() {
                 3 -> CaptureWorkbench(tr,state,Modifier.weight(1f))
                 4 -> {
                     var overlayExpanded by remember { mutableStateOf(false) }
+                    var permissionTick by remember { mutableStateOf(0) }
+                    val lifecycleOwner = LocalLifecycleOwner.current
+                    DisposableEffect(lifecycleOwner) {
+                        val observer = LifecycleEventObserver { _, event ->
+                            if (event == Lifecycle.Event.ON_RESUME) {
+                                permissionTick += 1
+                            }
+                        }
+                        lifecycleOwner.lifecycle.addObserver(observer)
+                        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                    }
+                    val overlayAllowed = remember(permissionTick) {
+                        android.provider.Settings.canDrawOverlays(context)
+                    }
+                    val batteryUnrestricted = remember(permissionTick) {
+                        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                        pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+                    }
                     LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         item {
                             Column(
@@ -418,19 +440,34 @@ class MainActivity : ComponentActivity() {
                                 Section(tr["energy"])
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Energy.entries.forEach { mode ->
+                                        val selected = prefs.energy == mode
                                         FilterChip(
-                                            selected = prefs.energy == mode,
+                                            selected = selected,
                                             onClick = { save(prefs.copy(energy = mode)) },
                                             label = { Text(tr[mode.name.lowercase()]) },
                                             shape = RoundedCornerShape(6.dp),
+                                            border = FilterChipDefaults.filterChipBorder(
+                                                enabled = true,
+                                                selected = selected,
+                                                borderColor = Line,
+                                                selectedBorderColor = Blue,
+                                                borderWidth = 1.dp,
+                                                selectedBorderWidth = 1.dp
+                                            ),
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                containerColor = Background,
+                                                selectedContainerColor = Blue.copy(alpha = 0.16f)
+                                            ),
                                             modifier = Modifier.weight(1f).height(42.dp)
                                         )
                                     }
                                 }
                                 Text(tr[if (prefs.energy == Energy.Eco) "eco_help" else "full_help"], fontSize = 12.sp, color = Ink.copy(alpha = .7f))
                                 SourceRow(tr["autostart"], prefs.autostart, { save(prefs.copy(autostart = it)) }) { information = "bg_settings" }
-                                Control(tr["unrestricted"]) {
-                                    context.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
+                                if (!batteryUnrestricted) {
+                                    Control(tr["unrestricted"]) {
+                                        context.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
+                                    }
                                 }
                             }
                         }
@@ -445,12 +482,12 @@ class MainActivity : ComponentActivity() {
                             ) {
                                 Section(tr["overlay"])
                                 SourceRow(tr["overlay"], prefs.overlay, { enabled ->
-                                    if (enabled && !android.provider.Settings.canDrawOverlays(context)) {
+                                    if (enabled && !overlayAllowed) {
                                         context.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")))
                                     }
                                     save(prefs.copy(overlay = enabled))
                                 }) { information = "overlay_permission" }
-                                if (prefs.overlay && !android.provider.Settings.canDrawOverlays(context)) {
+                                if (prefs.overlay && !overlayAllowed) {
                                     Control(tr["overlay_permission"]) {
                                         context.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")))
                                     }
@@ -620,7 +657,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable private fun ButtonLabel(text:String) { BasicText(text,maxLines=1,style=MaterialTheme.typography.labelLarge.copy(color=Ink),autoSize=TextAutoSize.StepBased(minFontSize=10.sp,maxFontSize=12.sp,stepSize=0.5.sp)) }
-@Composable private fun Control(text: String,modifier:Modifier=Modifier,onClick:()->Unit) { FilledTonalButton(onClick=onClick,modifier=modifier.heightIn(min=42.dp),shape=RoundedCornerShape(6.dp),contentPadding=PaddingValues(horizontal=14.dp,vertical=8.dp)) {ButtonLabel(text)} }
+@Composable private fun Control(text: String,modifier:Modifier=Modifier,onClick:()->Unit) { OutlinedButton(onClick=onClick,modifier=modifier.heightIn(min=42.dp),shape=RoundedCornerShape(6.dp),border=BorderStroke(1.dp,Line),colors=ButtonDefaults.outlinedButtonColors(containerColor=Background,contentColor=Ink),contentPadding=PaddingValues(horizontal=14.dp,vertical=8.dp)) {ButtonLabel(text)} }
 @Composable private fun Section(text:String) { Text(text,style=MaterialTheme.typography.titleMedium,modifier=Modifier.padding(top=14.dp,bottom=6.dp)) }
 @Composable private fun SourceRow(label:String,checked:Boolean,change:(Boolean)->Unit,info:()->Unit) {
     Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically) {

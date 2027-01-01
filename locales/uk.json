@@ -392,7 +392,8 @@
   "mcp_revoke": "Відкликати / Вимкнути",
   "hud_customize_overlay": "Налаштування оверлею та нодів",
   "android_16_required": "Потрібен Android 16+ (API 36)",
-  "export_footer": "Записано локально у Stutter Watch (без хуків, GPLv3)",
+  "export_footer": "Записано локально у Stutter Watch",
+  "recorded_with": "Записано за допомогою {name} — {url}",
   "run_summary_heading": "Повторні прогони",
   "run_summary_intro": "Прогонів: {count}. Кожен рядок описує незалежну статистику прогонів."
 }

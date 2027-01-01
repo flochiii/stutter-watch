@@ -338,6 +338,25 @@ unsafe extern "system" fn listbox_sync_proc(
     unsafe {
         use windows::Win32::UI::Shell::DefSubclassProc;
         let bar = HWND(data as *mut _);
+        if message == WM_MOUSEWHEEL {
+            let delta = ((wp.0 >> 16) & 0xffff) as i16 as i32;
+            let lines = if delta > 0 { -3 } else { 3 };
+            let count = send(hwnd, LB_GETCOUNT, WPARAM(0), LPARAM(0)).0 as i32;
+            let item_h = send(hwnd, LB_GETITEMHEIGHT, WPARAM(0), LPARAM(0)).0.max(1) as i32;
+            let mut r = RECT::default();
+            let _ = GetClientRect(hwnd, &mut r);
+            let visible = (r.bottom / item_h).max(1);
+            let max_top = (count - visible).max(0);
+            if max_top > 0 {
+                let first = send(hwnd, LB_GETTOPINDEX, WPARAM(0), LPARAM(0)).0 as i32;
+                let next = (first + lines).clamp(0, max_top);
+                send(hwnd, LB_SETTOPINDEX, WPARAM(next as usize), LPARAM(0));
+                if !bar.is_invalid() {
+                    let _ = InvalidateRect(Some(bar), None, false);
+                }
+                return LRESULT(0);
+            }
+        }
         let res = DefSubclassProc(hwnd, message, wp, lp);
         if matches!(
             message,
@@ -1377,15 +1396,7 @@ pub(super) unsafe fn legend_geometry(
     height: i32,
 ) -> (i32, i32, i32, i32) {
     let (top, w, h) = plot_geometry(s, width, height);
-    let (group, first, second) = if s.page == 2 {
-        match index {
-            0 | 1 => (0, 0, index == 1),
-            2 | 7 => (1, 2, index == 7),
-            3 | 4 => (2, 3, index == 4),
-            5 | 6 => (3, 5, index == 6),
-            _ => return (0, 0, 0, 0),
-        }
-    } else {
+    let (group, first, second) = {
         let slots = s
             .shared
             .lock()
@@ -1819,8 +1830,16 @@ pub(super) unsafe fn layout(hwnd: HWND, s: &mut State) {
                 tx += gw + 10;
             }
             ry += 28;
-            placed.insert(678, (right_x, ry, right_w, 38));
-            ry += 48;
+            if !defender_logs_excluded(
+                &s.shared
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .config
+                    .logs_dir,
+            ) {
+                placed.insert(678, (right_x, ry, right_w, 38));
+                ry += 48;
+            }
             max_content_y = ly.max(ry);
         }
 
@@ -1956,8 +1975,8 @@ pub(super) unsafe fn layout(hwnd: HWND, s: &mut State) {
                 (page == usize::MAX || page == s.page || (page == 4 && matches!(s.page, 0 | 2)))
                     && !((700..=702).contains(&id) && !banner_visible)
                     && !((400..=409).contains(&id)
-                        && ((s.page == 2 && (s.mango_view || id >= 408))
-                            || (s.page == 0
+                        && ((s.page == 2 && s.mango_view)
+                            || (matches!(s.page, 0 | 2)
                                 && !s
                                     .shared
                                     .lock()
@@ -2051,6 +2070,57 @@ pub(super) unsafe fn details_text(edit: HWND, text: &str) {
     }
 }
 unsafe fn details_scrollbar(_edit: HWND) {}
+
+fn defender_logs_excluded(logs_dir: &std::path::Path) -> bool {
+    use windows::Win32::System::Registry::{
+        HKEY, HKEY_LOCAL_MACHINE, KEY_READ, RegCloseKey, RegEnumValueW, RegOpenKeyExW,
+    };
+    let logs = logs_dir
+        .to_string_lossy()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase();
+    if logs.is_empty() {
+        return false;
+    }
+    unsafe {
+        let mut key = HKEY::default();
+        let subkey = w!(r"SOFTWARE\Microsoft\Windows Defender\Exclusions\Paths");
+        if RegOpenKeyExW(HKEY_LOCAL_MACHINE, subkey, Some(0), KEY_READ, &mut key).is_err() {
+            return false;
+        }
+        let mut found = false;
+        let mut index = 0u32;
+        let mut name_buf = vec![0u16; 1024];
+        loop {
+            let mut name_len = name_buf.len() as u32;
+            let status = RegEnumValueW(
+                key,
+                index,
+                Some(PWSTR(name_buf.as_mut_ptr())),
+                &mut name_len,
+                None,
+                None,
+                None,
+                None,
+            );
+            if status.is_err() {
+                break;
+            }
+            let entry = String::from_utf16_lossy(&name_buf[..name_len as usize])
+                .replace('/', "\\")
+                .trim_end_matches('\\')
+                .to_ascii_lowercase();
+            if !entry.is_empty() && (logs == entry || logs.starts_with(&format!("{entry}\\"))) {
+                found = true;
+                break;
+            }
+            index += 1;
+        }
+        let _ = RegCloseKey(key);
+        found
+    }
+}
 struct Details {
     edit: HWND,
     font: HFONT,

@@ -392,7 +392,8 @@
   "mcp_revoke": "Widerrufen / Aus",
   "hud_customize_overlay": "Overlay & Graphen anpassen",
   "android_16_required": "Android 16+ (API 36) erforderlich",
-  "export_footer": "Lokal aufgezeichnet mit Stutter Watch (ohne Hooks, GPLv3)",
+  "export_footer": "Lokal aufgezeichnet mit Stutter Watch",
+  "recorded_with": "Aufgezeichnet mit {name} — {url}",
   "run_summary_heading": "Wiederholte Läufe",
   "run_summary_intro": "Läufe: {count}. Jede Zeile beschreibt unabhängige Laufstatistiken."
 }

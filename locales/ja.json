@@ -392,7 +392,8 @@
   "mcp_revoke": "取り消し / 無効化",
   "hud_customize_overlay": "オーバーレイとノードを設定",
   "android_16_required": "Android 16+ (API 36) が必要です",
-  "export_footer": "Stutter Watch でローカル記録（フックなし・GPLv3）",
+  "export_footer": "Stutter Watch でローカル記録",
+  "recorded_with": "{name} で記録 — {url}",
   "run_summary_heading": "反復実行の集計",
   "run_summary_intro": "実行回数: {count}。各行は独立した実行統計を示します。"
 }

@@ -97,7 +97,7 @@ pub fn render_markdown(result: &AnalysisResult) -> String {
             result.records_read, result.corrupt_lines, result.segments_read, result.segments_failed
         );
     }
-    text.push_str("\n---\nCaptured locally with Stutter Watch (no hooks, GPLv3)\n");
+    text.push_str("\n---\nCaptured locally with Stutter Watch\n");
     text
 }
 pub fn render_comparison_markdown(result: &ComparisonResult) -> String {

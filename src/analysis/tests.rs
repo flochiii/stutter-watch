@@ -493,7 +493,7 @@ Source loss: 0. Completeness: Complete.
 - Resource peaks and temporal correlations are evidence for investigation, not proof of a root cause.
 
 ---
-Captured locally with Stutter Watch (no hooks, GPLv3)
+Captured locally with Stutter Watch
 ";
     assert_eq!(result.markdown(), golden);
 }

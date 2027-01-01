@@ -13,7 +13,7 @@ use std::{
 };
 
 pub const SHARE_SUMMARY_MAX_CHARS: usize = 1950;
-const PROJECT_URL: &str = "https://github.com/flochiii/stutter-watch";
+pub const PROJECT_URL: &str = "https://github.com/flochiii/stutter-watch";
 
 #[derive(Clone, Debug, Default)]
 pub struct IncidentPeaks {
@@ -641,27 +641,9 @@ fn format_quality_warning(insight: &IncidentInsight, text: &Text) -> String {
             "capture stream was truncated",
         ),
         (
-            insight
-                .header
-                .as_ref()
-                .is_some_and(|header| !header.complete),
-            "incident_quality_incomplete",
-            "requested capture window is incomplete",
-        ),
-        (
             insight.source_loss_observed,
             "incident_quality_loss",
             "source events were lost",
-        ),
-        (
-            insight.source_loss_unknown,
-            "incident_quality_loss_unknown",
-            "source loss is unknown",
-        ),
-        (
-            insight.partial_sources,
-            "incident_quality_partial",
-            "one or more data sources are partial",
         ),
     ] {
         if present {
@@ -738,8 +720,14 @@ pub fn format_share_summary(insight: &IncidentInsight, text: &Text) -> String {
     }
 
     let footer = format!(
-        "\n\nRecorded with {} — {PROJECT_URL}",
-        crate::branding::NAME
+        "\n\n{}",
+        text.format(
+            "recorded_with",
+            &[
+                ("name", crate::branding::NAME.to_owned()),
+                ("url", PROJECT_URL.to_owned())
+            ]
+        )
     );
     let max_body = SHARE_SUMMARY_MAX_CHARS.saturating_sub(footer.chars().count());
     let mut body = lines.join("\n");
@@ -792,7 +780,7 @@ mod tests {
             assert!(
                 summary.contains(&text.get("incident_quality_corrupt").replace("{count}", "1"))
             );
-            assert!(summary.contains(text.get("incident_quality_incomplete")));
+            assert!(!summary.contains(text.get("incident_quality_incomplete")));
             let quality_label = text
                 .get("incident_quality_warning")
                 .split("{issues}")
@@ -819,7 +807,7 @@ mod tests {
         let insight = analyze_records(&legacy, &Config::default());
         assert!(insight.source_loss_unknown);
         let summary = format_share_summary(&insight, &Text::new("en"));
-        assert!(summary.contains(Text::new("en").get("incident_quality_loss_unknown")));
+        assert!(!summary.contains(Text::new("en").get("incident_quality_loss_unknown")));
         assert!(!summary.contains("Source loss: 0"));
         let imported = [
             crate::model::format_marker(),
@@ -877,7 +865,7 @@ mod tests {
         let warning = format_quality_warning(&partial, &Text::new("en"));
         let text = Text::new("en");
         assert!(warning.contains(text.get("incident_quality_loss")));
-        assert!(warning.contains(text.get("incident_quality_partial")));
+        assert!(!warning.contains(text.get("incident_quality_partial")));
         let truncated = IncidentInsight {
             truncated: true,
             ..partial
