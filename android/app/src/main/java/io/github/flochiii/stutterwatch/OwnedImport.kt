@@ -24,10 +24,10 @@ internal class OwnedImport private constructor(val file: File, private val marke
         private const val TEMP_MARKER_PREFIX = ".sw-import-owner-"
         private const val TEMP_MARKER_SUFFIX = ".tmp"
         private const val RECOVERY_AGE = 86_400_000L
-        private val NAME_PATTERN = Regex("sw-import-[0-9a-f-]{36}\\.(csv|jsonl|jsonl\\.lz4|frames\\.json)")
+        private val NAME_PATTERN = Regex("sw-import-[0-9a-f-]{36}\\.(csv|swlog|frames\\.json)")
         private val TEMP_MARKER_PATTERN = Regex("\\.sw-import-owner-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\.tmp")
         fun create(root: File, suffix: String): OwnedImport {
-            require(suffix in setOf("csv", "jsonl", "jsonl.lz4", "frames.json"))
+            require(suffix in setOf("csv", "swlog", "frames.json"))
             check(root.mkdirs() || root.isDirectory)
             check(!Files.isSymbolicLink(root.toPath())) { "Import directory cannot be a link" }
             check(root.usableSpace > RESERVE) { "Import would consume the recording disk reserve" }

@@ -18,6 +18,7 @@ mod gpu;
 mod history_stream;
 mod hud;
 mod integrations;
+mod keystore;
 mod ui;
 
 #[derive(Parser)]
@@ -506,7 +507,9 @@ pub fn main() -> Result<()> {
     }
     if let Some(Action::Verify(args)) = &cli.command {
         let logs_dir = if args.files.is_empty() {
-            Some(Config::load(&path)?.logs_dir)
+            let dir = Config::load(&path)?.logs_dir;
+            keystore::ensure_log_key(&dir);
+            Some(dir)
         } else {
             None
         };
@@ -528,6 +531,7 @@ pub fn main() -> Result<()> {
         config.hud.auto_show_in_game = false;
     }
     let path = path.canonicalize()?;
+    keystore::ensure_log_key(&config.logs_dir);
     match cli.command {
         Some(Action::Mcp(args)) => {
             struct LinuxLiveBridge<'a>(&'a Path);

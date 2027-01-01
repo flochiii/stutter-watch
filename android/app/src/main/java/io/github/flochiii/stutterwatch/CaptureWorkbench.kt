@@ -187,8 +187,8 @@ private val MutedInk = Color(0xff9ca7b7)
                         }
                         val suffix = when {
                             name?.endsWith(".csv", true) == true -> "csv"
-                            name?.endsWith(".jsonl.lz4", true) == true -> "jsonl.lz4"
-                            else -> "jsonl"
+                            name?.endsWith(".swlog", true) == true -> "swlog"
+                            else -> "swlog"
                         }
                         OwnedImport.create(context.filesDir.resolve("recordings"), suffix).use { owned ->
                             val temporary = owned.file

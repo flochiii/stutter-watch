@@ -525,7 +525,7 @@ pub(super) unsafe fn paint(hwnd: HWND, s: &mut State) {
         let _ = GetClientRect(hwnd, &mut client);
         if matches!(s.page, 1 | 3) {
             FillRect(target, &client, s.theme.background);
-            paint_dividers(target, client, s.dpi);
+            paint_dividers(target, client, s.ui_k);
             let _ = EndPaint(hwnd, &ps);
             return;
         }
@@ -535,8 +535,8 @@ pub(super) unsafe fn paint(hwnd: HWND, s: &mut State) {
             let dim_brush = CreateSolidBrush(theme::ACTIVE);
             FillRect(target, &client, dim_brush);
             let _ = DeleteObject(HGDIOBJ(dim_brush.0));
-            paint_dividers(target, client, s.dpi);
-            let k = s.dpi as f64 / 96.0;
+            let k = s.ui_k;
+            paint_dividers(target, client, k);
             let top_pad = (72.0 * k) as i32;
             let bot_pad = (58.0 * k) as i32;
             let avail_w = (client.right - 36).max(1);
@@ -570,7 +570,7 @@ pub(super) unsafe fn paint(hwnd: HWND, s: &mut State) {
                 .cloned()
                 .collect()
         };
-        let k = s.dpi as f64 / 96.0;
+        let k = s.ui_k;
         let (top, logical_width, logical_height) = plot_geometry(
             s,
             (client.right as f64 / k) as i32,
@@ -627,7 +627,7 @@ pub(super) unsafe fn paint(hwnd: HWND, s: &mut State) {
             ExcludeClipRect(target, r.left, r.top, r.right, r.bottom);
         }
         FillRect(target, &client, s.theme.background);
-        paint_dividers(target, client, s.dpi);
+        paint_dividers(target, client, k);
         let _ = RestoreDC(target, saved);
         if s.surface
             .as_ref()
@@ -684,13 +684,25 @@ pub(super) unsafe fn paint(hwnd: HWND, s: &mut State) {
         let _ = EndPaint(hwnd, &ps);
     }
 }
-unsafe fn paint_dividers(dc: HDC, client: RECT, dpi: i32) {
+unsafe fn paint_dividers(dc: HDC, client: RECT, k: f64) {
     unsafe {
         let pen = CreatePen(PS_SOLID, 1, theme::BORDER);
         let old = SelectObject(dc, HGDIOBJ(pen.0));
-        for y in [62 * dpi / 96, client.bottom - 48 * dpi / 96] {
-            let _ = MoveToEx(dc, crate::design::MARGIN * dpi / 96, y, None);
-            let _ = LineTo(dc, client.right - crate::design::MARGIN * dpi / 96, y);
+        for y in [
+            (62.0 * k).round() as i32,
+            client.bottom - (48.0 * k).round() as i32,
+        ] {
+            let _ = MoveToEx(
+                dc,
+                (crate::design::MARGIN as f64 * k).round() as i32,
+                y,
+                None,
+            );
+            let _ = LineTo(
+                dc,
+                client.right - (crate::design::MARGIN as f64 * k).round() as i32,
+                y,
+            );
         }
         SelectObject(dc, old);
         let _ = DeleteObject(HGDIOBJ(pen.0));

@@ -232,7 +232,7 @@ object TraceArchive {
     }
     private fun protectDerived(context:Context,meta:JSONObject) {
         val name=meta.optJSONObject("analysis")?.optString("derived_file").orEmpty()
-        if(!name.matches(Regex("stutter-(trace-[A-Za-z0-9._-]+|sw-import-[0-9a-f-]{36})\\.jsonl\\.lz4"))) return
+        if(!name.matches(Regex("stutter-(trace-[A-Za-z0-9._-]+|sw-import-[0-9a-f-]{36})\\.swlog"))) return
         val root=context.filesDir.resolve("recordings")
         val source=root.resolve(name)
         if(regular(source)) {

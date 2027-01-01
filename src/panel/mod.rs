@@ -349,13 +349,18 @@ pub fn open(shared: Arc<Mutex<Dashboard>>, sender: SyncSender<Command>) -> Resul
                 SWP_NOZORDER | SWP_NOACTIVATE,
             );
         }
+        let mut client_rect = RECT::default();
+        let _ = GetClientRect(hwnd, &mut client_rect);
+        let initial_k = crate::design::ui_scale((*raw).dpi, client_rect.right, client_rect.bottom);
+        (*raw).ui_k = initial_k;
+        let font_dpi = (initial_k * 96.0).round().max(68.0) as i32;
         (*raw).font = (*raw)
             .fonts
-            .font(crate::design::BODY_SIZE, (*raw).dpi, &config.language);
+            .font(crate::design::BODY_SIZE, font_dpi, &config.language);
         (*raw).small_font =
             (*raw)
                 .fonts
-                .font(crate::design::SMALL_SIZE, (*raw).dpi, &config.language);
+                .font(crate::design::SMALL_SIZE, font_dpi, &config.language);
         setup(hwnd, &mut *raw);
         (*raw).updater.maybe_auto_check(&config.updates);
         update_banner_ui(hwnd, &mut *raw);
@@ -396,14 +401,15 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                 WM_DRAWITEM => {
                     let item = &*(lp.0 as *const DRAWITEMSTRUCT);
                     if item.CtlType == ODT_COMBOBOX {
-                        s.theme.combo_item(item, s.font, s.dpi);
+                        let eff_dpi = (s.ui_k * 96.0).round().max(68.0) as i32;
+                        s.theme.combo_item(item, s.font, eff_dpi);
                         return LRESULT(1);
                     }
                 }
                 WM_MEASUREITEM => {
                     let item = &mut *(lp.0 as *mut MEASUREITEMSTRUCT);
                     if item.CtlType == ODT_COMBOBOX {
-                        item.itemHeight = (28 * s.dpi / 96) as u32;
+                        item.itemHeight = ((26.0 * s.ui_k).round().max(18.0)) as u32;
                         return LRESULT(1);
                     }
                 }
@@ -439,7 +445,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                         if GetScrollInfo(hwnd, SB_VERT, &mut si).is_ok() {
                             let old = si.nPos;
                             let code = (wp.0 & 0xffff) as u32;
-                            let max_pos = (si.nMax - si.nPage as i32 + 1).max(0);
+                            let max_pos = s.content_height.max(0);
                             let next = match code {
                                 x if x == SB_LINEUP.0 as u32 => old - 28,
                                 x if x == SB_LINEDOWN.0 as u32 => old + 28,

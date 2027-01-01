@@ -405,17 +405,18 @@ pub(super) unsafe fn setup(hwnd: HWND, s: &mut State) {
                 | WINDOW_STYLE((LBS_NOTIFY | LBS_NOINTEGRALHEIGHT) as u32),
             2,
         );
+        let init_item_h = ((26.0 * s.ui_k).round().max(18.0)) as isize;
         send(
             s.mode,
             CB_SETITEMHEIGHT,
             WPARAM(usize::MAX),
-            LPARAM((26 * s.dpi / 96) as isize),
+            LPARAM(init_item_h),
         );
         send(
             s.language,
             CB_SETITEMHEIGHT,
             WPARAM(usize::MAX),
-            LPARAM((26 * s.dpi / 96) as isize),
+            LPARAM(init_item_h),
         );
         control(
             hwnd,
@@ -1041,7 +1042,7 @@ pub(super) unsafe fn legend_geometry(
         let _ = GetTextExtentPoint32W(dc, &text, &mut size);
         SelectObject(dc, previous);
         ReleaseDC(None, dc);
-        (size.cx * 96 / s.dpi.max(1)) + 26
+        ((size.cx as f64 / s.ui_k.max(0.5)).ceil() as i32) + 26
     };
     let x = crate::design::MARGIN
         + (group % 2) * (w + crate::design::CHART_GAP) as i32
@@ -1062,9 +1063,19 @@ pub(super) unsafe fn update_fonts(s: &mut State) {
     let font_dpi = (s.ui_k * 96.0).round().max(68.0) as i32;
     s.font = s.fonts.font(crate::design::BODY_SIZE, font_dpi, &language);
     s.small_font = s.fonts.font(crate::design::SMALL_SIZE, font_dpi, &language);
-    for (control, _) in &s.controls {
+    let item_h = ((26.0 * s.ui_k).round().max(18.0)) as isize;
+    for &(control, _) in &s.controls {
         unsafe {
-            send(*control, WM_SETFONT, WPARAM(s.font.0 as usize), LPARAM(0));
+            send(control, WM_SETFONT, WPARAM(s.font.0 as usize), LPARAM(0));
+            let cid = GetDlgCtrlID(control) as usize;
+            if matches!(cid, 200 | 203 | 635 | 636 | 652 | 681..=684) {
+                send(
+                    control,
+                    CB_SETITEMHEIGHT,
+                    WPARAM(usize::MAX),
+                    LPARAM(item_h),
+                );
+            }
         }
     }
     unsafe {
@@ -1432,7 +1443,8 @@ pub(super) unsafe fn layout(hwnd: HWND, s: &mut State) {
             max_content_y = ly.max(ry);
         }
 
-        // Update Win32 vertical scrollbar for Data & Settings tabs.
+        // Update Win32 vertical scrollbar for Data & Settings tabs only when changed
+        // to avoid triggering redundant WM_SIZE cycles near the scrollbar threshold.
         let scrollable = matches!(s.page, 1 | 3);
         let content_h = (max_content_y - viewport_top).max(0);
         let max_scroll = if scrollable {
@@ -1440,25 +1452,52 @@ pub(super) unsafe fn layout(hwnd: HWND, s: &mut State) {
         } else {
             0
         };
-        s.content_height = max_scroll;
-        s.scroll_y = s.scroll_y.clamp(0, max_scroll);
-        let si = SCROLLINFO {
+        let want_bar = scrollable && max_scroll > 0;
+        let next_nmax = if want_bar {
+            content_h.saturating_sub(1).max(0)
+        } else {
+            0
+        };
+        let next_npage = viewport_h.max(1) as u32;
+        let next_pos = s.scroll_y.clamp(0, max_scroll);
+        let mut prev_si = SCROLLINFO {
             cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
             fMask: SIF_RANGE | SIF_PAGE | SIF_POS,
-            nMin: 0,
-            nMax: if scrollable && max_scroll > 0 {
-                content_h.max(1)
-            } else {
-                0
-            },
-            nPage: viewport_h.max(1) as u32,
-            nPos: s.scroll_y,
             ..Default::default()
         };
-        let _ = SetScrollInfo(hwnd, SB_VERT, &si, true);
-        let _ = ShowScrollBar(hwnd, SB_VERT, scrollable && max_scroll > 0);
+        let prev_ok = GetScrollInfo(hwnd, SB_VERT, &mut prev_si).is_ok();
+        let prev_bar = (GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 & WS_VSCROLL.0) != 0;
+        s.content_height = max_scroll;
+        s.scroll_y = next_pos;
+        if !prev_ok
+            || prev_si.nMax != next_nmax
+            || prev_si.nPage != next_npage
+            || prev_si.nPos != next_pos
+        {
+            let si = SCROLLINFO {
+                cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
+                fMask: SIF_RANGE | SIF_PAGE | SIF_POS,
+                nMin: 0,
+                nMax: next_nmax,
+                nPage: next_npage,
+                nPos: next_pos,
+                ..Default::default()
+            };
+            let _ = SetScrollInfo(hwnd, SB_VERT, &si, true);
+        }
+        if prev_bar != want_bar {
+            let _ = ShowScrollBar(hwnd, SB_VERT, want_bar);
+        }
 
         let scroll = if scrollable { s.scroll_y } else { 0 };
+        let inc_btn_row = 72 + b;
+        let inc_w305 = 212.min(inner_w);
+        let inc_wrap = incident_action_widths[0]
+            + incident_action_widths[1]
+            + incident_action_widths[2]
+            + gap * 3
+            + inc_w305
+            > inner_w;
         for &(c, page) in &s.controls {
             let id = GetDlgCtrlID(c) as usize;
             if (10..=13).contains(&id) {
@@ -1484,18 +1523,23 @@ pub(super) unsafe fn layout(hwnd: HWND, s: &mut State) {
                     700 => (margin, top_bar_bottom + 6, (inner_w - 260).max(120), 24),
                     701 => (width - margin - 246, top_bar_bottom + 2, 124, 28),
                     702 => (width - margin - 114, top_bar_bottom + 2, 114, 28),
-                    44 => (margin, 500 + b, inner_w, (height - 586 - b).max(35)),
+                    44 => (
+                        margin,
+                        (500 + b).min(footer_y - 40).max(viewport_top),
+                        inner_w,
+                        (height - 586 - b).max(35),
+                    ),
                     45 => (margin, 242 + b, inner_w, 102),
-                    301 => (margin, 72 + b, incident_action_widths[0], 30),
+                    301 => (margin, inc_btn_row, incident_action_widths[0], 30),
                     302 => (
                         margin + incident_action_widths[0] + gap,
-                        72 + b,
+                        inc_btn_row,
                         incident_action_widths[1],
                         30,
                     ),
                     303 => (
                         margin + incident_action_widths[0] + gap + incident_action_widths[1] + gap,
-                        72 + b,
+                        inc_btn_row,
                         incident_action_widths[2],
                         30,
                     ),
@@ -1507,18 +1551,36 @@ pub(super) unsafe fn layout(hwnd: HWND, s: &mut State) {
                             + gap
                             + incident_action_widths[2]
                             + 14;
-                        (left, 76 + b, (width - margin - left).max(80), 24)
+                        let max_w = if inc_wrap {
+                            (width - margin - left).max(80)
+                        } else {
+                            (width - margin - inc_w305 - gap - left).max(80)
+                        };
+                        (left, inc_btn_row + 4, max_w, 24)
                     }
-                    305 => (width - margin - 212, 72 + b, 212, 30),
-                    300 => (margin, 112 + b, inner_w, 120),
+                    305 => {
+                        if inc_wrap {
+                            (margin, inc_btn_row + 34, inc_w305, 30)
+                        } else {
+                            (width - margin - inc_w305, inc_btn_row, inc_w305, 30)
+                        }
+                    }
+                    300 => (
+                        margin,
+                        if inc_wrap { 146 + b } else { 112 + b },
+                        inner_w,
+                        if inc_wrap { 86 } else { 120 },
+                    ),
                     400..=409 => legend_geometry(s, id - 400, width, height),
                     _ => (0, 0, 0, 0),
                 };
                 (px, py, pw, ph, false)
             };
 
+            let is_combo = matches!(id, 200 | 203 | 635 | 636 | 652 | 681..=684);
+            let clip_h = if is_combo { h.min(26) } else { h };
             let clipped_out =
-                is_scrolled && (y < viewport_top - 4 || y + h.min(34) > viewport_bottom + 4);
+                is_scrolled && (y < viewport_top - 2 || y + clip_h > viewport_bottom + 2);
             let _ = MoveWindow(
                 c,
                 (x as f64 * k) as i32,
@@ -1560,9 +1622,15 @@ pub(super) fn set_text(hwnd: HWND, text: &str) {
     }
 }
 pub(super) fn window_text(hwnd: HWND) -> String {
-    let mut text = [0u16; 128];
-    let n = unsafe { GetWindowTextW(hwnd, &mut text) }.max(0) as usize;
-    String::from_utf16_lossy(&text[..n])
+    unsafe {
+        let len = GetWindowTextLengthW(hwnd).max(0) as usize;
+        if len == 0 {
+            return String::new();
+        }
+        let mut buf = vec![0u16; len + 1];
+        let n = GetWindowTextW(hwnd, &mut buf).max(0) as usize;
+        String::from_utf16_lossy(&buf[..n])
+    }
 }
 pub(super) unsafe fn details_text(edit: HWND, text: &str) {
     unsafe {

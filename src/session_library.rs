@@ -551,9 +551,7 @@ impl SessionLibrary {
             for entry in fs::read_dir(directory)? {
                 let entry = entry?;
                 let name = entry.file_name().to_string_lossy().into_owned();
-                if !entry.file_type()?.is_file()
-                    || !(name.ends_with(".swlog") || name.ends_with(".jsonl"))
-                {
+                if !entry.file_type()?.is_file() || !name.ends_with(".swlog") {
                     continue;
                 }
                 let path = entry.path();
@@ -684,9 +682,7 @@ fn parse_continuous_segment(relative: &Path) -> Option<(u64, u32, u64)> {
         return None;
     }
     let name = relative.file_name()?.to_str()?;
-    let stem = name
-        .strip_suffix(".swlog")
-        .or_else(|| name.strip_suffix(".jsonl"))?;
+    let stem = name.strip_suffix(".swlog")?;
     let rest = stem.strip_prefix("stutter-")?;
     let mut parts = rest.split('-');
     let ts: u64 = parts.next()?.parse().ok()?;
@@ -922,7 +918,7 @@ mod tests {
     fn metadata_regions_profiles_survive_index_damage_and_filter() {
         let temp = tempfile::tempdir().unwrap();
         fs::write(
-            temp.path().join("capture.jsonl"),
+            temp.path().join("capture.swlog"),
             b"{\"type\":\"event\",\"ts_ms\":0,\"name\":\"x\",\"detail\":\"\"}\n",
         )
         .unwrap();
@@ -1013,7 +1009,7 @@ mod tests {
     fn deletes_capture_files_and_sidecars_and_rejects_traversal() {
         let temp = tempfile::tempdir().unwrap();
         let library = SessionLibrary::new(temp.path()).unwrap();
-        let capture = temp.path().join("protected/manual-test.jsonl");
+        let capture = temp.path().join("protected/manual-test.swlog");
         fs::create_dir_all(capture.parent().unwrap()).unwrap();
         fs::write(
             &capture,
@@ -1062,9 +1058,9 @@ mod catalog_regressions {
     fn exhausted_hash_pass_preserves_completed_entries_and_visible_pending_work() {
         let temporary = tempfile::tempdir().unwrap();
         let library = SessionLibrary::new(temporary.path()).unwrap();
-        fs::write(temporary.path().join("a.jsonl"), b"aaaa").unwrap();
-        fs::write(temporary.path().join("b.jsonl"), b"bbbb").unwrap();
-        fs::write(temporary.path().join("c.jsonl"), b"cccc").unwrap();
+        fs::write(temporary.path().join("a.swlog"), b"aaaa").unwrap();
+        fs::write(temporary.path().join("b.swlog"), b"bbbb").unwrap();
+        fs::write(temporary.path().join("c.swlog"), b"cccc").unwrap();
         let first = library.refresh_with_hash_budget(4).unwrap();
         assert_eq!(first.len(), 3);
         assert_eq!(
@@ -1106,7 +1102,7 @@ mod catalog_regressions {
         let temporary = tempfile::tempdir().unwrap();
         for index in 0..4098 {
             fs::write(
-                temporary.path().join(format!("capture-{index}.jsonl")),
+                temporary.path().join(format!("capture-{index}.swlog")),
                 format!("capture {index}"),
             )
             .unwrap();

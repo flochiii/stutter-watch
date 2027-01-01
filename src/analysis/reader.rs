@@ -134,7 +134,8 @@ pub fn read_records_tolerant(path: &Path, mut visit: impl FnMut(Record)) -> Resu
     Ok(stats)
 }
 
-/// Reads plain JSONL and encrypted `.swlog` archives without an unbounded decompression or line allocation.
+/// Reads chunked, encrypted `.swlog` (`SWLOG2`) archives one authenticated chunk at a time
+/// while enforcing bounded line and total-read limits.
 pub fn analyze(path: &Path, options: &AnalysisOptions) -> Result<AnalysisResult> {
     analyze_many(&[path.to_path_buf()], options)
 }
@@ -388,13 +389,15 @@ mod provenance_tests {
                 .loss_counters_known
         );
         let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("derived.jsonl");
-        let mut bytes = Vec::new();
+        let path = temp.path().join("derived.swlog");
+        let file = std::fs::File::create(&path).unwrap();
+        let mut writer = crate::storage::SwlogWriter::new(file, temp.path());
         for record in &records {
-            serde_json::to_writer(&mut bytes, record).unwrap();
-            bytes.push(b'\n');
+            use std::io::Write;
+            serde_json::to_writer(&mut writer, record).unwrap();
+            writer.write_all(b"\n").unwrap();
         }
-        std::fs::write(&path, bytes).unwrap();
+        writer.finish().unwrap();
         assert!(!analyze(&path, &options).unwrap().loss_counters_known);
         assert!(
             !analyze_many_strict(&[path], &options)

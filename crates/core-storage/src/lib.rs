@@ -4,7 +4,9 @@ mod rotation;
 #[cfg(test)]
 mod tests;
 
-pub use crypto::{LOG_EXT, SwlogWriter, load_or_create_key, set_master_key_override};
+pub use crypto::{
+    KEY_FILE_NAME, LOG_EXT, SwlogReader, SwlogWriter, load_or_create_key, set_master_key_override,
+};
 pub use index::*;
 pub use rotation::*;
 
@@ -23,6 +25,29 @@ use std::{
     sync::Arc,
     time::{Duration, Instant, SystemTime},
 };
+
+struct TempFileGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl TempFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
 
 const MAINTAIN_INTERVAL: Duration = Duration::from_secs(300);
 
@@ -167,6 +192,7 @@ impl Storage {
                 self.serial
             ));
             let temp = path.with_extension("tmp");
+            let mut guard = TempFileGuard::new(temp.clone());
             let file = OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -197,6 +223,7 @@ impl Storage {
             let file = writer.finish()?;
             drop(file);
             fs::rename(&temp, &path)?;
+            guard.disarm();
             let meta = fs::metadata(&path)?;
             self.usage.written_bytes += meta.len();
             self.usage.ordinary_bytes = self.usage.ordinary_bytes.saturating_add(meta.len());
@@ -234,6 +261,7 @@ impl Storage {
             .join(directory)
             .join(format!("incident-{}.swlog", header.id));
         let tmp = path.with_extension("tmp");
+        let mut guard = TempFileGuard::new(tmp.clone());
         let old_size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         let mut writer = SwlogWriter::new(BufWriter::new(File::create(&tmp)?), &self.root);
         write_record(&mut writer, &format_marker())?;
@@ -248,6 +276,7 @@ impl Storage {
         }
         drop(writer);
         fs::rename(&tmp, &path)?;
+        guard.disarm();
         let meta = fs::metadata(&path)?;
         let delta = meta.len().saturating_sub(old_size);
         if header.protected {

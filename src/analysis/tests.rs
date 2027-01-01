@@ -292,16 +292,12 @@ fn zero_work_is_valid_but_zero_intervals_and_oversized_lines_are_rejected() {
     }
     assert!(analyze_records(&records, &Default::default()).is_err());
     let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().join("too-large.jsonl");
-    std::fs::write(&path, vec![b' '; MAX_LINE as usize + 1]).unwrap();
+    let path = temp.path().join("too-large.swlog");
+    write_swlog(&path, &[" ".repeat(MAX_LINE as usize + 1)]);
     assert!(analyze(&path, &Default::default()).is_err());
 }
 
-fn write_jsonl(path: &Path, lines: &[String]) {
-    std::fs::write(path, lines.join("\n") + "\n").unwrap();
-}
-
-fn write_lz4(path: &Path, lines: &[String]) {
+fn write_swlog(path: &Path, lines: &[String]) {
     use std::io::Write;
     let file = std::fs::File::create(path).unwrap();
     let root = path.parent().unwrap();
@@ -315,10 +311,10 @@ fn write_lz4(path: &Path, lines: &[String]) {
 #[test]
 fn corrupt_json_in_the_middle_is_skipped() {
     let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().join("mid_corrupt.jsonl");
+    let path = temp.path().join("mid_corrupt.swlog");
     let rec1 = serde_json::to_string(&capture(&[10.0])[0]).unwrap();
     let rec2 = serde_json::to_string(&capture(&[12.0])[0]).unwrap();
-    write_jsonl(&path, &[rec1, "{not valid json".into(), rec2]);
+    write_swlog(&path, &[rec1, "{not valid json".into(), rec2]);
     let result = analyze(&path, &Default::default()).unwrap();
     assert_eq!(result.frame_count, 2);
     assert_eq!(result.corrupt_lines, 1);
@@ -327,25 +323,35 @@ fn corrupt_json_in_the_middle_is_skipped() {
 }
 
 #[test]
-fn truncated_lz4_segment_keeps_preceding_records() {
+fn truncated_swlog_segment_keeps_preceding_chunks() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("truncated.swlog");
     let rec = serde_json::to_string(&capture(&[10.0])[0]).unwrap();
     let lines: Vec<String> = (0..50).map(|_| rec.clone()).collect();
-    write_lz4(&path, &lines);
+    {
+        use std::io::Write;
+        let file = std::fs::File::create(&path).unwrap();
+        let mut encoder = crate::storage::SwlogWriter::with_chunk_size(file, temp.path(), 1024);
+        for line in &lines {
+            writeln!(encoder, "{line}").unwrap();
+        }
+        encoder.finish().unwrap();
+    }
     let mut bytes = std::fs::read(&path).unwrap();
     bytes.truncate(bytes.len().saturating_sub(16));
     std::fs::write(&path, bytes).unwrap();
-    // AEAD-authenticated .swlog segments reject truncation completely rather than returning partial unauthenticated plaintext.
-    assert!(analyze(&path, &Default::default()).is_err());
+    let result = analyze(&path, &Default::default()).unwrap();
+    assert!(result.frame_count > 0);
+    assert_eq!(result.segments_failed, 1);
+    assert!(result.warnings.iter().any(|w| w.contains("segment")));
 }
 
 #[test]
 fn strict_mode_reports_the_file_and_line() {
     let temp = tempfile::tempdir().unwrap();
-    let corrupt_path = temp.path().join("strict_corrupt.jsonl");
+    let corrupt_path = temp.path().join("strict_corrupt.swlog");
     let rec = serde_json::to_string(&capture(&[10.0])[0]).unwrap();
-    write_jsonl(&corrupt_path, &[rec.clone(), "{bad".into(), rec.clone()]);
+    write_swlog(&corrupt_path, &[rec.clone(), "{bad".into(), rec.clone()]);
     let err =
         analyze_many_strict(std::slice::from_ref(&corrupt_path), &Default::default()).unwrap_err();
     assert!(
@@ -353,25 +359,25 @@ fn strict_mode_reports_the_file_and_line() {
             .contains(&corrupt_path.display().to_string())
     );
 
-    let lz4_path = temp.path().join("strict_trunc.swlog");
+    let trunc_path = temp.path().join("strict_trunc.swlog");
     let lines: Vec<String> = (0..50).map(|_| rec.clone()).collect();
-    write_lz4(&lz4_path, &lines);
-    let mut bytes = std::fs::read(&lz4_path).unwrap();
+    write_swlog(&trunc_path, &lines);
+    let mut bytes = std::fs::read(&trunc_path).unwrap();
     bytes.truncate(bytes.len().saturating_sub(16));
-    std::fs::write(&lz4_path, bytes).unwrap();
+    std::fs::write(&trunc_path, bytes).unwrap();
     let err =
-        analyze_many_strict(std::slice::from_ref(&lz4_path), &Default::default()).unwrap_err();
-    assert!(err.to_string().contains(&lz4_path.display().to_string()));
+        analyze_many_strict(std::slice::from_ref(&trunc_path), &Default::default()).unwrap_err();
+    assert!(err.to_string().contains(&trunc_path.display().to_string()));
 }
 
 #[test]
 fn oversized_line_is_skipped_and_reading_continues() {
     let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().join("oversized_mid.jsonl");
+    let path = temp.path().join("oversized_mid.swlog");
     let rec1 = serde_json::to_string(&capture(&[10.0])[0]).unwrap();
     let rec2 = serde_json::to_string(&capture(&[12.0])[0]).unwrap();
     let big = "x".repeat(MAX_LINE as usize + 64);
-    write_jsonl(&path, &[rec1, big, rec2]);
+    write_swlog(&path, &[rec1, big, rec2]);
     let result = analyze(&path, &Default::default()).unwrap();
     assert_eq!(result.frame_count, 2);
     assert_eq!(result.corrupt_lines, 1);
@@ -380,8 +386,8 @@ fn oversized_line_is_skipped_and_reading_continues() {
 #[test]
 fn blank_file_reports_no_readable_records() {
     let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().join("blank.jsonl");
-    std::fs::write(&path, "   \n\t\n  ").unwrap();
+    let path = temp.path().join("blank.swlog");
+    write_swlog(&path, &["   ".into(), "\t".into(), "  ".into()]);
     let stats = read_records_tolerant(&path, |_| {}).unwrap();
     assert_eq!(stats.records, 0);
     assert_eq!(stats.corrupt_lines, 0);
@@ -432,12 +438,12 @@ fn legacy_analysis_json_still_deserializes() {
 #[test]
 fn missing_file_is_an_error_and_partial_last_line_is_corruption() {
     let temp = tempfile::tempdir().unwrap();
-    let missing = temp.path().join("does_not_exist.jsonl");
+    let missing = temp.path().join("does_not_exist.swlog");
     assert!(read_records_tolerant(&missing, |_| {}).is_err());
 
-    let partial = temp.path().join("no_newline.jsonl");
+    let partial = temp.path().join("no_newline.swlog");
     let rec = serde_json::to_string(&capture(&[10.0])[0]).unwrap();
-    std::fs::write(&partial, format!("{rec}\n{{\"incomplete\":")).unwrap();
+    write_swlog(&partial, &[rec, "{\"incomplete\":".into()]);
     let stats = read_records_tolerant(&partial, |_| {}).unwrap();
     assert_eq!(stats.records, 1);
     assert_eq!(stats.corrupt_lines, 1);
@@ -495,9 +501,9 @@ Captured locally with Stutter Watch (no hooks, GPLv3)
 #[test]
 fn legacy_file_without_marker_treats_loss_as_unknown() {
     let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().join("legacy.jsonl");
+    let path = temp.path().join("legacy.swlog");
     let rec = serde_json::to_string(&capture(&[10.0, 20.0])[0]).unwrap();
-    std::fs::write(&path, format!("{rec}\n")).unwrap();
+    write_swlog(&path, &[rec]);
 
     let result = analyze(&path, &Default::default()).unwrap();
     assert!(!result.loss_counters_known);
@@ -514,10 +520,10 @@ fn legacy_file_without_marker_treats_loss_as_unknown() {
 #[test]
 fn marked_file_reports_known_loss_counters_and_unchanged_markdown() {
     let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().join("marked.jsonl");
+    let path = temp.path().join("marked.swlog");
     let marker = serde_json::to_string(&format_marker()).unwrap();
     let rec = serde_json::to_string(&capture(&[10.0, 20.0])[0]).unwrap();
-    std::fs::write(&path, format!("{marker}\n{rec}\n")).unwrap();
+    write_swlog(&path, &[marker, rec]);
 
     let result = analyze(&path, &Default::default()).unwrap();
     assert!(result.loss_counters_known);
@@ -529,14 +535,14 @@ fn marked_file_reports_known_loss_counters_and_unchanged_markdown() {
 #[test]
 fn newer_format_version_warns_and_treats_loss_as_unknown() {
     let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().join("future.jsonl");
+    let path = temp.path().join("future.swlog");
     let marker = serde_json::to_string(&Record::Format {
         schema_version: 99,
         app_version: "9.9.9".into(),
     })
     .unwrap();
     let rec = serde_json::to_string(&capture(&[10.0, 20.0])[0]).unwrap();
-    std::fs::write(&path, format!("{marker}\n{rec}\n")).unwrap();
+    write_swlog(&path, &[marker, rec]);
 
     let result = analyze(&path, &Default::default()).unwrap();
     assert!(!result.loss_counters_known);
@@ -552,7 +558,7 @@ fn newer_format_version_warns_and_treats_loss_as_unknown() {
 #[test]
 fn multiple_format_markers_in_single_file_detect_newer_version() {
     let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().join("multi-format.jsonl");
+    let path = temp.path().join("multi-format.swlog");
     let marker_v1 = serde_json::to_string(&format_marker()).unwrap();
     let marker_v99 = serde_json::to_string(&Record::Format {
         schema_version: 99,
@@ -560,7 +566,7 @@ fn multiple_format_markers_in_single_file_detect_newer_version() {
     })
     .unwrap();
     let rec = serde_json::to_string(&capture(&[10.0, 20.0])[0]).unwrap();
-    std::fs::write(&path, format!("{marker_v1}\n{rec}\n{marker_v99}\n{rec}\n")).unwrap();
+    write_swlog(&path, &[marker_v1, rec.clone(), marker_v99, rec]);
 
     for result in [
         analyze(&path, &Default::default()).unwrap(),
@@ -580,14 +586,14 @@ fn multiple_format_markers_in_single_file_detect_newer_version() {
 #[test]
 fn zero_format_version_warns_and_treats_loss_as_unknown() {
     let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().join("zero-format.jsonl");
+    let path = temp.path().join("zero-format.swlog");
     let marker_v0 = serde_json::to_string(&Record::Format {
         schema_version: 0,
         app_version: "0.0.0".into(),
     })
     .unwrap();
     let rec = serde_json::to_string(&capture(&[10.0, 20.0])[0]).unwrap();
-    std::fs::write(&path, format!("{marker_v0}\n{rec}\n")).unwrap();
+    write_swlog(&path, &[marker_v0, rec]);
 
     let result = analyze(&path, &Default::default()).unwrap();
     assert!(!result.loss_counters_known);
@@ -603,9 +609,9 @@ fn zero_format_version_warns_and_treats_loss_as_unknown() {
 #[test]
 fn analyze_many_mixed_segments_treat_loss_as_unknown() {
     let temp = tempfile::tempdir().unwrap();
-    let marked = temp.path().join("marked.jsonl");
-    let legacy = temp.path().join("legacy.jsonl");
-    let newer = temp.path().join("newer.jsonl");
+    let marked = temp.path().join("marked.swlog");
+    let legacy = temp.path().join("legacy.swlog");
+    let newer = temp.path().join("newer.swlog");
 
     let marker_v1 = serde_json::to_string(&format_marker()).unwrap();
     let marker_v99 = serde_json::to_string(&Record::Format {
@@ -615,9 +621,9 @@ fn analyze_many_mixed_segments_treat_loss_as_unknown() {
     .unwrap();
     let rec = serde_json::to_string(&capture(&[10.0, 20.0])[0]).unwrap();
 
-    std::fs::write(&marked, format!("{marker_v1}\n{rec}\n")).unwrap();
-    std::fs::write(&legacy, format!("{rec}\n")).unwrap();
-    std::fs::write(&newer, format!("{marker_v99}\n{rec}\n")).unwrap();
+    write_swlog(&marked, &[marker_v1, rec.clone()]);
+    write_swlog(&legacy, std::slice::from_ref(&rec));
+    write_swlog(&newer, &[marker_v99, rec]);
 
     let mixed_legacy = analyze_many(&[marked.clone(), legacy], &Default::default()).unwrap();
     assert!(!mixed_legacy.loss_counters_known);

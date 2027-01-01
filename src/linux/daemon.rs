@@ -184,6 +184,7 @@ pub fn run(config: Config, path: &Path, seconds: Option<u64>, no_tray: bool) -> 
         libc::signal(libc::SIGINT, stop_signal as *const () as libc::sighandler_t);
     }
     let mut c = config;
+    super::keystore::ensure_log_key(&c.logs_dir);
     stutter_watch::diag_log::init(&c.logs_dir);
     stutter_watch::diag_log::install_panic_hook();
     stutter_watch::diag_log::info("recorder", "Linux daemon initialized");

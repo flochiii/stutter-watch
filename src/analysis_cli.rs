@@ -241,6 +241,26 @@ fn is_open_error(err: &anyhow::Error) -> bool {
 }
 
 pub fn inspect_capture(path: &Path) -> Result<CaptureHealth> {
+    if path.extension().and_then(|e| e.to_str()) == Some(crate::storage::LOG_EXT)
+        && let Ok(meta) = std::fs::metadata(path)
+        && meta.is_file()
+        && meta.len() == 0
+    {
+        return Ok(CaptureHealth {
+            path: path.to_path_buf(),
+            bytes: 0,
+            records: 0,
+            corrupt_lines: 0,
+            truncated: false,
+            empty: true,
+            error: None,
+            first_record: None,
+            incident_complete: None,
+            format_version: None,
+            first_ts_ms: None,
+            last_ts_ms: None,
+        });
+    }
     match analysis::read_records_tolerant(path, |_| {}) {
         Ok(stats) => Ok(CaptureHealth {
             path: path.to_path_buf(),
@@ -295,7 +315,7 @@ fn collect_capture_files(logs_dir: &Path) -> Result<Vec<PathBuf>> {
         if path
             .extension()
             .and_then(|e| e.to_str())
-            .is_some_and(|ext| ext == "swlog" || ext == "jsonl")
+            .is_some_and(|ext| ext == crate::storage::LOG_EXT)
         {
             paths.push(path);
         }
@@ -423,7 +443,15 @@ mod tests {
     #[test]
     fn inspect_capture_distinguishes_clean_and_damaged() {
         let temp = tempfile::tempdir().unwrap();
-        let clean = temp.path().join("clean.jsonl");
+        let write_swlog = |path: &Path, lines: &[&str]| {
+            let file = std::fs::File::create(path).unwrap();
+            let mut enc = crate::storage::SwlogWriter::new(file, path.parent().unwrap());
+            for line in lines {
+                writeln!(enc, "{line}").unwrap();
+            }
+            enc.finish().unwrap();
+        };
+        let clean = temp.path().join("clean.swlog");
         let header = serde_json::to_string(&Record::Incident(Incident {
             id: "inc-1".into(),
             start_ms: 100,
@@ -437,7 +465,7 @@ mod tests {
             ..Default::default()
         })))
         .unwrap();
-        std::fs::write(&clean, format!("{header}\n{sample}\n")).unwrap();
+        write_swlog(&clean, &[&header, &sample]);
 
         let health = inspect_capture(&clean).unwrap();
         assert_eq!(health.corrupt_lines, 0);
@@ -447,8 +475,8 @@ mod tests {
         assert_eq!(health.first_ts_ms, Some(100));
         assert_eq!(health.last_ts_ms, Some(150));
 
-        let damaged = temp.path().join("damaged.jsonl");
-        std::fs::write(&damaged, format!("{sample}\n{{bad\n")).unwrap();
+        let damaged = temp.path().join("damaged.swlog");
+        write_swlog(&damaged, &[&sample, "{bad"]);
         let bad = inspect_capture(&damaged).unwrap();
         assert_eq!(bad.corrupt_lines, 1);
         assert_eq!(bad.first_record.as_deref(), Some("sample"));
@@ -507,7 +535,7 @@ mod tests {
         })))
         .unwrap();
 
-        let write_lz4 = |path: &Path, lines: &[&str]| {
+        let write_swlog = |path: &Path, lines: &[&str]| {
             let file = std::fs::File::create(path).unwrap();
             let mut enc = crate::storage::SwlogWriter::new(file, path.parent().unwrap());
             for line in lines {
@@ -519,10 +547,18 @@ mod tests {
         let a = dir_clean.join("seg-a.swlog");
         let b = dir_clean.join("seg-b.swlog");
         let c = dir_clean.join("seg-c.swlog");
-        write_lz4(&a, &[&session, &sample]);
+        write_swlog(&a, &[&session, &sample]);
         let b_lines: Vec<&str> = std::iter::repeat_n(sample.as_str(), 500).collect();
-        write_lz4(&b, &b_lines);
-        write_lz4(&c, &[&summary]);
+        {
+            let file = std::fs::File::create(&b).unwrap();
+            let mut enc =
+                crate::storage::SwlogWriter::with_chunk_size(file, b.parent().unwrap(), 1024);
+            for line in &b_lines {
+                writeln!(enc, "{line}").unwrap();
+            }
+            enc.finish().unwrap();
+        }
+        write_swlog(&c, &[&summary]);
 
         for path in [&a, &b, &c] {
             let health = inspect_capture(path).unwrap();
@@ -543,6 +579,11 @@ mod tests {
 
         let dir_trunc = temp.path().join("trunc");
         std::fs::create_dir_all(&dir_trunc).unwrap();
+        std::fs::copy(
+            dir_clean.join(crate::storage::KEY_FILE_NAME),
+            dir_trunc.join(crate::storage::KEY_FILE_NAME),
+        )
+        .unwrap();
         let d = dir_trunc.join("seg-d.swlog");
         let mut bytes = std::fs::read(&b).unwrap();
         bytes.truncate(bytes.len().saturating_sub(16));
@@ -623,12 +664,20 @@ mod tests {
             detail: String::new(),
         })
         .unwrap();
-        let a = temp.path().join("01-clean.jsonl");
+        let write_swlog = |path: &Path, lines: &[&str]| {
+            let file = std::fs::File::create(path).unwrap();
+            let mut enc = crate::storage::SwlogWriter::new(file, path.parent().unwrap());
+            for line in lines {
+                writeln!(enc, "{line}").unwrap();
+            }
+            enc.finish().unwrap();
+        };
+        let a = temp.path().join("01-clean.swlog");
         let b = temp.path().join("02-fake.swlog");
-        let c = temp.path().join("03-clean.jsonl");
-        std::fs::write(&a, format!("{event}\n")).unwrap();
+        let c = temp.path().join("03-clean.swlog");
+        write_swlog(&a, &[&event]);
         std::fs::write(&b, format!("{event}\n")).unwrap();
-        std::fs::write(&c, format!("{event}\n")).unwrap();
+        write_swlog(&c, &[&event]);
 
         let mut buf = Vec::new();
         let damaged = verify_into(
@@ -643,9 +692,9 @@ mod tests {
         .unwrap();
         assert_eq!(damaged, 1);
         let text = String::from_utf8(buf).unwrap();
-        assert!(text.contains("01-clean.jsonl"));
+        assert!(text.contains("01-clean.swlog"));
         assert!(text.contains("02-fake.swlog"));
-        assert!(text.contains("03-clean.jsonl"));
+        assert!(text.contains("03-clean.swlog"));
     }
 
     #[test]
@@ -670,7 +719,7 @@ mod tests {
         })
         .unwrap();
 
-        let write_lz4 = |path: &Path, lines: &[&str]| {
+        let write_swlog = |path: &Path, lines: &[&str]| {
             let file = std::fs::File::create(path).unwrap();
             let mut enc = crate::storage::SwlogWriter::new(file, path.parent().unwrap());
             for line in lines {
@@ -679,9 +728,9 @@ mod tests {
             enc.finish().unwrap();
         };
 
-        write_lz4(&marked, &[&marker_v1, &sample]);
-        write_lz4(&legacy, &[&sample]);
-        write_lz4(&newer, &[&marker_v99, &sample]);
+        write_swlog(&marked, &[&marker_v1, &sample]);
+        write_swlog(&legacy, &[&sample]);
+        write_swlog(&newer, &[&marker_v99, &sample]);
 
         let mut text_out = Vec::new();
         let damaged = verify_into(
@@ -797,7 +846,7 @@ mod tests {
         std::fs::create_dir_all(root.join("incidents")).unwrap();
         std::fs::create_dir_all(root.join("protected")).unwrap();
 
-        let write_lz4 = |path: &Path, records: &[Record]| {
+        let write_swlog = |path: &Path, records: &[Record]| {
             let file = std::fs::File::create(path).unwrap();
             let mut enc = crate::storage::SwlogWriter::new(file, root);
             for r in records {
@@ -809,7 +858,7 @@ mod tests {
         let s1 = root.join("stutter-1.swlog");
         let s2 = root.join("incidents/incident-2.swlog");
         let s3 = root.join("protected/incident-3.swlog");
-        write_lz4(
+        write_swlog(
             &s1,
             &[
                 crate::model::format_marker(),
@@ -819,7 +868,7 @@ mod tests {
                 })),
             ],
         );
-        write_lz4(
+        write_swlog(
             &s2,
             &[
                 crate::model::format_marker(),
@@ -832,7 +881,7 @@ mod tests {
                 }),
             ],
         );
-        write_lz4(
+        write_swlog(
             &s3,
             &[
                 crate::model::format_marker(),

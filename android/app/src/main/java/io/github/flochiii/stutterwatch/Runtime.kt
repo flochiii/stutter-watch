@@ -155,7 +155,28 @@ class PreferenceStore(private val context: Context) {
 
 object NativeCore {
     init { System.loadLibrary("stutter_android") }
+    @Volatile private var logKeyLoaded = false
     @JvmStatic external fun exchange(command: String, payload: String): String
+    @Synchronized
+    private fun ensureLogKey(context: Context) {
+        if (logKeyLoaded) return
+        val appContext = context.applicationContext ?: context
+        val keyHex = LogKeyStore.loadOrCreateHex(appContext)
+        if (keyHex != null) {
+            runCatching {
+                request(
+                    "set_log_key",
+                    JSONObject()
+                        .put("directory", appContext.filesDir.resolve("recordings").absolutePath)
+                        .put("key_hex", keyHex)
+                        .toString(),
+                )
+            }.onFailure { error ->
+                DiagnosticLog.warn("NativeCore", "Could not register Android Keystore key", error)
+            }
+        }
+        logKeyLoaded = true
+    }
     fun request(command: String, payload: String = ""): JSONObject {
         val result = JSONObject(exchange(command, payload))
         if (result.has("error")) throw IOException(result.getString("error"))
@@ -168,11 +189,14 @@ object NativeCore {
             .put("manifest_hex", hex(manifest)).put("signature_hex", hex(signature)).toString())
     }
     fun open(context: Context) {
+        ensureLogKey(context)
         configure(context,"open")
     }
-    fun workbench(context: Context, command: String, payload: JSONObject=JSONObject()): JSONObject =
-        request("workbench",JSONObject().put("directory",context.filesDir.resolve("recordings").absolutePath)
+    fun workbench(context: Context, command: String, payload: JSONObject=JSONObject()): JSONObject {
+        ensureLogKey(context)
+        return request("workbench",JSONObject().put("directory",context.filesDir.resolve("recordings").absolutePath)
             .put("command",command).put("payload",payload).toString())
+    }
     fun configure(context: Context, command: String="configure") {
         val preferences = PreferenceStore(context).read()
         request(command, JSONObject().put("directory", context.filesDir.resolve("recordings").absolutePath)

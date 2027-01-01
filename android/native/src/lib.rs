@@ -11,6 +11,28 @@ static SESSION: OnceLock<Mutex<Option<Session>>> = OnceLock::new();
 static WORKBENCH: OnceLock<Mutex<()>> = OnceLock::new();
 
 fn dispatch(command: &str, input: &str) -> Result<String, String> {
+    if command == "set_log_key" {
+        #[derive(serde::Deserialize)]
+        struct Request {
+            directory: String,
+            key_hex: String,
+        }
+        let request: Request = serde_json::from_str(input).map_err(|error| error.to_string())?;
+        let mut bytes = decode_hex(&request.key_hex)?;
+        if bytes.len() != 32 {
+            bytes.fill(0);
+            return Err("Log key must be 32 bytes".into());
+        }
+        let mut key = [0u8; 32];
+        key.copy_from_slice(&bytes);
+        bytes.fill(0);
+        stutter_watch::storage::set_master_key_override(
+            std::path::Path::new(&request.directory),
+            Some(key),
+        );
+        key.fill(0);
+        return Ok(r#"{"configured":true}"#.into());
+    }
     if command == "verify_release_manifest" {
         #[derive(serde::Deserialize)]
         struct Request {

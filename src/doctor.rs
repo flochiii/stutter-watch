@@ -291,7 +291,7 @@ fn disk_usage(root: &Path) -> Result<(BTreeMap<&'static str, u64>, bool)> {
                     "temporary"
                 } else if category == "other"
                     && name.starts_with("stutter-")
-                    && (name.ends_with(".swlog") || name.ends_with(".jsonl"))
+                    && name.ends_with(".swlog")
                 {
                     "ordinary"
                 } else {

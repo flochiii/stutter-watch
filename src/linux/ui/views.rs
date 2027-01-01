@@ -106,6 +106,40 @@ impl App {
             self.apply();
         }
         ui.add_space(10.0);
+        ui.label(t.get("monitor_charts_heading"));
+        let mut charts_changed = false;
+        egui::Grid::new("monitor_charts")
+            .num_columns(2)
+            .spacing([design::GAP as f32, 6.0])
+            .show(ui, |ui| {
+                for slot in 0..4usize {
+                    let current = self.config.monitor_charts[slot];
+                    egui::ComboBox::from_id_salt(("monitor-chart-slot", slot))
+                        .width(190.0)
+                        .selected_text(t.get(current.label_key()))
+                        .show_ui(ui, |ui| {
+                            for chart_opt in stutter_watch::config::MonitorChart::ALL {
+                                if ui
+                                    .selectable_value(
+                                        &mut self.config.monitor_charts[slot],
+                                        chart_opt,
+                                        t.get(chart_opt.label_key()),
+                                    )
+                                    .changed()
+                                {
+                                    charts_changed = true;
+                                }
+                            }
+                        });
+                    if slot % 2 == 1 {
+                        ui.end_row();
+                    }
+                }
+            });
+        if charts_changed {
+            self.apply();
+        }
+        ui.add_space(10.0);
         ui.horizontal_wrapped(|ui| {
             if ui.button(t.get("logs")).clicked() {
                 let _ = std::process::Command::new("xdg-open")
@@ -313,7 +347,6 @@ impl App {
                 {
                     right.label(t.get(status));
                 }
-                right.add_space(16.0);
                 right.add_space(16.0);
                 right.colored_label(color(design::BLUE), t.get("settings_updates"));
                 right.add_space(6.0);
@@ -757,6 +790,18 @@ impl eframe::App for App {
             }
         }
         let text = Text::new(&self.config.language);
+        let native_ppp = root.ctx().native_pixels_per_point().unwrap_or(1.0).max(0.5);
+        if let Some(inner) = root.ctx().input(|i| i.viewport().inner_rect) {
+            let px_w = (inner.width() * native_ppp).round() as i32;
+            let px_h = (inner.height() * native_ppp).round() as i32;
+            let target_zoom = (design::ui_scale((native_ppp * 96.0).round() as i32, px_w, px_h)
+                as f32
+                / native_ppp)
+                .clamp(0.7, 1.0);
+            if (target_zoom - root.ctx().zoom_factor()).abs() > 0.03 {
+                root.ctx().set_zoom_factor(target_zoom);
+            }
+        }
         if root
             .ctx()
             .input(|i| i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(egui::Key::F11))
@@ -1199,27 +1244,44 @@ impl eframe::App for App {
                     let grid = egui::Grid::new("charts")
                         .spacing([design::CHART_GAP, design::CHART_GAP])
                         .show(ui, |ui| {
-                            let charts = if self.page == 2 && self.mango_view {
-                                vec![
-                                    ("frame_time", vec![(2, "frame_time")]),
-                                    ("fps", vec![(0, "fps")]),
-                                ]
-                            } else {
-                                vec![
-                                    ("graph_cpu", vec![(0, "cpu_total"), (1, "memory")]),
-                                    ("graph_disk", vec![(2, "linux_read"), (3, "linux_write")]),
-                                    (
-                                        "linux_pressure",
-                                        vec![
-                                            (4, "linux_cpu_wait"),
-                                            (5, "linux_memory_stall"),
-                                            (6, "linux_io_stall"),
-                                        ],
-                                    ),
-                                    ("linux_gpu_graph", vec![(7, "gpu"), (8, "linux_vram")]),
-                                ]
-                            };
-                            for (i, (title, series)) in charts.into_iter().enumerate() {
+                            let charts: Vec<(&str, Vec<(usize, &str)>, usize)> =
+                                if self.page == 2 && self.mango_view {
+                                    vec![
+                                        ("frame_time", vec![(2, "frame_time")], 4),
+                                        ("fps", vec![(0, "fps")], 5),
+                                    ]
+                                } else if self.page == 2 {
+                                    vec![
+                                        ("graph_cpu", vec![(0, "cpu_total"), (1, "memory")], 0),
+                                        (
+                                            "graph_disk",
+                                            vec![(2, "linux_read"), (3, "linux_write")],
+                                            1,
+                                        ),
+                                        (
+                                            "linux_pressure",
+                                            vec![
+                                                (4, "linux_cpu_wait"),
+                                                (5, "linux_memory_stall"),
+                                                (6, "linux_io_stall"),
+                                            ],
+                                            2,
+                                        ),
+                                        (
+                                            "linux_gpu_graph",
+                                            vec![(7, "gpu"), (8, "linux_vram")],
+                                            3,
+                                        ),
+                                    ]
+                                } else {
+                                    self.config
+                                        .monitor_charts
+                                        .iter()
+                                        .map(|slot| linux_chart_spec(*slot))
+                                        .collect()
+                                };
+                            for (i, (title, series, chart_group)) in charts.into_iter().enumerate()
+                            {
                                 ui.allocate_ui_with_layout(
                                     Vec2::new(width, height),
                                     egui::Layout::top_down(egui::Align::Min),
@@ -1246,11 +1308,7 @@ impl eframe::App for App {
                                             points,
                                             &series,
                                             &self.shown,
-                                            if self.page == 2 && self.mango_view {
-                                                i + 4
-                                            } else {
-                                                i
-                                            },
+                                            chart_group,
                                             Vec2::new(
                                                 width,
                                                 (height - design::CHART_HEADER as f32).max(60.0),
@@ -1446,5 +1504,26 @@ impl eframe::App for App {
                 }
             });
         root.ctx().request_repaint_after(Duration::from_millis(500));
+    }
+}
+
+fn linux_chart_spec(
+    slot: stutter_watch::config::MonitorChart,
+) -> (&'static str, Vec<(usize, &'static str)>, usize) {
+    use stutter_watch::config::MonitorChart;
+    match slot {
+        MonitorChart::CpuRam => ("graph_cpu", vec![(0, "cpu_total"), (1, "memory")], 0),
+        MonitorChart::DiskLatency => ("graph_disk", vec![(2, "linux_read"), (3, "linux_write")], 1),
+        MonitorChart::DpcIsr => (
+            "linux_pressure",
+            vec![
+                (4, "linux_cpu_wait"),
+                (5, "linux_memory_stall"),
+                (6, "linux_io_stall"),
+            ],
+            2,
+        ),
+        MonitorChart::GpuVram => ("linux_gpu_graph", vec![(7, "gpu"), (8, "linux_vram")], 3),
+        MonitorChart::PresentUi => ("graph_response", Vec::new(), 0),
     }
 }

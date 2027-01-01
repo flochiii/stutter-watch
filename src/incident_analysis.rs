@@ -761,7 +761,7 @@ mod tests {
     #[test]
     fn corrupt_incomplete_capture_warns_before_conclusions_in_every_summary() {
         let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("incident.jsonl");
+        let path = root.path().join("incident.swlog");
         let header = Incident {
             complete: false,
             ..Default::default()
@@ -777,7 +777,10 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         content.push_str("\n{broken record\n");
-        std::fs::write(&path, content).unwrap();
+        let mut writer =
+            crate::storage::SwlogWriter::new(std::fs::File::create(&path).unwrap(), root.path());
+        std::io::Write::write_all(&mut writer, content.as_bytes()).unwrap();
+        writer.finish().unwrap();
         let insight = analyze_incident(&path, &Config::default()).unwrap();
         assert_eq!(insight.malformed_records, 1);
         assert!(!insight.source_loss_unknown);

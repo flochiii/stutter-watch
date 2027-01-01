@@ -773,7 +773,7 @@ mod tests {
     #[test]
     fn report_does_not_export_legacy_private_window_titles() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("incident-private.jsonl");
+        let path = dir.path().join("incident-private.swlog");
         let record = Record::Incident(Incident {
             id: "privacy".into(),
             triggers: vec![Trigger {
@@ -787,7 +787,7 @@ mod tests {
             }],
             ..Default::default()
         });
-        fs::write(&path, serde_json::to_string(&record).unwrap()).unwrap();
+        write_test_swlog_segment(&path, &[record]);
         let mut a = Analysis::default();
         analyze_file(&path, 0, 2000, &Config::default(), &mut a).unwrap();
         let output = render(&a, 0, 2000, "en");
@@ -802,27 +802,20 @@ mod tests {
             reason: "manual_mark".into(),
             foreground: Foreground::default(),
         };
-        let main = directory.path().join("stutter-main.jsonl");
-        fs::write(
-            &main,
-            serde_json::to_string(&Record::Mark(marker.clone())).unwrap() + "\n",
-        )
-        .unwrap();
-        let incident = directory.path().join("incident-one.jsonl");
-        fs::write(
+        let main = directory.path().join("stutter-main.swlog");
+        write_test_swlog_segment(&main, &[Record::Mark(marker.clone())]);
+        let incident = directory.path().join("incident-one.swlog");
+        write_test_swlog_segment(
             &incident,
-            serde_json::to_string(&Record::Incident(Incident {
+            &[Record::Incident(Incident {
                 id: "1".into(),
                 start_ms: 0,
                 end_ms: 1000,
                 complete: true,
                 triggers: vec![marker],
                 ..Default::default()
-            }))
-            .unwrap()
-                + "\n",
-        )
-        .unwrap();
+            })],
+        );
         for paths in [[&main, &incident], [&incident, &main]] {
             let mut analysis = Analysis::default();
             for path in paths {
@@ -839,8 +832,14 @@ mod tests {
     #[test]
     fn parser_handles_truncated_unknown_and_blank_lines() {
         let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("stutter-test.jsonl");
-        fs::write(&path,"\n{\"type\":\"event\",\"ts_ms\":1,\"name\":\"test\",\"detail\":\"ok\"}\n{\"type\":\"future\"}\n{\"type\":").unwrap();
+        let path = tmp.path().join("stutter-test.swlog");
+        {
+            use std::io::Write;
+            let mut enc =
+                crate::storage::SwlogWriter::new(fs::File::create(&path).unwrap(), tmp.path());
+            enc.write_all(b"\n{\"type\":\"event\",\"ts_ms\":1,\"name\":\"test\",\"detail\":\"ok\"}\n{\"type\":\"future\"}\n{\"type\":").unwrap();
+            enc.finish().unwrap();
+        }
         let mut count = 0;
         assert_eq!(read_records(&path, |_| count += 1).unwrap(), 2);
         assert_eq!(count, 1);
@@ -848,7 +847,7 @@ mod tests {
     #[test]
     fn report_filters_trigger_time_counts_manual_and_deduplicates_candidates() {
         let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("incident-test.jsonl");
+        let path = tmp.path().join("incident-test.swlog");
         let foreground = Foreground::default();
         let header = Incident {
             id: "test".into(),
@@ -883,13 +882,7 @@ mod tests {
             Record::Sample(Box::new(s.clone())),
             Record::Sample(Box::new(s)),
         ];
-        fs::write(
-            &path,
-            rows.iter()
-                .map(|r| serde_json::to_string(r).unwrap() + "\n")
-                .collect::<String>(),
-        )
-        .unwrap();
+        write_test_swlog_segment(&path, &rows);
         let mut a = Analysis::default();
         analyze_file(&path, 9000, 11_000, &Config::default(), &mut a).unwrap();
         assert_eq!(a.manual, 1);
@@ -900,7 +893,7 @@ mod tests {
         assert_eq!(excluded.incidents, 0);
     }
 
-    fn write_test_lz4_segment(path: &Path, records: &[Record]) {
+    fn write_test_swlog_segment(path: &Path, records: &[Record]) {
         use std::io::Write;
         let file = fs::File::create(path).unwrap();
         let root = path.parent().unwrap();
@@ -912,7 +905,7 @@ mod tests {
     }
 
     #[test]
-    fn range_selection_prunes_24h_corpus_and_skips_out_of_window_corrupt_lz4() {
+    fn range_selection_prunes_24h_corpus_and_skips_out_of_window_corrupt_swlog() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         let hour = 3_600_000u64;
@@ -922,7 +915,7 @@ mod tests {
             let t0 = base + h * hour;
             let t1 = t0 + hour - 1_000;
             let seg = root.join(format!("stutter-{h:02}.swlog"));
-            write_test_lz4_segment(
+            write_test_swlog_segment(
                 &seg,
                 &[
                     format_marker(),
@@ -947,9 +940,9 @@ mod tests {
         let selected = crate::storage::segments_for_range(root, win_start, win_end).unwrap();
         assert!(!selected.is_empty() && selected.len() <= 3);
 
-        // Add a deliberately invalid LZ4 file outside the window with an accurate index entry.
+        // Add a deliberately invalid .swlog file outside the window with an accurate index entry.
         let corrupt_out = root.join("stutter-corrupt-outside.swlog");
-        fs::write(&corrupt_out, b"not valid lz4 bytes at all").unwrap();
+        fs::write(&corrupt_out, b"not valid swlog bytes at all").unwrap();
         let meta = fs::metadata(&corrupt_out).unwrap();
         let modified_ms = meta
             .modified()
@@ -988,7 +981,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         let seg = root.join("stutter-1.swlog");
-        write_test_lz4_segment(
+        write_test_swlog_segment(
             &seg,
             &[
                 format_marker(),

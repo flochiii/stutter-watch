@@ -25,7 +25,7 @@ class OwnedImportTest {
     @Test fun anUnrecognizedMarkerNeverAuthorizesDeletion() {
         val root = Files.createTempDirectory("owned-import-test").toFile()
         try {
-            val owned = OwnedImport.create(root, "jsonl")
+            val owned = OwnedImport.create(root, "swlog")
             val marker = root.resolve(".${owned.file.name}.sw-import-owner")
             marker.writeText("unknown")
             marker.setLastModified(1)

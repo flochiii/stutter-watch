@@ -5,7 +5,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 #[test]
 fn opens_auto_selects_and_analyzes_recording() {
     let dir = tempfile::tempdir().unwrap();
-    let raw = dir.path().join("continuous-test.jsonl");
+    let raw = dir.path().join("continuous-test.swlog");
     let s1 = Sample {
         ts_ms: 1_700_000_000_000,
         elapsed_ms: 1_000,
@@ -24,15 +24,26 @@ fn opens_auto_selects_and_analyzes_recording() {
         },
         ..Default::default()
     };
-    std::fs::write(
-        &raw,
-        format!(
-            "{}\n{}\n",
-            serde_json::to_string(&Record::Sample(Box::new(s1))).unwrap(),
+    {
+        use std::io::Write;
+        let mut writer = stutter_watch::storage::SwlogWriter::new(
+            std::fs::File::create(&raw).unwrap(),
+            dir.path(),
+        );
+        writeln!(
+            writer,
+            "{}",
+            serde_json::to_string(&Record::Sample(Box::new(s1))).unwrap()
+        )
+        .unwrap();
+        writeln!(
+            writer,
+            "{}",
             serde_json::to_string(&Record::Sample(Box::new(s2))).unwrap()
-        ),
-    )
-    .unwrap();
+        )
+        .unwrap();
+        writer.finish().unwrap();
+    }
 
     let config = Config {
         logs_dir: dir.path().to_path_buf(),
