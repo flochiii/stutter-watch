@@ -107,7 +107,7 @@ impl Hud {
     pub fn update(&mut self, dash: &Dashboard) {
         let cfg = &dash.config.hud;
         let should_show =
-            !dash.paused && (cfg.enabled || (cfg.auto_show_in_game && dash.game_target));
+            !dash.paused && (cfg.enabled || (cfg.auto_show_in_game && dash.game_active));
         if !should_show {
             if self.visible {
                 unsafe {
@@ -157,16 +157,18 @@ impl Hud {
                 Some(&blend),
                 ULW_ALPHA,
             );
-            let _ = SetWindowPos(
-                self.hwnd,
-                Some(HWND_TOPMOST),
-                x,
-                y,
-                w,
-                h,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE,
-            );
-            self.visible = true;
+            if !self.visible {
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    Some(HWND_TOPMOST),
+                    x,
+                    y,
+                    w,
+                    h,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE,
+                );
+                self.visible = true;
+            }
         }
     }
 
