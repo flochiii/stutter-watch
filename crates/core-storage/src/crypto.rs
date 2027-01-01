@@ -163,10 +163,7 @@ fn write_restricted_file(path: &Path, data: &[u8]) -> Result<()> {
 
 #[cfg(windows)]
 fn write_restricted_file(path: &Path, data: &[u8]) -> Result<()> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)?;
+    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
     file.write_all(data)?;
     file.sync_all()?;
     Ok(())
@@ -419,7 +416,10 @@ mod tests {
 
         // Removing key makes the file unreadable.
         let _ = fs::remove_file(tmp.path().join(KEY_FILE_NAME));
-        key_cache().lock().unwrap_or_else(|p| p.into_inner()).clear();
+        key_cache()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
         assert!(decoded_reader(&seg).is_err());
     }
 }

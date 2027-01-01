@@ -552,7 +552,7 @@ impl SessionLibrary {
                 let entry = entry?;
                 let name = entry.file_name().to_string_lossy().into_owned();
                 if !entry.file_type()?.is_file()
-                    || !(name.ends_with(".jsonl") || name.ends_with(".jsonl.lz4"))
+                    || !(name.ends_with(".swlog") || name.ends_with(".jsonl"))
                 {
                     continue;
                 }
@@ -685,7 +685,7 @@ fn parse_continuous_segment(relative: &Path) -> Option<(u64, u32, u64)> {
     }
     let name = relative.file_name()?.to_str()?;
     let stem = name
-        .strip_suffix(".jsonl.lz4")
+        .strip_suffix(".swlog")
         .or_else(|| name.strip_suffix(".jsonl"))?;
     let rest = stem.strip_prefix("stutter-")?;
     let mut parts = rest.split('-');

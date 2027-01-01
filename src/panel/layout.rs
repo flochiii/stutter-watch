@@ -1283,7 +1283,10 @@ pub(super) unsafe fn layout(hwnd: HWND, s: &mut State) {
             placed.insert(613, (margin, ly, left_w, 20));
             ly += 22;
             let preview_h = theme::preview_height(&window_text(s.tray_preview));
-            placed.insert(614, (margin, ly, left_w.min(s.preview_width.max(220)), preview_h));
+            placed.insert(
+                614,
+                (margin, ly, left_w.min(s.preview_width.max(220)), preview_h),
+            );
             ly += preview_h + 12;
             placed.insert(612, (margin, ly, apply_w, 28));
             ly += 38;
@@ -1391,7 +1394,10 @@ pub(super) unsafe fn layout(hwnd: HWND, s: &mut State) {
             for (idx, &mid) in m_ids.iter().enumerate() {
                 let col = (idx as i32) % m_cols;
                 let row = (idx as i32) / m_cols;
-                placed.insert(mid, (right_x + col * (m_col_w + gap), ry + row * 22, m_col_w, 20));
+                placed.insert(
+                    mid,
+                    (right_x + col * (m_col_w + gap), ry + row * 22, m_col_w, 20),
+                );
             }
             let m_rows = (m_ids.len() as i32 + m_cols - 1) / m_cols;
             ry += m_rows * 22 + 8;
@@ -1511,7 +1517,8 @@ pub(super) unsafe fn layout(hwnd: HWND, s: &mut State) {
                 (px, py, pw, ph, false)
             };
 
-            let clipped_out = is_scrolled && (y < viewport_top - 4 || y + h.min(34) > viewport_bottom + 4);
+            let clipped_out =
+                is_scrolled && (y < viewport_top - 4 || y + h.min(34) > viewport_bottom + 4);
             let _ = MoveWindow(
                 c,
                 (x as f64 * k) as i32,
@@ -1521,9 +1528,7 @@ pub(super) unsafe fn layout(hwnd: HWND, s: &mut State) {
                 false,
             );
             let visible = !clipped_out
-                && (page == usize::MAX
-                    || page == s.page
-                    || (page == 4 && matches!(s.page, 0 | 2)))
+                && (page == usize::MAX || page == s.page || (page == 4 && matches!(s.page, 0 | 2)))
                 && !((700..=702).contains(&id) && !banner_visible)
                 && !((400..=409).contains(&id)
                     && ((s.page == 2 && (s.mango_view || id >= 408))
