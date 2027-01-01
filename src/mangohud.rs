@@ -2,14 +2,12 @@
 use crate::model::Record;
 use anyhow::Result;
 use std::{
-    fs::File,
     io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
 };
 
 pub fn header(path: &Path) -> Result<(String, u64)> {
-    let input = File::open(path)?;
-    let mut reader = BufReader::new(lz4_flex::frame::FrameDecoder::new(input));
+    let mut reader = BufReader::new(crate::storage::decoded_reader(path)?);
     let mut line = String::new();
     for _ in 0..2 {
         line.clear();

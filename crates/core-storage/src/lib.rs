@@ -1,8 +1,10 @@
+mod crypto;
 mod index;
 mod rotation;
 #[cfg(test)]
 mod tests;
 
+pub use crypto::{LOG_EXT, SwlogWriter, load_or_create_key, set_master_key_override};
 pub use index::*;
 pub use rotation::*;
 
@@ -12,7 +14,6 @@ use index::{
     relative_index_path, remove_index_entries, system_time_ms, update_incident_ts_bounds,
     update_record_ts_bounds, update_ts_bounds, upsert_index_entries,
 };
-use lz4_flex::frame::{BlockSize, FrameEncoder, FrameInfo};
 use rotation::is_protected;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -160,7 +161,7 @@ impl Storage {
         while lines.peek().is_some() {
             self.serial += 1;
             let path = self.root.join(format!(
-                "stutter-{}-{}-{:06}.jsonl.lz4",
+                "stutter-{}-{}-{:06}.swlog",
                 now_ms(),
                 std::process::id(),
                 self.serial
@@ -170,10 +171,7 @@ impl Storage {
                 .write(true)
                 .create_new(true)
                 .open(&temp)?;
-            let info = FrameInfo::new()
-                .block_size(BlockSize::Max64KB)
-                .content_checksum(true);
-            let mut writer = FrameEncoder::with_frame_info(info, file);
+            let mut writer = SwlogWriter::new(file, &self.root);
             write_record(&mut writer, &format_marker())?;
             let mut raw = 0;
             let mut records = 1usize;
@@ -234,13 +232,10 @@ impl Storage {
         let path = self
             .root
             .join(directory)
-            .join(format!("incident-{}.jsonl.lz4", header.id));
+            .join(format!("incident-{}.swlog", header.id));
         let tmp = path.with_extension("tmp");
         let old_size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-        let info = FrameInfo::new()
-            .block_size(BlockSize::Max64KB)
-            .content_checksum(true);
-        let mut writer = FrameEncoder::with_frame_info(info, BufWriter::new(File::create(&tmp)?));
+        let mut writer = SwlogWriter::new(BufWriter::new(File::create(&tmp)?), &self.root);
         write_record(&mut writer, &format_marker())?;
         write_record(&mut writer, &Record::Incident(header.clone()))?;
         for sample in samples {
@@ -357,12 +352,7 @@ impl Storage {
 }
 
 pub fn decoded_reader(path: &Path) -> Result<Box<dyn Read>> {
-    let file = File::open(path)?;
-    Ok(if path.extension().is_some_and(|e| e == "lz4") {
-        Box::new(lz4_flex::frame::FrameDecoder::new(file))
-    } else {
-        Box::new(file)
-    })
+    crypto::decoded_reader(path)
 }
 
 pub fn incident_header(path: &Path) -> Result<Incident> {

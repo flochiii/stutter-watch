@@ -64,7 +64,7 @@ pub fn import(source: &Path, root: &Path, reserve: u64) -> Result<PathBuf> {
         protected.canonicalize()?.starts_with(&root),
         "Import destination escaped the library"
     );
-    let destination = protected.join(format!("{}-{hash}.jsonl.lz4", format.source()));
+    let destination = protected.join(format!("{}-{hash}.swlog", format.source()));
     if destination.exists() {
         ensure!(
             !fs::symlink_metadata(&destination)?.file_type().is_symlink(),
@@ -111,8 +111,7 @@ pub fn import(source: &Path, root: &Path, reserve: u64) -> Result<PathBuf> {
             .write(true)
             .create_new(true)
             .open(&temporary)?;
-        let info = lz4_flex::frame::FrameInfo::new().content_checksum(true);
-        let mut writer = lz4_flex::frame::FrameEncoder::with_frame_info(info, output);
+        let mut writer = crate::storage::SwlogWriter::new(output, &root);
         let imported_ms = now_ms();
         write_record(&mut writer, &crate::model::format_marker())?;
         write_record(

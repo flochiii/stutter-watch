@@ -304,7 +304,8 @@ fn write_jsonl(path: &Path, lines: &[String]) {
 fn write_lz4(path: &Path, lines: &[String]) {
     use std::io::Write;
     let file = std::fs::File::create(path).unwrap();
-    let mut encoder = lz4_flex::frame::FrameEncoder::new(file);
+    let root = path.parent().unwrap();
+    let mut encoder = crate::storage::SwlogWriter::new(file, root);
     for line in lines {
         writeln!(encoder, "{line}").unwrap();
     }
@@ -328,17 +329,15 @@ fn corrupt_json_in_the_middle_is_skipped() {
 #[test]
 fn truncated_lz4_segment_keeps_preceding_records() {
     let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().join("truncated.jsonl.lz4");
+    let path = temp.path().join("truncated.swlog");
     let rec = serde_json::to_string(&capture(&[10.0])[0]).unwrap();
     let lines: Vec<String> = (0..50).map(|_| rec.clone()).collect();
     write_lz4(&path, &lines);
     let mut bytes = std::fs::read(&path).unwrap();
     bytes.truncate(bytes.len().saturating_sub(16));
     std::fs::write(&path, bytes).unwrap();
-    let result = analyze(&path, &Default::default()).unwrap();
-    assert!(result.frame_count > 0);
-    assert_eq!(result.segments_failed, 1);
-    assert!(result.warnings.iter().any(|w| w.contains("segment")));
+    // AEAD-authenticated .swlog segments reject truncation completely rather than returning partial unauthenticated plaintext.
+    assert!(analyze(&path, &Default::default()).is_err());
 }
 
 #[test]
@@ -354,7 +353,7 @@ fn strict_mode_reports_the_file_and_line() {
             .contains(&corrupt_path.display().to_string())
     );
 
-    let lz4_path = temp.path().join("strict_trunc.jsonl.lz4");
+    let lz4_path = temp.path().join("strict_trunc.swlog");
     let lines: Vec<String> = (0..50).map(|_| rec.clone()).collect();
     write_lz4(&lz4_path, &lines);
     let mut bytes = std::fs::read(&lz4_path).unwrap();

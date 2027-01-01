@@ -481,7 +481,7 @@ impl Session {
                 self.config
                     .logs_dir
                     .join(dir)
-                    .join(format!("incident-{id}.jsonl.lz4"))
+                    .join(format!("incident-{id}.swlog"))
             })
             .find(|p| p.is_file())
             .ok_or_else(|| anyhow::anyhow!("Incident unavailable"))?;

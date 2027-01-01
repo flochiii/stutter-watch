@@ -13,58 +13,6 @@ fn test_config(logs_dir: PathBuf) -> StorageConfig {
     }
 }
 
-#[test]
-fn legacy_compression_verifies_exact_bytes_and_preserves_age_and_protection() {
-    let directory = tempfile::tempdir().unwrap();
-    fs::create_dir(directory.path().join("incidents")).unwrap();
-    let source = directory.path().join("incidents/incident-legacy.jsonl");
-    let record = Record::Incident(Incident {
-        id: "legacy".into(),
-        triggers: vec![Trigger {
-            reason: "manual_mark".into(),
-            ts_ms: 1,
-            foreground: Foreground::default(),
-        }],
-        ..Default::default()
-    });
-    let data = serde_json::to_string(&record).unwrap() + "\n  \n";
-    fs::write(&source, &data).unwrap();
-    File::options()
-        .write(true)
-        .open(&source)
-        .unwrap()
-        .set_modified(SystemTime::now() - Duration::from_secs(10 * 86400))
-        .unwrap();
-    let modified = fs::metadata(&source).unwrap().modified().unwrap();
-    let result = compress_history(directory.path()).unwrap();
-    assert_eq!(result.files, 1);
-    assert!(!source.exists());
-    let target = source.with_extension("jsonl.lz4");
-    let mut restored = String::new();
-    decoded_reader(&target)
-        .unwrap()
-        .read_to_string(&mut restored)
-        .unwrap();
-    assert_eq!(restored, data);
-    assert_eq!(fs::metadata(&target).unwrap().modified().unwrap(), modified);
-    assert!(is_protected(directory.path(), &target));
-    assert_eq!(incident_header(&target).unwrap().id, "legacy");
-    assert_eq!(compress_history(directory.path()).unwrap().files, 0);
-}
-#[test]
-fn compression_never_removes_original_when_existing_archive_does_not_match() {
-    let directory = tempfile::tempdir().unwrap();
-    let source = directory.path().join("stutter-old.jsonl");
-    let target = source.with_extension("jsonl.lz4");
-    fs::write(&source, b"original recording\n").unwrap();
-    fs::write(&target, b"not a valid compressed recording").unwrap();
-    assert!(compress_history(directory.path()).is_err());
-    assert_eq!(fs::read(&source).unwrap(), b"original recording\n");
-    assert_eq!(
-        fs::read(&target).unwrap(),
-        b"not a valid compressed recording"
-    );
-}
 fn records(path: &Path) -> Vec<Record> {
     let mut rows = Vec::new();
     let reader = BufReader::new(decoded_reader(path).unwrap());
@@ -104,7 +52,7 @@ fn samples() -> Vec<Arc<Sample>> {
 fn legacy_manual_dumps_are_also_protected() {
     let temp = tempfile::tempdir().unwrap();
     std::fs::create_dir(temp.path().join("incidents")).unwrap();
-    let path = temp.path().join("incidents/incident-old.jsonl");
+    let path = temp.path().join("incidents/incident-old.swlog");
     let header = Record::Incident(Incident {
         triggers: vec![Trigger {
             ts_ms: 1,
@@ -113,7 +61,9 @@ fn legacy_manual_dumps_are_also_protected() {
         }],
         ..Default::default()
     });
-    fs::write(&path, serde_json::to_string(&header).unwrap() + "\n").unwrap();
+    let mut w = SwlogWriter::new(File::create(&path).unwrap(), temp.path());
+    writeln!(w, "{}", serde_json::to_string(&header).unwrap()).unwrap();
+    w.finish().unwrap();
     File::options()
         .write(true)
         .open(&path)
@@ -247,7 +197,7 @@ fn prepared_storage_does_not_rotate_existing_captures() {
     let temp = tempfile::tempdir().unwrap();
     let mut config = test_config(temp.path().into());
     config.ordinary_budget_bytes = 1;
-    let capture = temp.path().join("stutter-existing.jsonl.lz4");
+    let capture = temp.path().join("stutter-existing.swlog");
     fs::write(&capture, b"existing capture survives prepare").unwrap();
     let modified = fs::metadata(&capture).unwrap().modified().unwrap();
     let prepared = Storage::open_prepared(&config).unwrap();
@@ -287,11 +237,13 @@ fn independent_segments_rotate_and_keep_unrelated_files() {
 #[test]
 fn reads_old_jsonl_and_rotates_old_ordinary_logs() {
     let tmp = tempfile::tempdir().unwrap();
-    let path = tmp.path().join("stutter-old.jsonl");
+    let path = tmp.path().join("stutter-old.swlog");
     let mut old = serde_json::to_value(Record::Sample(Box::default())).unwrap();
     old.as_object_mut().unwrap().remove("sources");
     old.as_object_mut().unwrap().remove("interactive");
-    fs::write(&path, serde_json::to_string(&old).unwrap() + "\n").unwrap();
+    let mut w = SwlogWriter::new(File::create(&path).unwrap(), tmp.path());
+    writeln!(w, "{}", serde_json::to_string(&old).unwrap()).unwrap();
+    w.finish().unwrap();
     assert_eq!(records(&path).len(), 1);
     File::options()
         .write(true)

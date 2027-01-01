@@ -217,7 +217,7 @@ pub fn offline_command(input: &str) -> Result<String> {
         );
         std::fs::create_dir_all(&derived_root)?;
         let destination = derived_root.join(format!(
-            "stutter-{}.jsonl.lz4",
+            "stutter-{}.swlog",
             name.trim_end_matches(".frames.json")
         ));
         ensure!(
@@ -237,12 +237,7 @@ pub fn offline_command(input: &str) -> Result<String> {
         ));
         let (temporary, file) = create_owned_import(&staging_file)?;
         let file = std::io::BufWriter::new(file);
-        let mut writer = lz4_flex::frame::FrameEncoder::with_frame_info(
-            lz4_flex::frame::FrameInfo::new()
-                .block_size(lz4_flex::frame::BlockSize::Max64KB)
-                .content_checksum(true),
-            file,
-        );
+        let mut writer = crate::storage::SwlogWriter::new(file, &root);
         let start = request.payload["start_ms"].as_u64().unwrap_or(0);
         let provenance = Record::Event {
             ts_ms: start,
@@ -349,7 +344,7 @@ mod import_tests {
     fn derived_publication_falls_back_from_denied_hardlinks_without_overwriting() {
         let directory = tempfile::tempdir().unwrap();
         let source = directory.path().join("staged.partial");
-        let destination = directory.path().join("stutter-trace.jsonl.lz4");
+        let destination = directory.path().join("stutter-trace.swlog");
         std::fs::write(&source, b"complete derived capture").unwrap();
         publish_derived_capture_with(&source, &destination, |_, _| {
             Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))

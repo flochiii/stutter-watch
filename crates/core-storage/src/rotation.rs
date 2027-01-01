@@ -1,12 +1,7 @@
-use crate::{
-    incident_header,
-    index::{relative_index_path, system_time_ms, update_compressed_index_entry},
-};
+use crate::incident_header;
 use anyhow::{Result, ensure};
-use lz4_flex::frame::{BlockSize, FrameEncoder, FrameInfo};
 use std::{
-    fs::{self, File, FileTimes, OpenOptions},
-    io::{BufRead, BufReader, BufWriter, Write},
+    fs,
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -31,100 +26,10 @@ pub struct CompressionResult {
     pub compressed_bytes: u64,
 }
 
-/// Offline migration. The caller must hold the recorder's single-instance lock.
-/// Verify every decoded byte and preserve modification times before removing a
-/// source file. Unrecognized files, symlinks, and existing mismatched archives
-/// are never replaced.
-pub fn compress_history(root: &Path) -> Result<CompressionResult> {
-    let mut result = CompressionResult::default();
-    for (path, modified, size) in managed_files(root)? {
-        if path.extension().is_none_or(|e| e != "jsonl") {
-            continue;
-        }
-        let target = path.with_extension("jsonl.lz4");
-        if !target.exists() {
-            let temporary = path.with_extension(format!("jsonl.lz4.{}.tmp", std::process::id()));
-            let file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temporary)?;
-            let info = FrameInfo::new()
-                .block_size(BlockSize::Max64KB)
-                .content_checksum(true);
-            let mut writer = FrameEncoder::with_frame_info(info, BufWriter::new(file));
-            std::io::copy(&mut File::open(&path)?, &mut writer)?;
-            let mut writer = writer.finish()?;
-            writer.flush()?;
-            writer
-                .get_ref()
-                .set_times(FileTimes::new().set_modified(modified))?;
-            writer.get_ref().sync_all()?;
-            drop(writer);
-            ensure_same_bytes(&path, &temporary)?;
-            ensure_unchanged(&path, modified, size)?;
-            fs::rename(&temporary, &target)?;
-        }
-        ensure_same_bytes(&path, &target)?;
-        ensure_unchanged(&path, modified, size)?;
-        let target_meta = fs::metadata(&target)?;
-        let compressed = target_meta.len();
-        let compressed_modified_ms = target_meta.modified().map(system_time_ms).unwrap_or(0);
-        fs::remove_file(&path)?;
-        if let (Some(old_rel), Some(new_rel)) = (
-            relative_index_path(root, &path),
-            relative_index_path(root, &target),
-        ) && let Err(err) = update_compressed_index_entry(
-            root,
-            &old_rel,
-            &new_rel,
-            compressed,
-            compressed_modified_ms,
-        ) {
-            eprintln!("stutter-watch: failed to update compressed segment index: {err:#}");
-        }
-        result.files += 1;
-        result.original_bytes += size;
-        result.compressed_bytes += compressed;
-    }
-    Ok(result)
-}
-
-fn ensure_unchanged(path: &Path, modified: SystemTime, size: u64) -> Result<()> {
-    let current = fs::metadata(path)?;
-    ensure!(
-        current.modified()? == modified && current.len() == size,
-        "Recording changed during compression"
-    );
-    Ok(())
-}
-
-fn ensure_same_bytes(source: &Path, compressed: &Path) -> Result<()> {
-    let mut original = BufReader::new(File::open(source)?);
-    // Temporary archives do not have the final .lz4 extension yet.
-    let mut decoded = BufReader::new(lz4_flex::frame::FrameDecoder::new(File::open(compressed)?));
-    loop {
-        let left = original.fill_buf()?;
-        let right = decoded.fill_buf()?;
-        ensure!(
-            !left.is_empty() || right.is_empty(),
-            "Compressed recording has extra data"
-        );
-        ensure!(
-            !right.is_empty() || left.is_empty(),
-            "Compressed recording is truncated"
-        );
-        if left.is_empty() {
-            break;
-        }
-        let count = left.len().min(right.len());
-        ensure!(
-            left[..count] == right[..count],
-            "Compressed recording does not match original bytes"
-        );
-        original.consume(count);
-        decoded.consume(count);
-    }
-    Ok(())
+/// Legacy offline migration is a no-op now that all new segments are written
+/// directly as encrypted, zstd-compressed `.swlog` files.
+pub fn compress_history(_root: &Path) -> Result<CompressionResult> {
+    Ok(CompressionResult::default())
 }
 
 #[cfg(windows)]
@@ -185,7 +90,7 @@ pub fn managed_files(root: &Path) -> Result<Vec<(PathBuf, SystemTime, u64)>> {
             let name = name.to_string_lossy();
             if entry.file_type()?.is_file()
                 && !meta.file_type().is_symlink()
-                && (name.ends_with(".jsonl") || name.ends_with(".jsonl.lz4"))
+                && name.ends_with(".swlog")
                 && (name.starts_with("stutter-")
                     || name.starts_with("incident-")
                     || ((name.starts_with("mangohud-") || name.starts_with("presentmon-"))

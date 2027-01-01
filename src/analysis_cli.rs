@@ -509,16 +509,16 @@ mod tests {
 
         let write_lz4 = |path: &Path, lines: &[&str]| {
             let file = std::fs::File::create(path).unwrap();
-            let mut enc = lz4_flex::frame::FrameEncoder::new(file);
+            let mut enc = crate::storage::SwlogWriter::new(file, path.parent().unwrap());
             for line in lines {
                 writeln!(enc, "{line}").unwrap();
             }
             enc.finish().unwrap();
         };
 
-        let a = dir_clean.join("seg-a.jsonl.lz4");
-        let b = dir_clean.join("seg-b.jsonl.lz4");
-        let c = dir_clean.join("seg-c.jsonl.lz4");
+        let a = dir_clean.join("seg-a.swlog");
+        let b = dir_clean.join("seg-b.swlog");
+        let c = dir_clean.join("seg-c.swlog");
         write_lz4(&a, &[&session, &sample]);
         let b_lines: Vec<&str> = std::iter::repeat_n(sample.as_str(), 500).collect();
         write_lz4(&b, &b_lines);
@@ -543,7 +543,7 @@ mod tests {
 
         let dir_trunc = temp.path().join("trunc");
         std::fs::create_dir_all(&dir_trunc).unwrap();
-        let d = dir_trunc.join("seg-d.jsonl.lz4");
+        let d = dir_trunc.join("seg-d.swlog");
         let mut bytes = std::fs::read(&b).unwrap();
         bytes.truncate(bytes.len().saturating_sub(16));
         std::fs::write(&d, bytes).unwrap();
@@ -565,7 +565,7 @@ mod tests {
     #[test]
     fn verify_reports_undecodable_capture_as_damaged() {
         let temp = tempfile::tempdir().unwrap();
-        let fake = temp.path().join("fake.jsonl.lz4");
+        let fake = temp.path().join("fake.swlog");
         std::fs::write(
             &fake,
             "{\"type\":\"event\",\"ts_ms\":1,\"name\":\"a\",\"detail\":\"b\"}\n",
@@ -593,7 +593,7 @@ mod tests {
     #[test]
     fn verify_reports_empty_capture_as_damaged() {
         let temp = tempfile::tempdir().unwrap();
-        let empty = temp.path().join("empty.jsonl.lz4");
+        let empty = temp.path().join("empty.swlog");
         std::fs::write(&empty, b"").unwrap();
         let health = inspect_capture(&empty).unwrap();
         assert!(health.empty);
@@ -624,7 +624,7 @@ mod tests {
         })
         .unwrap();
         let a = temp.path().join("01-clean.jsonl");
-        let b = temp.path().join("02-fake.jsonl.lz4");
+        let b = temp.path().join("02-fake.swlog");
         let c = temp.path().join("03-clean.jsonl");
         std::fs::write(&a, format!("{event}\n")).unwrap();
         std::fs::write(&b, format!("{event}\n")).unwrap();
@@ -644,14 +644,14 @@ mod tests {
         assert_eq!(damaged, 1);
         let text = String::from_utf8(buf).unwrap();
         assert!(text.contains("01-clean.jsonl"));
-        assert!(text.contains("02-fake.jsonl.lz4"));
+        assert!(text.contains("02-fake.swlog"));
         assert!(text.contains("03-clean.jsonl"));
     }
 
     #[test]
     fn inspect_capture_errors_on_missing_file() {
         let temp = tempfile::tempdir().unwrap();
-        let missing = temp.path().join("does-not-exist.jsonl.lz4");
+        let missing = temp.path().join("does-not-exist.swlog");
         assert!(inspect_capture(&missing).is_err());
     }
 
@@ -659,9 +659,9 @@ mod tests {
     fn verify_reports_format_for_marked_legacy_and_newer_captures() {
         let dir = tempfile::tempdir().unwrap();
         let sample = serde_json::to_string(&Record::Sample(Box::default())).unwrap();
-        let marked = dir.path().join("marked.jsonl.lz4");
-        let legacy = dir.path().join("legacy.jsonl.lz4");
-        let newer = dir.path().join("newer.jsonl.lz4");
+        let marked = dir.path().join("marked.swlog");
+        let legacy = dir.path().join("legacy.swlog");
+        let newer = dir.path().join("newer.swlog");
 
         let marker_v1 = serde_json::to_string(&crate::model::format_marker()).unwrap();
         let marker_v99 = serde_json::to_string(&Record::Format {
@@ -672,7 +672,7 @@ mod tests {
 
         let write_lz4 = |path: &Path, lines: &[&str]| {
             let file = std::fs::File::create(path).unwrap();
-            let mut enc = lz4_flex::frame::FrameEncoder::new(file);
+            let mut enc = crate::storage::SwlogWriter::new(file, path.parent().unwrap());
             for line in lines {
                 writeln!(enc, "{line}").unwrap();
             }
@@ -723,7 +723,7 @@ mod tests {
     #[test]
     fn verify_reports_header_complete_for_format_marked_incident() {
         let dir = tempfile::tempdir().unwrap();
-        let incident_path = dir.path().join("incident.jsonl.lz4");
+        let incident_path = dir.path().join("incident.swlog");
 
         let marker = serde_json::to_string(&crate::model::format_marker()).unwrap();
         let header = serde_json::to_string(&Record::Incident(Incident {
@@ -741,7 +741,7 @@ mod tests {
         .unwrap();
 
         let file = std::fs::File::create(&incident_path).unwrap();
-        let mut enc = lz4_flex::frame::FrameEncoder::new(file);
+        let mut enc = crate::storage::SwlogWriter::new(file, dir.path());
         for line in [&marker, &header, &sample] {
             writeln!(enc, "{line}").unwrap();
         }
@@ -799,16 +799,16 @@ mod tests {
 
         let write_lz4 = |path: &Path, records: &[Record]| {
             let file = std::fs::File::create(path).unwrap();
-            let mut enc = lz4_flex::frame::FrameEncoder::new(file);
+            let mut enc = crate::storage::SwlogWriter::new(file, root);
             for r in records {
                 writeln!(enc, "{}", serde_json::to_string(r).unwrap()).unwrap();
             }
             enc.finish().unwrap();
         };
 
-        let s1 = root.join("stutter-1.jsonl.lz4");
-        let s2 = root.join("incidents/incident-2.jsonl.lz4");
-        let s3 = root.join("protected/incident-3.jsonl.lz4");
+        let s1 = root.join("stutter-1.swlog");
+        let s2 = root.join("incidents/incident-2.swlog");
+        let s3 = root.join("protected/incident-3.swlog");
         write_lz4(
             &s1,
             &[

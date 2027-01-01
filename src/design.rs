@@ -24,10 +24,27 @@ pub const CHART_HEADER: i32 = 58;
 pub const LIVE_TOP: i32 = 76;
 pub const BODY_SIZE: i32 = 14;
 pub const SMALL_SIZE: i32 = 10;
+pub const DEFAULT_WIDTH: i32 = 960;
+pub const DEFAULT_HEIGHT: i32 = 680;
+pub const MIN_WIDTH: i32 = 640;
+pub const MIN_HEIGHT: i32 = 460;
 pub const FOOTER_SPACE: f32 = 54.0;
 pub const LATIN_FONT: &[u8] = include_bytes!("../assets/fonts/NotoSans-Regular.ttf");
 pub const CJK_SC_FONT: &[u8] = include_bytes!("../assets/fonts/ui-cjk-sc.otf");
 pub const CJK_JP_FONT: &[u8] = include_bytes!("../assets/fonts/ui-cjk-jp.otf");
+
+/// Compute a responsive UI scale factor from display DPI and window size.
+/// Shrinks fonts, padding, and control heights proportionally (~15–22% more compact
+/// than the legacy 1.0x layout) so the whole interface scales together without clipping.
+pub fn ui_scale(dpi: i32, client_width_px: i32, client_height_px: i32) -> f64 {
+    let dpi_k = dpi.max(96) as f64 / 96.0;
+    let lw = (client_width_px.max(320) as f64) / dpi_k;
+    let lh = (client_height_px.max(240) as f64) / dpi_k;
+    let w_k = (lw / 1080.0).clamp(0.76, 1.0);
+    let h_k = (lh / 740.0).clamp(0.76, 1.0);
+    let adapt = (w_k.min(h_k) * 0.88).clamp(0.72, 0.90);
+    (dpi_k * adapt).max(0.7)
+}
 
 pub fn action_width(text_width: f32, minimum: f32) -> f32 {
     (text_width + 24.0).ceil().max(minimum)

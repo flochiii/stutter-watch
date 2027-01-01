@@ -106,6 +106,46 @@ impl App {
             self.apply();
         }
         ui.add_space(10.0);
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(t.get("logs")).clicked() {
+                let _ = std::process::Command::new("xdg-open")
+                    .arg(&self.config.logs_dir)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn();
+            }
+            if ui.button(t.get("report")).clicked() {
+                let path = self.path.clone();
+                let errors = self.error.clone();
+                std::thread::spawn(move || {
+                    if let Err(e) = open_report(&path) {
+                        *errors.lock().unwrap_or_else(|p| p.into_inner()) = e.to_string();
+                    }
+                });
+            }
+            if ui.button(t.get("export_log_report")).clicked() {
+                let dest = self.config.logs_dir.join(format!(
+                    "stutter-watch-report-{}.log",
+                    stutter_watch::model::now_ms()
+                ));
+                match stutter_watch::diag_log::export_bundle(
+                    &dest,
+                    &self.config.logs_dir,
+                    "Linux desktop",
+                ) {
+                    Ok(()) => {
+                        self.diag_feedback =
+                            Some(format!("{}: {}", t.get("saved_png"), dest.display()));
+                    }
+                    Err(e) => self.diag_feedback = Some(e.to_string()),
+                }
+            }
+        });
+        if let Some(msg) = &self.diag_feedback {
+            ui.colored_label(color(design::GREEN), msg);
+        }
+        ui.add_space(10.0);
         egui::CollapsingHeader::new(t.get("source_status"))
             .default_open(true)
             .show(ui, |ui| {
@@ -272,46 +312,6 @@ impl App {
                     && let Some(status) = s.integrations.get("tray")
                 {
                     right.label(t.get(status));
-                }
-                right.add_space(6.0);
-                right.horizontal(|ui| {
-                    if ui.button(t.get("logs")).clicked() {
-                        let _ = std::process::Command::new("xdg-open")
-                            .arg(&self.config.logs_dir)
-                            .stdin(std::process::Stdio::null())
-                            .stdout(std::process::Stdio::null())
-                            .stderr(std::process::Stdio::null())
-                            .spawn();
-                    }
-                    if ui.button(t.get("report")).clicked() {
-                        let path = self.path.clone();
-                        let errors = self.error.clone();
-                        std::thread::spawn(move || {
-                            if let Err(e) = open_report(&path) {
-                                *errors.lock().unwrap_or_else(|p| p.into_inner()) = e.to_string();
-                            }
-                        });
-                    }
-                    if ui.button(t.get("export_log_report")).clicked() {
-                        let dest = self.config.logs_dir.join(format!(
-                            "stutter-watch-report-{}.log",
-                            stutter_watch::model::now_ms()
-                        ));
-                        match stutter_watch::diag_log::export_bundle(
-                            &dest,
-                            &self.config.logs_dir,
-                            "Linux desktop",
-                        ) {
-                            Ok(()) => {
-                                self.diag_feedback =
-                                    Some(format!("{}: {}", t.get("saved_png"), dest.display()));
-                            }
-                            Err(e) => self.diag_feedback = Some(e.to_string()),
-                        }
-                    }
-                });
-                if let Some(msg) = &self.diag_feedback {
-                    right.colored_label(color(design::GREEN), msg);
                 }
                 right.add_space(16.0);
                 right.add_space(16.0);

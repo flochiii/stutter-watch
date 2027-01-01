@@ -1,21 +1,27 @@
 [package]
 name = "core-storage"
-version = "0.8.5"
+version = "0.8.6"
 edition = "2024"
 license = "GPL-3.0-only"
 
 [dependencies]
 anyhow = "1"
-core-model = { path = "../core-model", version = "0.8.5" }
-lz4_flex = { version = "0.14", default-features = false, features = ["std", "frame"] }
+chacha20poly1305 = { version = "0.10", features = ["std"] }
+core-model = { path = "../core-model", version = "0.8.6" }
+rand_core = { version = "0.6", features = ["getrandom"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
+zstd = { version = "0.14", default-features = false }
 
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Win32_Storage_FileSystem"] }
+windows = { version = "0.62", features = [
+  "Win32_Foundation",
+  "Win32_Security_Cryptography",
+  "Win32_Storage_FileSystem",
+] }
 
 [dev-dependencies]
 tempfile = "3"

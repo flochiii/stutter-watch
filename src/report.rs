@@ -903,7 +903,8 @@ mod tests {
     fn write_test_lz4_segment(path: &Path, records: &[Record]) {
         use std::io::Write;
         let file = fs::File::create(path).unwrap();
-        let mut enc = lz4_flex::frame::FrameEncoder::new(file);
+        let root = path.parent().unwrap();
+        let mut enc = crate::storage::SwlogWriter::new(file, root);
         for record in records {
             writeln!(enc, "{}", serde_json::to_string(record).unwrap()).unwrap();
         }
@@ -920,7 +921,7 @@ mod tests {
         for h in 0..24u64 {
             let t0 = base + h * hour;
             let t1 = t0 + hour - 1_000;
-            let seg = root.join(format!("stutter-{h:02}.jsonl.lz4"));
+            let seg = root.join(format!("stutter-{h:02}.swlog"));
             write_test_lz4_segment(
                 &seg,
                 &[
@@ -947,7 +948,7 @@ mod tests {
         assert!(!selected.is_empty() && selected.len() <= 3);
 
         // Add a deliberately invalid LZ4 file outside the window with an accurate index entry.
-        let corrupt_out = root.join("stutter-corrupt-outside.jsonl.lz4");
+        let corrupt_out = root.join("stutter-corrupt-outside.swlog");
         fs::write(&corrupt_out, b"not valid lz4 bytes at all").unwrap();
         let meta = fs::metadata(&corrupt_out).unwrap();
         let modified_ms = meta
@@ -957,7 +958,7 @@ mod tests {
             .unwrap()
             .as_millis() as u64;
         let corrupt_entry = crate::storage::SegmentIndexEntry {
-            path: "stutter-corrupt-outside.jsonl.lz4".into(),
+            path: "stutter-corrupt-outside.swlog".into(),
             first_ts: Some(base),
             last_ts: Some(base + 1_000),
             records: 1,
@@ -986,7 +987,7 @@ mod tests {
     fn generate_range_falls_back_safely_when_index_missing_corrupt_or_stale() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        let seg = root.join("stutter-1.jsonl.lz4");
+        let seg = root.join("stutter-1.swlog");
         write_test_lz4_segment(
             &seg,
             &[
@@ -1015,7 +1016,7 @@ mod tests {
         // 2. Completely corrupt index.jsonl + stale entry for a deleted file -> fallback still works.
         fs::write(
             root.join("index.jsonl"),
-            "not json at all\n{\"path\":\"deleted.jsonl.lz4\",\"first_ts\":45000,\"last_ts\":55000,\"records\":1,\"compressed_bytes\":10,\"protected\":false,\"modified_ms\":1}\n",
+            "not json at all\n{\"path\":\"deleted.swlog\",\"first_ts\":45000,\"last_ts\":55000,\"records\":1,\"compressed_bytes\":10,\"protected\":false,\"modified_ms\":1}\n",
         )
         .unwrap();
         assert_eq!(

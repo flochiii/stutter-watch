@@ -62,8 +62,8 @@ fn run_with_visibility(path: &Path, show_panel: bool) -> Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_visible(show_panel)
-            .with_inner_size([940.0, 660.0])
-            .with_min_inner_size([780.0, 540.0])
+            .with_inner_size([design::DEFAULT_WIDTH as f32, design::DEFAULT_HEIGHT as f32])
+            .with_min_inner_size([design::MIN_WIDTH as f32, design::MIN_HEIGHT as f32])
             .with_app_id("io.github.flochiii.StutterWatch")
             .with_icon(egui::IconData {
                 rgba,
@@ -94,6 +94,9 @@ fn run_with_visibility(path: &Path, show_panel: bool) -> Result<()> {
                 widget.corner_radius = egui::CornerRadius::same(1);
             }
             cc.egui_ctx.set_visuals(visuals);
+            cc.egui_ctx.set_zoom_factor(
+                design::ui_scale(96, design::DEFAULT_WIDTH, design::DEFAULT_HEIGHT) as f32,
+            );
             cc.egui_ctx.style_mut_of(egui::Theme::Dark, |style| {
                 style.spacing.item_spacing = Vec2::splat(design::GAP as f32);
                 style.spacing.button_padding = Vec2::new(12.0, 6.0);

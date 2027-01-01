@@ -6,9 +6,9 @@ use std::{
 };
 
 pub use core_storage::{
-    CompressionResult, SegmentIndexEntry, StorageConfig, Usage, compress_history, decoded_reader,
-    free_bytes, incident_header, managed_files, rebuild_segment_index_with, segments_for_range,
-    summarize,
+    CompressionResult, LOG_EXT, SegmentIndexEntry, StorageConfig, SwlogWriter, Usage,
+    compress_history, decoded_reader, free_bytes, incident_header, managed_files,
+    rebuild_segment_index_with, segments_for_range, set_master_key_override, summarize,
 };
 
 pub struct Storage(pub core_storage::Storage);

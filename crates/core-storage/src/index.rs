@@ -203,27 +203,6 @@ pub(crate) fn remove_index_entries(root: &Path, removed_paths: &[String]) -> Res
     Ok(())
 }
 
-pub(crate) fn update_compressed_index_entry(
-    root: &Path,
-    old_rel: &str,
-    new_rel: &str,
-    compressed_bytes: u64,
-    modified_ms: u64,
-) -> Result<()> {
-    if !index_path(root).exists() {
-        return Ok(());
-    }
-    let mut map = read_segment_index_map(root);
-    if let Some(mut entry) = map.remove(old_rel) {
-        entry.path = new_rel.to_string();
-        entry.compressed_bytes = compressed_bytes;
-        entry.modified_ms = modified_ms;
-        map.insert(entry.path.clone(), entry);
-        write_segment_index(root, map.values())?;
-    }
-    Ok(())
-}
-
 /// Rebuilds `index.jsonl` from all managed capture files in `logs_dir`.
 pub fn rebuild_segment_index_with(
     logs_dir: &Path,

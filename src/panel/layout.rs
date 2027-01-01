@@ -496,7 +496,7 @@ pub(super) unsafe fn setup(hwnd: HWND, s: &mut State) {
             labels.get("logs"),
             622,
             WS_TABSTOP,
-            3,
+            1,
         );
         control(
             hwnd,
@@ -505,7 +505,7 @@ pub(super) unsafe fn setup(hwnd: HWND, s: &mut State) {
             labels.get("report"),
             623,
             WS_TABSTOP,
-            3,
+            1,
         );
         control(
             hwnd,
@@ -514,7 +514,7 @@ pub(super) unsafe fn setup(hwnd: HWND, s: &mut State) {
             labels.get("export_log_report"),
             657,
             WS_TABSTOP,
-            3,
+            1,
         );
         control(
             hwnd,
@@ -547,7 +547,7 @@ pub(super) unsafe fn setup(hwnd: HWND, s: &mut State) {
             labels.get("monitor_charts_heading"),
             680,
             WINDOW_STYLE(0),
-            3,
+            1,
         );
         for slot in 0..4usize {
             let combo = control(
@@ -557,7 +557,7 @@ pub(super) unsafe fn setup(hwnd: HWND, s: &mut State) {
                 "",
                 681 + slot,
                 WINDOW_STYLE(CBS_DROPDOWNLIST as u32) | WS_TABSTOP | WS_VSCROLL,
-                3,
+                1,
             );
             for chart in crate::config::MonitorChart::ALL {
                 let label = wide(labels.get(chart.label_key()));
@@ -1059,8 +1059,9 @@ pub(super) unsafe fn update_fonts(s: &mut State) {
         .clone();
     let old = s.font;
     let small = s.small_font;
-    s.font = s.fonts.font(crate::design::BODY_SIZE, s.dpi, &language);
-    s.small_font = s.fonts.font(crate::design::SMALL_SIZE, s.dpi, &language);
+    let font_dpi = (s.ui_k * 96.0).round().max(68.0) as i32;
+    s.font = s.fonts.font(crate::design::BODY_SIZE, font_dpi, &language);
+    s.small_font = s.fonts.font(crate::design::SMALL_SIZE, font_dpi, &language);
     for (control, _) in &s.controls {
         unsafe {
             send(*control, WM_SETFONT, WPARAM(s.font.0 as usize), LPARAM(0));
@@ -1075,375 +1076,469 @@ pub(super) unsafe fn layout(hwnd: HWND, s: &mut State) {
     unsafe {
         let mut r = RECT::default();
         let _ = GetClientRect(hwnd, &mut r);
-        let k = s.dpi as f64 / 96.0;
-        let width = (r.right as f64 / k) as i32;
-        let height = (r.bottom as f64 / k) as i32;
-        let mut nav_widths = [crate::design::NAV_WIDTH; 4];
-        let mut action_widths = crate::design::ACTION_MIN_WIDTHS.map(|w| w as i32);
-        let mut incident_action_widths = [180, 120, 120];
-        let mut label_widths = [108, 64, 110, 74];
-        if !s.controls.is_empty() {
+        let k = crate::design::ui_scale(s.dpi, r.right, r.bottom);
+        if (k - s.ui_k).abs() > 0.03 {
+            s.ui_k = k;
+            update_fonts(s);
+        }
+        let width = ((r.right as f64 / k).round() as i32).max(400);
+        let height = ((r.bottom as f64 / k).round() as i32).max(300);
+        let margin = crate::design::MARGIN;
+        let gap = crate::design::GAP;
+        let b = banner_offset(s);
+        let banner_visible = s.updater.banner_visible();
+        let top_bar_bottom = margin + crate::design::NAV_HEIGHT + gap;
+        let viewport_top = top_bar_bottom + b + 4;
+        let footer_y = height - 34;
+        let viewport_bottom = footer_y - 6;
+        let viewport_h = (viewport_bottom - viewport_top).max(120);
+
+        let measure_text = |ctrl_id: usize, pad: i32| -> i32 {
+            let txt = s
+                .controls
+                .iter()
+                .find(|(c, _)| GetDlgCtrlID(*c) as usize == ctrl_id)
+                .map(|(c, _)| window_text(*c))
+                .unwrap_or_default();
+            if txt.is_empty() {
+                return pad;
+            }
+            let wide_txt: Vec<u16> = txt.encode_utf16().collect();
             let dc = GetDC(Some(hwnd));
             let old = SelectObject(dc, HGDIOBJ(s.font.0));
-            for (i, w) in nav_widths.iter_mut().enumerate() {
-                if let Some((button, _)) = s
-                    .controls
-                    .iter()
-                    .find(|(c, _)| GetDlgCtrlID(*c) == 10 + i as i32)
-                {
-                    let text: Vec<_> = window_text(*button).encode_utf16().collect();
-                    let mut size = SIZE::default();
-                    let _ = GetTextExtentPoint32W(dc, &text, &mut size);
-                    *w = crate::design::action_width(
-                        size.cx as f32 / k as f32,
-                        crate::design::NAV_WIDTH as f32,
-                    ) as i32;
-                }
-            }
-            for (i, w) in action_widths.iter_mut().enumerate() {
-                if let Some((button, _)) = s
-                    .controls
-                    .iter()
-                    .find(|(c, _)| GetDlgCtrlID(*c) == 20 + i as i32)
-                {
-                    let text: Vec<_> = window_text(*button).encode_utf16().collect();
-                    let mut size = SIZE::default();
-                    let _ = GetTextExtentPoint32W(dc, &text, &mut size);
-                    *w = crate::design::action_width(
-                        size.cx as f32 / k as f32,
-                        crate::design::ACTION_MIN_WIDTHS[i],
-                    ) as i32;
-                }
-            }
-            for (i, w) in incident_action_widths.iter_mut().enumerate() {
-                if let Some((button, _)) = s
-                    .controls
-                    .iter()
-                    .find(|(c, _)| GetDlgCtrlID(*c) == 301 + i as i32)
-                {
-                    let text: Vec<_> = window_text(*button).encode_utf16().collect();
-                    let mut size = SIZE::default();
-                    let _ = GetTextExtentPoint32W(dc, &text, &mut size);
-                    *w = crate::design::action_width(size.cx as f32 / k as f32, 112.0) as i32;
-                }
-            }
-            for (i, id) in [46, 47, 42, 43].into_iter().enumerate() {
-                if let Some((label, _)) = s.controls.iter().find(|(c, _)| GetDlgCtrlID(*c) == id) {
-                    let text: Vec<_> = window_text(*label).encode_utf16().collect();
-                    let mut size = SIZE::default();
-                    let _ = GetTextExtentPoint32W(dc, &text, &mut size);
-                    label_widths[i] = (size.cx as f64 / k).ceil() as i32 + 2;
-                }
-            }
+            let mut sz = SIZE::default();
+            let _ = GetTextExtentPoint32W(dc, &wide_txt, &mut sz);
             SelectObject(dc, old);
             ReleaseDC(Some(hwnd), dc);
+            ((sz.cx as f64 / k).ceil() as i32) + pad
+        };
+
+        // 1. Dynamic header bar: shrink widths/gaps if needed so nav and actions never collide.
+        let mut nav_widths = [crate::design::NAV_WIDTH; 4];
+        for (i, w) in nav_widths.iter_mut().enumerate() {
+            *w = measure_text(10 + i, 24).max(76);
         }
-        let mut nav_x = [crate::design::MARGIN; 4];
+        let mut action_widths = [102, 102, 70];
+        for (i, w) in action_widths.iter_mut().enumerate() {
+            *w = measure_text(20 + i, 22).max(62);
+        }
+        let total_header =
+            nav_widths.iter().sum::<i32>() + action_widths.iter().sum::<i32>() + gap * 6;
+        let avail_header = (width - 2 * margin).max(320);
+        if total_header > avail_header {
+            let scale = (avail_header - gap * 6).max(200) as f64
+                / (nav_widths.iter().sum::<i32>() + action_widths.iter().sum::<i32>()).max(1)
+                    as f64;
+            for w in nav_widths.iter_mut() {
+                *w = ((*w as f64) * scale).floor().max(54.0) as i32;
+            }
+            for w in action_widths.iter_mut() {
+                *w = ((*w as f64) * scale).floor().max(48.0) as i32;
+            }
+        }
+        let mut nav_x = [margin; 4];
         for i in 1..4 {
-            nav_x[i] = nav_x[i - 1] + nav_widths[i - 1] + crate::design::GAP;
+            nav_x[i] = nav_x[i - 1] + nav_widths[i - 1] + gap;
         }
         let mut action_x = [0; 3];
-        let mut right = width - crate::design::MARGIN;
+        let mut right = width - margin;
         for i in (0..3).rev() {
             right -= action_widths[i];
             action_x[i] = right;
-            right -= crate::design::GAP;
+            right -= gap;
         }
-        let mode_x = crate::design::MARGIN + label_widths[0] + crate::design::GAP;
-        let settings_x = 468;
-        let language_x = settings_x + label_widths[1] + crate::design::GAP;
-        let budget_x = crate::design::MARGIN + label_widths[2] + crate::design::GAP;
-        let retention_label_x = budget_x + 60 + 14;
-        let retention_x = retention_label_x + label_widths[3] + crate::design::GAP;
-        let b = banner_offset(s);
-        let banner_visible = s.updater.banner_visible();
-        let apply_w = {
-            let mut w = 90;
-            if let Some((btn, _)) = s.controls.iter().find(|(c, _)| GetDlgCtrlID(*c) == 204) {
-                let dc = GetDC(Some(hwnd));
-                let old = SelectObject(dc, HGDIOBJ(s.font.0));
-                let text: Vec<_> = window_text(*btn).encode_utf16().collect();
-                let mut size = SIZE::default();
-                let _ = GetTextExtentPoint32W(dc, &text, &mut size);
-                w = crate::design::action_width(size.cx as f32 / k as f32, 90.0) as i32;
-                SelectObject(dc, old);
-                ReleaseDC(Some(hwnd), dc);
+
+        // Measure reusable widths for Data/Incidents/Settings.
+        let incident_action_widths = [
+            measure_text(301, 24).max(110),
+            measure_text(302, 24).max(100),
+            measure_text(303, 24).max(100),
+        ];
+        let label_widths = [
+            measure_text(46, 6).max(80),
+            measure_text(47, 6).max(52),
+            measure_text(42, 6).max(80),
+            measure_text(43, 6).max(60),
+        ];
+        let apply_w = measure_text(204, 28).max(96);
+
+        // Precompute flow-based rects in a map for Data (page 1) and Settings (page 3).
+        let mut placed: std::collections::HashMap<usize, (i32, i32, i32, i32)> =
+            std::collections::HashMap::new();
+        let inner_w = (width - 2 * margin).max(320);
+        let two_col = inner_w >= 680;
+        let col_gap = 20;
+        let mut max_content_y = viewport_top;
+
+        if s.page == 1 {
+            // === DATA TAB (page 1): Sources, History, Monitor Charts, Logs & Reports ===
+            let mut y = viewport_top + 6;
+            placed.insert(40, (margin, y, inner_w, 22));
+            y += 28;
+            let src_cols = if two_col { 2 } else { 1 };
+            let src_col_w = if src_cols == 2 {
+                (inner_w - col_gap) / 2
+            } else {
+                inner_w
+            };
+            let rows_per_col = if src_cols == 2 { 7 } else { 14 };
+            for i in 0..14usize {
+                let col = i / rows_per_col;
+                let row = i % rows_per_col;
+                let x = margin + col as i32 * (src_col_w + col_gap);
+                let ry = y + row as i32 * 26;
+                placed.insert(100 + i, (x, ry, (src_col_w - 28).max(140), 22));
+                placed.insert(500 + i, (x + src_col_w - 22, ry + 2, 20, 20));
             }
-            w
+            y += rows_per_col as i32 * 26 + 14;
+
+            // History mode row
+            let mode_w = 210.min((inner_w - label_widths[0] - gap).max(130));
+            placed.insert(46, (margin, y + 4, label_widths[0], 22));
+            placed.insert(200, (margin + label_widths[0] + gap, y, mode_w, 120));
+            y += 34;
+
+            // Budget & retention row (wraps if narrow)
+            let bx = margin + label_widths[2] + gap;
+            placed.insert(42, (margin, y + 4, label_widths[2], 22));
+            placed.insert(201, (bx, y, 64, 26));
+            let rx_label = bx + 78;
+            if rx_label + label_widths[3] + gap + 64 <= width - margin {
+                placed.insert(43, (rx_label, y + 4, label_widths[3], 22));
+                placed.insert(202, (rx_label + label_widths[3] + gap, y, 64, 26));
+                y += 34;
+            } else {
+                y += 32;
+                placed.insert(43, (margin, y + 4, label_widths[3], 22));
+                placed.insert(202, (margin + label_widths[3] + gap, y, 64, 26));
+                y += 34;
+            }
+
+            // Apply & Details buttons
+            let details_w = measure_text(205, 24).max(140);
+            placed.insert(204, (margin, y, apply_w, 28));
+            placed.insert(205, (margin + apply_w + gap, y, details_w, 28));
+            y += 42;
+
+            // Monitor charts (moved from Settings -> Data!)
+            placed.insert(680, (margin, y, inner_w, 22));
+            y += 26;
+            let slot_cols = if two_col { 2 } else { 1 };
+            let slot_w = if slot_cols == 2 {
+                ((inner_w - gap) / 2).min(260)
+            } else {
+                inner_w.min(320)
+            };
+            for slot in 0..4usize {
+                let col = (slot % slot_cols) as i32;
+                let row = (slot / slot_cols) as i32;
+                placed.insert(
+                    681 + slot,
+                    (margin + col * (slot_w + gap), y + row * 32, slot_w, 160),
+                );
+            }
+            y += (4 / slot_cols) as i32 * 32 + 16;
+
+            // Log & report buttons (moved from Settings -> Data!)
+            let mut bx_btn = margin;
+            let btn_ids = [(622, 136), (623, 150), (657, 164)];
+            for &(bid, min_w) in &btn_ids {
+                let bw = measure_text(bid, 24).max(min_w).min(inner_w);
+                if bx_btn > margin && bx_btn + bw > width - margin {
+                    bx_btn = margin;
+                    y += 34;
+                }
+                placed.insert(bid, (bx_btn, y, bw, 28));
+                bx_btn += bw + gap;
+            }
+            y += 42;
+            max_content_y = y;
+        } else if s.page == 3 {
+            // === SETTINGS TAB (page 3): Decluttered, proportional 2-column -> 1-column ===
+            let left_w = if two_col {
+                (inner_w * 38 / 100).max(240).min(380)
+            } else {
+                inner_w
+            };
+            let right_x = if two_col {
+                margin + left_w + col_gap
+            } else {
+                margin
+            };
+            let right_w = if two_col {
+                (width - margin - right_x).max(260)
+            } else {
+                inner_w
+            };
+
+            // Left column: Tray tooltip display & preview
+            let mut ly = viewport_top + 6;
+            placed.insert(610, (margin, ly, left_w, 22));
+            ly += 26;
+            for i in 0..7usize {
+                placed.insert(600 + i, (margin, ly, left_w, 22));
+                ly += 24;
+            }
+            ly += 8;
+            placed.insert(613, (margin, ly, left_w, 20));
+            ly += 22;
+            let preview_h = theme::preview_height(&window_text(s.tray_preview));
+            placed.insert(614, (margin, ly, left_w.min(s.preview_width.max(220)), preview_h));
+            ly += preview_h + 12;
+            placed.insert(612, (margin, ly, apply_w, 28));
+            ly += 38;
+
+            // Right column (or below left when narrow): General, Updates, FPS HUD, AI Access
+            let mut ry = if two_col { viewport_top + 6 } else { ly + 8 };
+            placed.insert(620, (right_x, ry, right_w, 20));
+            ry += 24;
+            let lang_w = (right_w - label_widths[1] - gap).clamp(120, 220);
+            placed.insert(47, (right_x, ry + 4, label_widths[1], 22));
+            placed.insert(203, (right_x + label_widths[1] + gap, ry, lang_w, 200));
+            ry += 32;
+            placed.insert(621, (right_x, ry, right_w, 22));
+            ry += 30;
+
+            // Updates section
+            placed.insert(624, (right_x, ry, right_w, 20));
+            ry += 24;
+            placed.insert(625, (right_x, ry, right_w, 22));
+            ry += 26;
+            let check_w = measure_text(626, 24).max(130).min(right_w);
+            placed.insert(626, (right_x, ry, check_w, 28));
+            if right_x + check_w + gap + 120 <= right_x + right_w {
+                placed.insert(
+                    627,
+                    (
+                        right_x + check_w + gap,
+                        ry + 5,
+                        (right_w - check_w - gap).max(100),
+                        20,
+                    ),
+                );
+                ry += 36;
+            } else {
+                ry += 32;
+                placed.insert(627, (right_x, ry, right_w, 20));
+                ry += 26;
+            }
+
+            // FPS HUD section
+            placed.insert(630, (right_x, ry, right_w, 20));
+            ry += 24;
+            let hud_pair_w = (right_w - gap) / 2;
+            placed.insert(631, (right_x, ry, hud_pair_w, 22));
+            placed.insert(632, (right_x + hud_pair_w + gap, ry, hud_pair_w, 22));
+            ry += 24;
+            placed.insert(634, (right_x, ry, hud_pair_w, 22));
+            placed.insert(653, (right_x + hud_pair_w + gap, ry, hud_pair_w, 22));
+            ry += 28;
+
+            let combo_w = ((right_w - 2 * gap) / 3).max(90);
+            placed.insert(635, (right_x, ry, combo_w, 160));
+            placed.insert(636, (right_x + combo_w + gap, ry, combo_w, 160));
+            placed.insert(652, (right_x + 2 * (combo_w + gap), ry, combo_w, 160));
+            ry += 32;
+
+            // Sliders: guaranteed non-overlapping label | trackbar | edit box(es)
+            let lbl_w = (right_w * 34 / 100).clamp(115, 160);
+            let edit_w = 50;
+            // Opacity slider
+            placed.insert(639, (right_x, ry + 3, lbl_w, 20));
+            placed.insert(
+                638,
+                (
+                    right_x + lbl_w + gap,
+                    ry,
+                    (right_w - lbl_w - gap).max(90),
+                    24,
+                ),
+            );
+            ry += 28;
+            // Graph width slider + edit box
+            placed.insert(649, (right_x, ry + 3, lbl_w, 20));
+            placed.insert(
+                647,
+                (
+                    right_x + lbl_w + gap,
+                    ry,
+                    (right_w - lbl_w - 2 * gap - edit_w).max(70),
+                    24,
+                ),
+            );
+            placed.insert(648, (right_x + right_w - edit_w, ry, edit_w, 24));
+            ry += 28;
+            // Scale slider + margin X/Y edit boxes
+            placed.insert(651, (right_x, ry + 3, lbl_w, 20));
+            let two_edits = 2 * edit_w + gap;
+            placed.insert(
+                650,
+                (
+                    right_x + lbl_w + gap,
+                    ry,
+                    (right_w - lbl_w - 2 * gap - two_edits).max(60),
+                    24,
+                ),
+            );
+            placed.insert(654, (right_x + right_w - two_edits, ry, edit_w, 24));
+            placed.insert(655, (right_x + right_w - edit_w, ry, edit_w, 24));
+            ry += 30;
+
+            // HUD metric checkboxes (dynamic 3 or 2 columns)
+            let m_ids = [640, 641, 642, 643, 644, 645, 646, 660, 661, 662, 663];
+            let m_cols = if right_w >= 410 { 3 } else { 2 };
+            let m_col_w = (right_w - (m_cols - 1) * gap) / m_cols;
+            for (idx, &mid) in m_ids.iter().enumerate() {
+                let col = (idx as i32) % m_cols;
+                let row = (idx as i32) / m_cols;
+                placed.insert(mid, (right_x + col * (m_col_w + gap), ry + row * 22, m_col_w, 20));
+            }
+            let m_rows = (m_ids.len() as i32 + m_cols - 1) / m_cols;
+            ry += m_rows * 22 + 8;
+
+            // Graph nodes button
+            let node_w = measure_text(656, 26).max(160).min(right_w);
+            placed.insert(656, (right_x, ry, node_w, 28));
+            ry += 38;
+
+            // AI Access (MCP) section with wrapping
+            placed.insert(670, (right_x, ry, right_w, 20));
+            ry += 24;
+            let w671 = measure_text(671, 24).min((right_w - 24).max(140));
+            placed.insert(671, (right_x, ry, w671, 22));
+            placed.insert(679, (right_x + w671 + 4, ry + 2, 18, 18));
+            ry += 26;
+            let mut tx = right_x;
+            for (cid, tip_id) in [(672, 675), (673, 676), (674, 677)] {
+                let cw = measure_text(cid, 24).min((right_w - 24).max(100));
+                let gw = cw + 22;
+                if tx > right_x && tx + gw > right_x + right_w {
+                    tx = right_x;
+                    ry += 24;
+                }
+                placed.insert(cid, (tx, ry, cw, 22));
+                placed.insert(tip_id, (tx + cw + 2, ry + 2, 18, 18));
+                tx += gw + 10;
+            }
+            ry += 28;
+            placed.insert(678, (right_x, ry, right_w, 38));
+            ry += 48;
+            max_content_y = ly.max(ry);
+        }
+
+        // Update Win32 vertical scrollbar for Data & Settings tabs.
+        let scrollable = matches!(s.page, 1 | 3);
+        let content_h = (max_content_y - viewport_top).max(0);
+        let max_scroll = if scrollable {
+            (content_h - viewport_h).max(0)
+        } else {
+            0
         };
+        s.content_height = max_scroll;
+        s.scroll_y = s.scroll_y.clamp(0, max_scroll);
+        let si = SCROLLINFO {
+            cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
+            fMask: SIF_RANGE | SIF_PAGE | SIF_POS,
+            nMin: 0,
+            nMax: if scrollable && max_scroll > 0 {
+                content_h.max(1)
+            } else {
+                0
+            },
+            nPage: viewport_h.max(1) as u32,
+            nPos: s.scroll_y,
+            ..Default::default()
+        };
+        let _ = SetScrollInfo(hwnd, SB_VERT, &si, true);
+        let _ = ShowScrollBar(hwnd, SB_VERT, scrollable && max_scroll > 0);
+
+        let scroll = if scrollable { s.scroll_y } else { 0 };
         for &(c, page) in &s.controls {
             let id = GetDlgCtrlID(c) as usize;
             if (10..=13).contains(&id) {
                 theme::set_active(c, id - 10 == s.page);
             }
-            let (x, y, w, h) = match id {
-                10..=13 => (
-                    nav_x[id - 10],
-                    crate::design::MARGIN,
-                    nav_widths[id - 10],
-                    crate::design::NAV_HEIGHT,
-                ),
-                20..=22 => (
-                    action_x[id - 20],
-                    crate::design::MARGIN,
-                    action_widths[id - 20],
-                    crate::design::NAV_HEIGHT,
-                ),
-                31 => (18, height - 38, width - 36, 24),
-                700 => (18, 74, (width - 296).max(160), 24),
-                701 => (width - 266, 70, 126, 30),
-                702 => (width - 132, 70, 114, 30),
-                40 => (18, 76 + b, width - 36, 24),
-                100..=113 => {
-                    let i = id - 100;
-                    (
-                        18 + (i / 7) as i32 * 210,
-                        104 + b + (i % 7) as i32 * 30,
-                        if i < 7 { 170 } else { 195 },
-                        26,
-                    )
-                }
-                500..=513 => {
-                    let i = id - 500;
-                    (
-                        if i < 7 { 196 } else { 431 },
-                        104 + b + (i % 7) as i32 * 30,
-                        24,
-                        26,
-                    )
-                }
-                46 => (18, 368 + b, label_widths[0], 22),
-                47 => (settings_x, 108 + b, label_widths[1], 24),
-                200 => (mode_x, 364 + b, 230, 100),
-                42 => (18, 402 + b, label_widths[2], 22),
-                201 => (budget_x, 398 + b, 60, 30),
-                43 => (retention_label_x, 402 + b, label_widths[3], 22),
-                202 => (retention_x, 398 + b, 60, 30),
-                203 => (language_x, 104 + b, 170, 202),
-                204 => (18, 444 + b, apply_w.max(115), 30),
-                205 => (18, 486 + b, 180, 28),
-                44 => (18, 500 + b, width - 36, (height - 586 - b).max(35)),
-                45 => (18, 242 + b, width - 36, 102),
-                301 => (18, 72 + b, incident_action_widths[0], 30),
-                302 => (
-                    18 + incident_action_widths[0] + crate::design::GAP,
-                    72 + b,
-                    incident_action_widths[1],
-                    30,
-                ),
-                303 => (
-                    18 + incident_action_widths[0]
-                        + crate::design::GAP
-                        + incident_action_widths[1]
-                        + crate::design::GAP,
-                    72 + b,
-                    incident_action_widths[2],
-                    30,
-                ),
-                304 => {
-                    let left = 18
-                        + incident_action_widths[0]
-                        + crate::design::GAP
-                        + incident_action_widths[1]
-                        + crate::design::GAP
-                        + incident_action_widths[2]
-                        + 14;
-                    (left, 76 + b, (width - 18 - left).max(80), 24)
-                }
-                305 => (width - 230, 72 + b, 212, 30),
-                300 => (18, 112 + b, width - 36, 120),
-                610 => (18, 76 + b, 420, 24),
-                600..=606 => {
-                    let i = id - 600;
-                    (18, 106 + b + i as i32 * 28, 420, 24)
-                }
-                613 => (18, 314 + b, 420, 20),
-                614 => (
-                    18,
-                    336 + b,
-                    420.min(s.preview_width),
-                    theme::preview_height(&window_text(c)),
-                ),
-                612 => (
-                    18,
-                    350 + b + theme::preview_height(&window_text(s.tray_preview)),
-                    apply_w.max(115),
-                    30,
-                ),
-                620 => (settings_x, 76 + b, (width - settings_x - 18).max(200), 22),
-                621 => (settings_x, 148 + b, (width - settings_x - 18).max(200), 26),
-                622 => (settings_x, 184 + b, 155, 30),
-                623 => (settings_x + 165, 184 + b, 185, 30),
-                657 => (
-                    settings_x + 360,
-                    184 + b,
-                    (width - settings_x - 378).max(165),
-                    30,
-                ),
-                624 => (settings_x, 224 + b, (width - settings_x - 18).max(200), 22),
-                625 => (settings_x, 250 + b, (width - settings_x - 18).max(200), 26),
-                626 => (settings_x, 282 + b, 175, 30),
-                627 => (
-                    settings_x + 185,
-                    286 + b,
-                    (width - settings_x - 203).max(160),
-                    22,
-                ),
-                630 => (settings_x, 314 + b, (width - settings_x - 18).max(200), 20),
-                631 => (settings_x, 336 + b, 185, 20),
-                632 => (
-                    settings_x + 190,
-                    336 + b,
-                    (width - settings_x - 208).max(150),
-                    20,
-                ),
-                634 => (settings_x, 358 + b, 185, 20),
-                653 => (
-                    settings_x + 190,
-                    358 + b,
-                    (width - settings_x - 208).max(150),
-                    20,
-                ),
-                635 => (settings_x, 382 + b, 138, 160),
-                636 => (settings_x + 144, 382 + b, 138, 160),
-                652 => (
-                    settings_x + 288,
-                    382 + b,
-                    (width - settings_x - 306).max(130),
-                    160,
-                ),
-                639 => (settings_x, 412 + b, 145, 22),
-                638 => (
-                    settings_x + 150,
-                    410 + b,
-                    (width - settings_x - 168).max(160),
-                    24,
-                ),
-                649 => (settings_x, 438 + b, 145, 22),
-                647 => (
-                    settings_x + 150,
-                    436 + b,
-                    (width - settings_x - 230).max(120),
-                    24,
-                ),
-                648 => (width - 74, 436 + b, 56, 24),
-                651 => (settings_x, 464 + b, 145, 22),
-                650 => (
-                    settings_x + 150,
-                    462 + b,
-                    (width - settings_x - 280).max(120),
-                    24,
-                ),
-                654 => (width - 124, 462 + b, 48, 24),
-                655 => (width - 68, 462 + b, 48, 24),
-                640..=646 => {
-                    let i = (id - 640) as i32;
-                    let col = i % 3;
-                    let row = i / 3;
-                    (settings_x + col * 155, 492 + b + row * 21, 150, 20)
-                }
-                660..=663 => {
-                    let i = (id - 660 + 7) as i32;
-                    let col = i % 3;
-                    let row = i / 3;
-                    (settings_x + col * 155, 492 + b + row * 21, 150, 20)
-                }
-                656 => (settings_x, 580 + b, 230, 28),
-                670 => (settings_x, 616 + b, (width - settings_x - 18).max(200), 20),
-                671..=679 => {
-                    let measure_ctrl = |ctrl_id: i32| -> i32 {
-                        let txt = s
-                            .controls
-                            .iter()
-                            .find(|(ch, _)| GetDlgCtrlID(*ch) == ctrl_id)
-                            .map(|(ch, _)| window_text(*ch))
-                            .unwrap_or_default();
-                        let wide_txt: Vec<u16> = txt.encode_utf16().collect();
-                        let dc = GetDC(None);
-                        let prev = SelectObject(dc, HGDIOBJ(s.font.0));
-                        let mut sz = SIZE::default();
-                        let _ = GetTextExtentPoint32W(dc, &wide_txt, &mut sz);
-                        SelectObject(dc, prev);
-                        ReleaseDC(None, dc);
-                        (sz.cx * 96 / s.dpi.max(1)) + 26
-                    };
-                    let right_edge = (width - 18).max(settings_x + 220);
-                    let max_w = right_edge - settings_x;
-                    let w671 = measure_ctrl(671).min((max_w - 24).max(160));
-                    let tiers: [(i32, i32); 3] = [(672, 675), (673, 676), (674, 677)];
-                    let mut tx = settings_x;
-                    let mut ty = 662 + b;
-                    let mut placements = [(0i32, 0i32, 0i32, 0i32); 6];
-                    for (idx, &(cid, _)) in tiers.iter().enumerate() {
-                        let cw = measure_ctrl(cid).min((max_w - 24).max(100));
-                        let group_w = cw + 22;
-                        if tx > settings_x && tx + group_w > right_edge {
-                            tx = settings_x;
-                            ty += 24;
-                        }
-                        placements[idx * 2] = (tx, ty, cw, 22);
-                        placements[idx * 2 + 1] = (tx + cw + 2, ty + 2, 18, 18);
-                        tx += group_w + 10;
+            let (x, y, w, h, is_scrolled) = if let Some(&(px, py, pw, ph)) = placed.get(&id) {
+                (px, py - scroll, pw, ph, true)
+            } else {
+                let (px, py, pw, ph) = match id {
+                    10..=13 => (
+                        nav_x[id - 10],
+                        margin,
+                        nav_widths[id - 10],
+                        crate::design::NAV_HEIGHT,
+                    ),
+                    20..=22 => (
+                        action_x[id - 20],
+                        margin,
+                        action_widths[id - 20],
+                        crate::design::NAV_HEIGHT,
+                    ),
+                    31 => (margin, footer_y, inner_w, 24),
+                    700 => (margin, top_bar_bottom + 6, (inner_w - 260).max(120), 24),
+                    701 => (width - margin - 246, top_bar_bottom + 2, 124, 28),
+                    702 => (width - margin - 114, top_bar_bottom + 2, 114, 28),
+                    44 => (margin, 500 + b, inner_w, (height - 586 - b).max(35)),
+                    45 => (margin, 242 + b, inner_w, 102),
+                    301 => (margin, 72 + b, incident_action_widths[0], 30),
+                    302 => (
+                        margin + incident_action_widths[0] + gap,
+                        72 + b,
+                        incident_action_widths[1],
+                        30,
+                    ),
+                    303 => (
+                        margin + incident_action_widths[0] + gap + incident_action_widths[1] + gap,
+                        72 + b,
+                        incident_action_widths[2],
+                        30,
+                    ),
+                    304 => {
+                        let left = margin
+                            + incident_action_widths[0]
+                            + gap
+                            + incident_action_widths[1]
+                            + gap
+                            + incident_action_widths[2]
+                            + 14;
+                        (left, 76 + b, (width - margin - left).max(80), 24)
                     }
-                    match id {
-                        671 => (settings_x, 638 + b, w671, 22),
-                        679 => (settings_x + w671 + 4, 640 + b, 18, 18),
-                        672 => placements[0],
-                        675 => placements[1],
-                        673 => placements[2],
-                        676 => placements[3],
-                        674 => placements[4],
-                        677 => placements[5],
-                        _ => (settings_x, ty + 26, max_w.max(200), 40),
-                    }
-                }
-                680 => (
-                    18,
-                    398 + b + theme::preview_height(&window_text(s.tray_preview)),
-                    420,
-                    20,
-                ),
-                681..=684 => {
-                    let slot = (id - 681) as i32;
-                    let col = slot % 2;
-                    let row = slot / 2;
-                    let base_y = 422 + b + theme::preview_height(&window_text(s.tray_preview));
-                    (18 + col * 204, base_y + row * 34, 196, 180)
-                }
-                400..=409 => legend_geometry(s, id - 400, width, height),
-                _ => (0, 0, 0, 0),
+                    305 => (width - margin - 212, 72 + b, 212, 30),
+                    300 => (margin, 112 + b, inner_w, 120),
+                    400..=409 => legend_geometry(s, id - 400, width, height),
+                    _ => (0, 0, 0, 0),
+                };
+                (px, py, pw, ph, false)
             };
+
+            let clipped_out = is_scrolled && (y < viewport_top - 4 || y + h.min(34) > viewport_bottom + 4);
             let _ = MoveWindow(
                 c,
                 (x as f64 * k) as i32,
                 (y as f64 * k) as i32,
                 (w as f64 * k) as i32,
                 (h as f64 * k) as i32,
-                true,
+                false,
             );
-            let _ = ShowWindow(
-                c,
-                if (page == usize::MAX || page == s.page || (page == 4 && matches!(s.page, 0 | 2)))
-                    && !((700..=702).contains(&id) && !banner_visible)
-                    && !((400..=409).contains(&id)
-                        && ((s.page == 2 && (s.mango_view || id >= 408))
-                            || (s.page == 0
-                                && !s
-                                    .shared
-                                    .lock()
-                                    .unwrap_or_else(|p| p.into_inner())
-                                    .config
-                                    .monitor_charts
-                                    .iter()
-                                    .any(|c| c.series().contains(&(id - 400))))))
-                    && !(s.page == 2 && id == 304 && s.copied_until.is_none())
-                    && !(s.page == 2 && s.card_preview.is_some() && page != usize::MAX)
-                {
-                    SW_SHOW
-                } else {
-                    SW_HIDE
-                },
-            );
+            let visible = !clipped_out
+                && (page == usize::MAX
+                    || page == s.page
+                    || (page == 4 && matches!(s.page, 0 | 2)))
+                && !((700..=702).contains(&id) && !banner_visible)
+                && !((400..=409).contains(&id)
+                    && ((s.page == 2 && (s.mango_view || id >= 408))
+                        || (s.page == 0
+                            && !s
+                                .shared
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .config
+                                .monitor_charts
+                                .iter()
+                                .any(|c| c.series().contains(&(id - 400))))))
+                && !(s.page == 2 && id == 304 && s.copied_until.is_none())
+                && !(s.page == 2 && s.card_preview.is_some() && page != usize::MAX);
+            let _ = ShowWindow(c, if visible { SW_SHOW } else { SW_HIDE });
         }
         let _ = RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE | RDW_ALLCHILDREN);
     }

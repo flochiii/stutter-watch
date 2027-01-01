@@ -171,6 +171,9 @@ pub(super) struct State {
     pub(super) dpi: i32,
     pub(super) last_incident_refresh: std::time::Instant,
     pub(super) shown: [bool; 10],
+    pub(super) scroll_y: i32,
+    pub(super) content_height: i32,
+    pub(super) ui_k: f64,
     pub(super) surface: Option<Surface>,
     pub(super) theme: Theme,
     pub(super) details_window: HWND,
@@ -269,6 +272,9 @@ pub fn open(shared: Arc<Mutex<Dashboard>>, sender: SyncSender<Command>) -> Resul
             dpi: 96,
             last_incident_refresh: std::time::Instant::now(),
             shown: [true; 10],
+            scroll_y: 0,
+            content_height: 0,
+            ui_k: 0.85,
             surface: None,
             theme: Theme::new(),
             details_window: HWND::default(),
@@ -295,8 +301,8 @@ pub fn open(shared: Arc<Mutex<Dashboard>>, sender: SyncSender<Command>) -> Resul
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            960,
-            680,
+            crate::design::DEFAULT_WIDTH,
+            crate::design::DEFAULT_HEIGHT,
             None,
             None,
             Some(instance),
@@ -323,8 +329,8 @@ pub fn open(shared: Arc<Mutex<Dashboard>>, sender: SyncSender<Command>) -> Resul
         .as_bool()
         {
             let k = (*raw).dpi as f64 / 96.0;
-            let width = (1120.0 * k) as i32;
-            let height = (800.0 * k) as i32;
+            let width = (crate::design::DEFAULT_WIDTH as f64 * k) as i32;
+            let height = (crate::design::DEFAULT_HEIGHT as f64 * k) as i32;
             let _ = SetWindowPos(
                 hwnd,
                 None,
@@ -418,9 +424,54 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                 WM_GETMINMAXINFO => {
                     let info = &mut *(lp.0 as *mut MINMAXINFO);
                     info.ptMinTrackSize = POINT {
-                        x: 780 * s.dpi / 96,
-                        y: 560 * s.dpi / 96,
+                        x: crate::design::MIN_WIDTH * s.dpi / 96,
+                        y: crate::design::MIN_HEIGHT * s.dpi / 96,
                     };
+                    return LRESULT(0);
+                }
+                WM_VSCROLL => {
+                    if matches!(s.page, 1 | 3) {
+                        let mut si = SCROLLINFO {
+                            cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
+                            fMask: SIF_ALL,
+                            ..Default::default()
+                        };
+                        if GetScrollInfo(hwnd, SB_VERT, &mut si).is_ok() {
+                            let old = si.nPos;
+                            let code = (wp.0 & 0xffff) as u32;
+                            let max_pos = (si.nMax - si.nPage as i32 + 1).max(0);
+                            let next = match code {
+                                x if x == SB_LINEUP.0 as u32 => old - 28,
+                                x if x == SB_LINEDOWN.0 as u32 => old + 28,
+                                x if x == SB_PAGEUP.0 as u32 => old - si.nPage as i32,
+                                x if x == SB_PAGEDOWN.0 as u32 => old + si.nPage as i32,
+                                x if x == SB_THUMBTRACK.0 as u32
+                                    || x == SB_THUMBPOSITION.0 as u32 =>
+                                {
+                                    si.nTrackPos
+                                }
+                                _ => old,
+                            }
+                            .clamp(0, max_pos);
+                            if next != old {
+                                s.scroll_y = next;
+                                layout(hwnd, s);
+                            }
+                        }
+                    }
+                    return LRESULT(0);
+                }
+                WM_MOUSEWHEEL => {
+                    if matches!(s.page, 1 | 3) {
+                        let delta = ((wp.0 >> 16) as i16) as i32;
+                        let step = -delta * 48 / 120;
+                        let max_scroll = (s.content_height).max(0);
+                        let next = (s.scroll_y + step).clamp(0, max_scroll);
+                        if next != s.scroll_y {
+                            s.scroll_y = next;
+                            layout(hwnd, s);
+                        }
+                    }
                     return LRESULT(0);
                 }
                 WM_DPICHANGED => {
@@ -581,6 +632,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                         }
                         10..=13 => {
                             s.page = (wp.0 & 0xffff) - 10;
+                            s.scroll_y = 0;
                             if s.page == 2 {
                                 load_incidents(s);
                             }
