@@ -20,7 +20,11 @@ def main():
     sdk = Path(os.environ.get("ANDROID_HOME") or os.environ["ANDROID_SDK_ROOT"])
     ndk = sdk / "ndk/28.2.13676358"
     host = "windows-x86_64" if os.name == "nt" else "linux-x86_64"
-    clang = ndk / "toolchains/llvm/prebuilt" / host / "bin" / ("clang.exe" if os.name == "nt" else "clang")
+    bin_dir = ndk / "toolchains/llvm/prebuilt" / host / "bin"
+    ext = ".exe" if os.name == "nt" else ""
+    clang = bin_dir / f"clang{ext}"
+    ar = bin_dir / f"llvm-ar{ext}"
+    ranlib = bin_dir / f"llvm-ranlib{ext}"
     if not clang.is_file():
         parser.error("Install Android NDK 28.2.13676358")
     for abi in args.abis.split(","):
@@ -30,10 +34,15 @@ def main():
         subprocess.run(["rustup", "target", "add", target], check=True)
         env = os.environ.copy()
         key = target.upper().replace("-", "_")
+        cc_key = target.replace("-", "_")
         env.pop("RUSTFLAGS", None)
         env.pop("CARGO_ENCODED_RUSTFLAGS", None)
         env[f"CARGO_TARGET_{key}_LINKER"] = str(clang)
         env[f"CARGO_TARGET_{key}_RUSTFLAGS"] = f"-C link-arg=--target={triple} -C link-arg=-Wl,-z,max-page-size=16384"
+        env[f"CC_{cc_key}"] = str(clang)
+        env[f"CFLAGS_{cc_key}"] = f"--target={triple}"
+        env[f"AR_{cc_key}"] = str(ar)
+        env[f"RANLIB_{cc_key}"] = str(ranlib)
         subprocess.run(["cargo", "build", "--locked", "--release", "-p", "stutter-watch-android", "--target", target], cwd=ROOT, env=env, check=True)
         dest = ROOT / "android/app/build/generated/jniLibs" / abi
         dest.mkdir(parents=True, exist_ok=True)
