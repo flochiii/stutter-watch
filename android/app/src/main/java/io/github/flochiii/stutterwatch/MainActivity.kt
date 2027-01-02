@@ -481,7 +481,14 @@ class MainActivity : ComponentActivity() {
                                 Slider(
                                     value = prefs.uiScalePct.toFloat(),
                                     onValueChange = { save(prefs.copy(uiScalePct = it.toInt().coerceIn(75, 150))) },
-                                    valueRange = 75f..150f
+                                    valueRange = 75f..150f,
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = Blue,
+                                        activeTrackColor = Blue,
+                                        inactiveTrackColor = Line,
+                                        activeTickColor = Color.Transparent,
+                                        inactiveTickColor = Color.Transparent
+                                    )
                                 )
                                 Section(tr["energy"])
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -565,19 +572,40 @@ class MainActivity : ComponentActivity() {
                                     Slider(
                                         value = prefs.overlayOpacity.toFloat(),
                                         onValueChange = { save(prefs.copy(overlayOpacity = it.toInt().coerceIn(0, 100))) },
-                                        valueRange = 0f..100f
+                                        valueRange = 0f..100f,
+                                        colors = SliderDefaults.colors(
+                                            thumbColor = Blue,
+                                            activeTrackColor = Blue,
+                                            inactiveTrackColor = Line,
+                                            activeTickColor = Color.Transparent,
+                                            inactiveTickColor = Color.Transparent
+                                        )
                                     )
                                     Text("${tr["hud_graph_width"]}: ${prefs.overlayGraphWidthDp} dp", fontSize = 13.sp, color = Ink)
                                     Slider(
                                         value = prefs.overlayGraphWidthDp.toFloat(),
                                         onValueChange = { save(prefs.copy(overlayGraphWidthDp = it.toInt().coerceIn(120, 360))) },
-                                        valueRange = 120f..360f
+                                        valueRange = 120f..360f,
+                                        colors = SliderDefaults.colors(
+                                            thumbColor = Blue,
+                                            activeTrackColor = Blue,
+                                            inactiveTrackColor = Line,
+                                            activeTickColor = Color.Transparent,
+                                            inactiveTickColor = Color.Transparent
+                                        )
                                     )
                                     Text("${tr["hud_scale"]}: ${prefs.overlayScalePct}%", fontSize = 13.sp, color = Ink)
                                     Slider(
                                         value = prefs.overlayScalePct.toFloat(),
                                         onValueChange = { save(prefs.copy(overlayScalePct = it.toInt().coerceIn(75, 160))) },
-                                        valueRange = 75f..160f
+                                        valueRange = 75f..160f,
+                                        colors = SliderDefaults.colors(
+                                            thumbColor = Blue,
+                                            activeTrackColor = Blue,
+                                            inactiveTrackColor = Line,
+                                            activeTickColor = Color.Transparent,
+                                            inactiveTickColor = Color.Transparent
+                                        )
                                     )
                                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         val accents = listOf("rtss_orange" to "RTSS Orange", "severity" to "Severity", "cyan" to "Cyan", "green" to "Green", "white" to "White")

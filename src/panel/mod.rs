@@ -620,11 +620,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                         };
                         match cid {
                             638 => {
-                                if let Some(lbl) = control_by_id(s, 639) {
-                                    set_text(
-                                        lbl,
-                                        &format!("{}: {}%", s.text.get("hud_opacity"), opacity),
-                                    );
+                                if let Some(ed) = control_by_id(s, 683) {
+                                    s.syncing_hud = true;
+                                    set_text(ed, &opacity.to_string());
+                                    s.syncing_hud = false;
                                 }
                             }
                             647 => {
@@ -643,11 +642,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                                 }
                             }
                             680 => {
-                                if let Some(lbl) = control_by_id(s, 681) {
-                                    set_text(
-                                        lbl,
-                                        &format!("{}: {}%", s.text.get("ui_scale"), ui_scale),
-                                    );
+                                if let Some(ed) = control_by_id(s, 682) {
+                                    s.syncing_hud = true;
+                                    set_text(ed, &ui_scale.to_string());
+                                    s.syncing_hud = false;
                                 }
                             }
                             _ => {}
@@ -948,6 +946,44 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                                 send(s.mcp_destructive_check, BM_GETCHECK, WPARAM(0), LPARAM(0)).0
                                     == 1;
                             submit_config(hwnd, s, before, cfg);
+                        }
+                        682 | 683 => {
+                            if s.syncing_hud || (wp.0 >> 16) as u32 != EN_CHANGE {
+                                return LRESULT(0);
+                            }
+                            let cid = wp.0 & 0xffff;
+                            let val = control_by_id(s, cid as i32)
+                                .and_then(|c| window_text(c).trim().parse::<u8>().ok());
+                            let Some(val) = val else {
+                                return LRESULT(0);
+                            };
+                            let (valid, before, after, slider_id) = {
+                                let before = s
+                                    .shared
+                                    .lock()
+                                    .unwrap_or_else(|p| p.into_inner())
+                                    .config
+                                    .clone();
+                                let mut config = before.clone();
+                                if cid == 682 && (75..=150).contains(&val) {
+                                    config.ui_scale_pct = val;
+                                    (true, before, config, 680)
+                                } else if cid == 683 && val <= 100 {
+                                    config.hud.opacity_pct = val;
+                                    (true, before, config, 638)
+                                } else {
+                                    (false, before.clone(), before, 0)
+                                }
+                            };
+                            if valid {
+                                if let Some(sl) = control_by_id(s, slider_id) {
+                                    send(sl, TBM_SETPOS, WPARAM(1), LPARAM(val as isize));
+                                }
+                                queue_slider_config(hwnd, s, before, after);
+                                if cid == 682 {
+                                    layout(hwnd, s);
+                                }
+                            }
                         }
                         631..=663 => {
                             if s.syncing_hud {

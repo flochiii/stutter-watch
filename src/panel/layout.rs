@@ -1177,14 +1177,31 @@ pub(super) unsafe fn setup(hwnd: HWND, s: &mut State) {
             hwnd,
             s,
             w!("STATIC"),
-            &format!("{}: {}%", labels.get("ui_scale"), config.ui_scale_pct),
+            &format!("{}:", labels.get("ui_scale")),
             681,
             WINDOW_STYLE(0),
             3,
         );
         let _ = scale_lbl;
-        let ui_scale_slider = control(hwnd, s, w!("msctls_trackbar32"), "", 680, WS_TABSTOP, 3);
+        let ui_scale_slider = control(
+            hwnd,
+            s,
+            TRACKBAR_CLASSW,
+            "",
+            680,
+            WINDOW_STYLE(TBS_HORZ | TBS_NOTICKS) | WS_TABSTOP,
+            3,
+        );
         theme::attach_slider(ui_scale_slider, 75, 150, config.ui_scale_pct as i32);
+        control(
+            hwnd,
+            s,
+            w!("EDIT"),
+            &config.ui_scale_pct.to_string(),
+            682,
+            WS_BORDER | WS_TABSTOP | WINDOW_STYLE(ES_NUMBER as u32),
+            3,
+        );
         let corner_combo = control(
             hwnd,
             s,
@@ -1244,7 +1261,7 @@ pub(super) unsafe fn setup(hwnd: HWND, s: &mut State) {
             hwnd,
             s,
             w!("STATIC"),
-            &format!("{}: {}%", labels.get("hud_opacity"), config.hud.opacity_pct),
+            &format!("{}:", labels.get("hud_opacity")),
             639,
             WINDOW_STYLE(0),
             3,
@@ -1259,6 +1276,15 @@ pub(super) unsafe fn setup(hwnd: HWND, s: &mut State) {
             3,
         );
         theme::attach_slider(opacity_slider, 0, 100, config.hud.opacity_pct as i32);
+        control(
+            hwnd,
+            s,
+            w!("EDIT"),
+            &config.hud.opacity_pct.to_string(),
+            683,
+            WS_BORDER | WS_TABSTOP | WINDOW_STYLE(ES_NUMBER as u32),
+            3,
+        );
 
         control(
             hwnd,
@@ -1722,17 +1748,19 @@ pub(super) unsafe fn layout(hwnd: HWND, s: &mut State) {
             placed.insert(47, (right_x, ry + 3, label_widths[1], 20));
             placed.insert(203, (right_x + label_widths[1] + gap, ry, lang_w, 200));
             ry += 30;
-            let ui_lbl_w = (right_w * 38 / 100).clamp(115, 180);
+            let ui_lbl_w = (right_w * 34 / 100).clamp(135, 180);
+            let ui_edit_w = 50;
             placed.insert(681, (right_x, ry + 3, ui_lbl_w, 20));
             placed.insert(
                 680,
                 (
                     right_x + ui_lbl_w + gap,
                     ry,
-                    (right_w - ui_lbl_w - gap).max(90),
+                    (right_w - ui_lbl_w - 2 * gap - ui_edit_w).max(70),
                     24,
                 ),
             );
+            placed.insert(682, (right_x + right_w - ui_edit_w, ry, ui_edit_w, 24));
             ry += 32;
             placed.insert(621, (right_x, ry, right_w, 22));
             ry += 32;
@@ -1779,19 +1807,20 @@ pub(super) unsafe fn layout(hwnd: HWND, s: &mut State) {
             ry += 32;
 
             // Sliders: guaranteed non-overlapping label | trackbar | edit box(es)
-            let lbl_w = (right_w * 34 / 100).clamp(115, 160);
+            let lbl_w = (right_w * 34 / 100).clamp(135, 180);
             let edit_w = 50;
-            // Opacity slider
+            // Opacity slider + edit box
             placed.insert(639, (right_x, ry + 3, lbl_w, 20));
             placed.insert(
                 638,
                 (
                     right_x + lbl_w + gap,
                     ry,
-                    (right_w - lbl_w - gap).max(90),
+                    (right_w - lbl_w - 2 * gap - edit_w).max(70),
                     24,
                 ),
             );
+            placed.insert(683, (right_x + right_w - edit_w, ry, edit_w, 24));
             ry += 28;
             // Graph width slider + edit box
             placed.insert(649, (right_x, ry + 3, lbl_w, 20));
