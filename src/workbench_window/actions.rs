@@ -512,7 +512,7 @@ pub(super) unsafe fn handle_command(hwnd: HWND, s: &mut Window, wp: WPARAM) -> O
         let code = (wp.0 >> 16) & 0xffff;
         if !(id == 102 && code == LBN_SELCHANGE as usize
             || id == 126 && code == CBN_SELCHANGE as usize
-            || (id == 101 || (130..=144).contains(&id)) && code == BN_CLICKED as usize)
+            || (id == 101 || (130..=145).contains(&id)) && code == BN_CLICKED as usize)
         {
             return None;
         }
