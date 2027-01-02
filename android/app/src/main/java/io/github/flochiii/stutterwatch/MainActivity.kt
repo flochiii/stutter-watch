@@ -42,7 +42,9 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
@@ -227,6 +229,12 @@ class MainActivity : ComponentActivity() {
         PreferenceStore(context).save(next)
         if(state.running) MonitorRuntime.action(context,RecordingService.CONFIGURE,manual)
     }
+    val baseDensity = LocalDensity.current
+    val scaledDensity = remember(baseDensity, prefs.uiScalePct) {
+        val factor = prefs.uiScalePct.coerceIn(75, 150) / 100f
+        Density(baseDensity.density * factor, baseDensity.fontScale)
+    }
+    CompositionLocalProvider(LocalDensity provides scaledDensity) {
     Surface(color=Background,modifier=Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal=14.dp)) {
             Row(Modifier.fillMaxWidth().padding(top=8.dp,bottom=4.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -469,6 +477,12 @@ class MainActivity : ComponentActivity() {
                             ) {
                                 Section(tr["language"])
                                 LanguagePicker(prefs, tr) { save(prefs.copy(language = it)) }
+                                Text("${tr["ui_scale"]}: ${prefs.uiScalePct}%", fontSize = 13.sp, color = Ink)
+                                Slider(
+                                    value = prefs.uiScalePct.toFloat(),
+                                    onValueChange = { save(prefs.copy(uiScalePct = it.toInt().coerceIn(75, 150))) },
+                                    valueRange = 75f..150f
+                                )
                                 Section(tr["energy"])
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Energy.entries.forEach { mode ->
@@ -711,6 +725,7 @@ class MainActivity : ComponentActivity() {
                 }
             )
         }
+    }
     }
 }
 

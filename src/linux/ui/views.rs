@@ -333,6 +333,16 @@ impl App {
                 });
                 right.add_space(6.0);
                 right.horizontal(|ui| {
+                    ui.label(t.get("ui_scale"));
+                    if ui
+                        .add(egui::Slider::new(&mut self.config.ui_scale_pct, 75..=150).suffix("%"))
+                        .changed()
+                    {
+                        self.save_updates();
+                    }
+                });
+                right.add_space(6.0);
+                right.horizontal(|ui| {
                     if ui.button(t.get("linux_enable_autostart")).clicked()
                         && let Err(e) = autostart(&self.path, true)
                     {
@@ -794,10 +804,12 @@ impl eframe::App for App {
         if let Some(inner) = root.ctx().input(|i| i.viewport().inner_rect) {
             let px_w = (inner.width() * native_ppp).round() as i32;
             let px_h = (inner.height() * native_ppp).round() as i32;
-            let target_zoom = (design::ui_scale((native_ppp * 96.0).round() as i32, px_w, px_h)
+            let user_scale = self.config.ui_scale_pct.clamp(75, 150) as f32 / 100.0;
+            let target_zoom = ((design::ui_scale((native_ppp * 96.0).round() as i32, px_w, px_h)
                 as f32
                 / native_ppp)
-                .clamp(0.7, 1.0);
+                * user_scale)
+                .clamp(0.55, 1.5);
             if (target_zoom - root.ctx().zoom_factor()).abs() > 0.03 {
                 root.ctx().set_zoom_factor(target_zoom);
             }

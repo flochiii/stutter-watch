@@ -1173,6 +1173,18 @@ pub(super) unsafe fn setup(hwnd: HWND, s: &mut State) {
             );
             send(cb, BM_SETCHECK, WPARAM(usize::from(checked)), LPARAM(0));
         }
+        let scale_lbl = control(
+            hwnd,
+            s,
+            w!("STATIC"),
+            &format!("{}: {}%", labels.get("ui_scale"), config.ui_scale_pct),
+            681,
+            WINDOW_STYLE(0),
+            3,
+        );
+        let _ = scale_lbl;
+        let ui_scale_slider = control(hwnd, s, w!("msctls_trackbar32"), "", 680, WS_TABSTOP, 3);
+        theme::attach_slider(ui_scale_slider, 75, 150, config.ui_scale_pct as i32);
         let corner_combo = control(
             hwnd,
             s,
@@ -1472,7 +1484,15 @@ pub(super) unsafe fn layout(hwnd: HWND, s: &mut State) {
     unsafe {
         let mut r = RECT::default();
         let _ = GetClientRect(hwnd, &mut r);
-        let k = crate::design::ui_scale(s.dpi, r.right, r.bottom);
+        let user_scale = s
+            .shared
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .config
+            .ui_scale_pct
+            .clamp(75, 150) as f64
+            / 100.0;
+        let k = (crate::design::ui_scale(s.dpi, r.right, r.bottom) * user_scale).clamp(0.55, 2.25);
         if (k - s.ui_k).abs() > 0.03 {
             s.ui_k = k;
             update_fonts(s);
@@ -1701,7 +1721,19 @@ pub(super) unsafe fn layout(hwnd: HWND, s: &mut State) {
             let lang_w = (right_w - label_widths[1] - gap).clamp(120, 220);
             placed.insert(47, (right_x, ry + 3, label_widths[1], 20));
             placed.insert(203, (right_x + label_widths[1] + gap, ry, lang_w, 200));
-            ry += 34;
+            ry += 30;
+            let ui_lbl_w = (right_w * 38 / 100).clamp(115, 180);
+            placed.insert(681, (right_x, ry + 3, ui_lbl_w, 20));
+            placed.insert(
+                680,
+                (
+                    right_x + ui_lbl_w + gap,
+                    ry,
+                    (right_w - ui_lbl_w - gap).max(90),
+                    24,
+                ),
+            );
+            ry += 32;
             placed.insert(621, (right_x, ry, right_w, 22));
             ry += 32;
 
@@ -1904,12 +1936,12 @@ pub(super) unsafe fn layout(hwnd: HWND, s: &mut State) {
                     31 => (margin, footer_y, width - 2 * margin, 24),
                     700 => (
                         margin,
-                        top_bar_bottom + 6,
+                        top_bar_bottom + 16,
                         (width - 2 * margin - 260).max(120),
                         24,
                     ),
-                    701 => (width - margin - 246, top_bar_bottom + 2, 124, 28),
-                    702 => (width - margin - 114, top_bar_bottom + 2, 114, 28),
+                    701 => (width - margin - 246, top_bar_bottom + 12, 124, 28),
+                    702 => (width - margin - 114, top_bar_bottom + 12, 114, 28),
                     44 => (
                         margin,
                         (500 + b).min(footer_y - 40).max(viewport_top),

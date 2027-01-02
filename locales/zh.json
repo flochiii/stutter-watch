@@ -394,6 +394,7 @@
   "android_16_required": "需要 Android 16+ (API 36)",
   "export_footer": "由 Stutter Watch 本地记录",
   "recorded_with": "使用 {name} 记录 — {url}",
+  "ui_scale": "界面缩放",
   "run_summary_heading": "重复运行汇总",
   "run_summary_intro": "运行次数：{count}。每行表示独立运行的统计数据。"
 }

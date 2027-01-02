@@ -54,6 +54,10 @@ pub fn default_monitor_charts() -> [MonitorChart; 4] {
     ]
 }
 
+pub fn default_ui_scale_pct() -> u8 {
+    100
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
@@ -70,6 +74,8 @@ pub struct Config {
     pub game_profiles: BTreeMap<String, crate::game_profile::GameProfile>,
     #[serde(default = "default_monitor_charts")]
     pub monitor_charts: [MonitorChart; 4],
+    #[serde(default = "default_ui_scale_pct")]
+    pub ui_scale_pct: u8,
     pub hud: HudConfig,
     pub language: String,
     pub sample_ms: u64,
@@ -116,6 +122,7 @@ impl Default for Config {
             mcp: McpConfig::default(),
             game_profiles: BTreeMap::new(),
             monitor_charts: default_monitor_charts(),
+            ui_scale_pct: default_ui_scale_pct(),
             hud: HudConfig::default(),
             language: "en".into(),
             sample_ms: 500,
@@ -516,6 +523,10 @@ impl Config {
         ensure!(
             (8..=20).contains(&self.hud.font_size),
             "hud.font_size must be 8..20"
+        );
+        ensure!(
+            (75..=150).contains(&self.ui_scale_pct),
+            "ui_scale_pct must be 75..150"
         );
         ensure!(
             (75..=200).contains(&self.hud.scale_pct),

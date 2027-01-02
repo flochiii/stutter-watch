@@ -394,6 +394,7 @@
   "android_16_required": "Потрібен Android 16+ (API 36)",
   "export_footer": "Записано локально у Stutter Watch",
   "recorded_with": "Записано за допомогою {name} — {url}",
+  "ui_scale": "Масштаб інтерфейсу",
   "run_summary_heading": "Повторні прогони",
   "run_summary_intro": "Прогонів: {count}. Кожен рядок описує незалежну статистику прогонів."
 }

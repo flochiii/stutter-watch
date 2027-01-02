@@ -592,9 +592,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                 WM_HSCROLL => {
                     let ctrl = HWND(lp.0 as *mut _);
                     let cid = GetDlgCtrlID(ctrl);
-                    if matches!(cid, 638 | 647 | 650) {
+                    if matches!(cid, 638 | 647 | 650 | 680) {
                         let pos = send(ctrl, TBM_GETPOS, WPARAM(0), LPARAM(0)).0 as i32;
-                        let (opacity, gw, scale, before, cfg_snap) = {
+                        let (opacity, gw, scale, ui_scale, before, cfg_snap) = {
                             let before = s
                                 .shared
                                 .lock()
@@ -606,12 +606,14 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                                 638 => config.hud.opacity_pct = pos.clamp(0, 100) as u8,
                                 647 => config.hud.graph_width = pos.clamp(120, 600) as u16,
                                 650 => config.hud.scale_pct = pos.clamp(75, 200) as u8,
+                                680 => config.ui_scale_pct = pos.clamp(75, 150) as u8,
                                 _ => {}
                             }
                             (
                                 config.hud.opacity_pct,
                                 config.hud.graph_width,
                                 config.hud.scale_pct,
+                                config.ui_scale_pct,
                                 before,
                                 config,
                             )
@@ -640,11 +642,22 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                                     );
                                 }
                             }
+                            680 => {
+                                if let Some(lbl) = control_by_id(s, 681) {
+                                    set_text(
+                                        lbl,
+                                        &format!("{}: {}%", s.text.get("ui_scale"), ui_scale),
+                                    );
+                                }
+                            }
                             _ => {}
                         }
                         let code = (wp.0 & 0xffff) as u32;
                         if code != 5 {
                             queue_slider_config(hwnd, s, before, cfg_snap);
+                            if cid == 680 {
+                                layout(hwnd, s);
+                            }
                         }
                         return LRESULT(0);
                     }

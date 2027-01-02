@@ -394,6 +394,7 @@
   "android_16_required": "Wymagany Android 16+ (API 36)",
   "export_footer": "Zapisano lokalnie w Stutter Watch",
   "recorded_with": "Zapisano za pomocą {name} — {url}",
+  "ui_scale": "Skala interfejsu",
   "run_summary_heading": "Powtórzone przebiegi",
   "run_summary_intro": "Przebiegów: {count}. Każdy wiersz opisuje niezależne statystyki."
 }

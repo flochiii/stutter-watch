@@ -394,6 +394,7 @@
   "android_16_required": "Android 16+ (API 36) erforderlich",
   "export_footer": "Lokal aufgezeichnet mit Stutter Watch",
   "recorded_with": "Aufgezeichnet mit {name} — {url}",
+  "ui_scale": "Oberflächenskalierung",
   "run_summary_heading": "Wiederholte Läufe",
   "run_summary_intro": "Läufe: {count}. Jede Zeile beschreibt unabhängige Laufstatistiken."
 }

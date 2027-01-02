@@ -32,6 +32,7 @@ data class Preferences(
     val overlayGraph: Boolean = true,
     val overlayOpacity: Int = 85,
     val overlayScalePct: Int = 100,
+    val uiScalePct: Int = 100,
     val overlayAccent: String = "rtss_orange",
     val overlayTextOutline: Boolean = true,
     val overlayGraphWidthDp: Int = 180,
@@ -81,6 +82,7 @@ class PreferenceStore(private val context: Context) {
         overlayGraph = prefs.getBoolean("overlayGraph", true),
         overlayOpacity = prefs.getInt("overlayOpacity", 85).coerceIn(0, 100),
         overlayScalePct = prefs.getInt("overlayScalePct", 100).coerceIn(75, 160),
+        uiScalePct = prefs.getInt("uiScalePct", 100).coerceIn(75, 150),
         overlayAccent = prefs.getString("overlayAccent", "rtss_orange") ?: "rtss_orange",
         overlayTextOutline = prefs.getBoolean("overlayTextOutline", true),
         overlayGraphWidthDp = prefs.getInt("overlayGraphWidthDp", 180).coerceIn(120, 360),
@@ -118,6 +120,7 @@ class PreferenceStore(private val context: Context) {
             putBoolean("overlayGraph", value.overlayGraph)
             putInt("overlayOpacity", value.overlayOpacity)
             putInt("overlayScalePct", value.overlayScalePct)
+            putInt("uiScalePct", value.uiScalePct)
             putString("overlayAccent", value.overlayAccent)
             putBoolean("overlayTextOutline", value.overlayTextOutline)
             putInt("overlayGraphWidthDp", value.overlayGraphWidthDp)
