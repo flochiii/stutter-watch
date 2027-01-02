@@ -1923,7 +1923,9 @@ pub(super) unsafe fn layout(hwnd: HWND, s: &mut State) {
         if !s.scroll_host.is_invalid() {
             let vp_top_px = (viewport_top as f64 * k).round() as i32;
             let vp_bot_px = (viewport_bottom as f64 * k).round() as i32;
-            send(s.scroll_host, WM_SETREDRAW, WPARAM(0), LPARAM(0));
+            if scrollable {
+                send(s.scroll_host, WM_SETREDRAW, WPARAM(0), LPARAM(0));
+            }
             let _ = MoveWindow(
                 s.scroll_host,
                 0,
@@ -2079,23 +2081,16 @@ pub(super) unsafe fn layout(hwnd: HWND, s: &mut State) {
                 let _ = InvalidateRect(Some(s.list_scroll), None, false);
             }
         }
-        if !s.scroll_host.is_invalid() {
+        if !s.scroll_host.is_invalid() && scrollable {
             send(s.scroll_host, WM_SETREDRAW, WPARAM(1), LPARAM(0));
-            if scrollable {
-                let _ = RedrawWindow(
-                    Some(s.scroll_host),
-                    None,
-                    None,
-                    RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW,
-                );
-            }
+            let _ = RedrawWindow(
+                Some(s.scroll_host),
+                None,
+                None,
+                RDW_INVALIDATE | RDW_ALLCHILDREN,
+            );
         }
-        let _ = RedrawWindow(
-            Some(hwnd),
-            None,
-            None,
-            RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW,
-        );
+        let _ = RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE | RDW_ALLCHILDREN);
     }
 }
 unsafe extern "system" fn footer_static_proc(
