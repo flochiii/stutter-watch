@@ -274,7 +274,26 @@ class MainActivity : ComponentActivity() {
                 1 -> LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)) {
                     item { Section(tr["access"]) }
                     item { Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) { Access.entries.forEach { access ->
-                        FilterChip(selected=prefs.access==access,onClick={save(prefs.copy(access=access),access==Access.Root)},label={Text(tr[access.name.lowercase()],maxLines=1)},shape=RoundedCornerShape(6.dp),modifier=Modifier.weight(1f).height(42.dp))
+                        val selected = prefs.access == access
+                        FilterChip(
+                            selected = selected,
+                            onClick = { save(prefs.copy(access = access), access == Access.Root) },
+                            label = { Text(tr[access.name.lowercase()], maxLines = 1) },
+                            shape = RoundedCornerShape(6.dp),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = selected,
+                                borderColor = Line,
+                                selectedBorderColor = Blue,
+                                borderWidth = 1.dp,
+                                selectedBorderWidth = 1.dp
+                            ),
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = Background,
+                                selectedContainerColor = Blue.copy(alpha = 0.16f)
+                            ),
+                            modifier = Modifier.weight(1f).height(42.dp)
+                        )
                     } } }
                     item { Text(tr[state.helper],color=Ink.copy(alpha=.7f),fontSize=12.sp) }
                     if(prefs.access==Access.Shizuku) item {
@@ -496,9 +515,15 @@ class MainActivity : ComponentActivity() {
                                 SourceRow(tr["overlay_compact"], prefs.overlayCompact, { save(prefs.copy(overlayCompact = it)) }) { information = "overlay" }
                                 SourceRow(tr["hud_text_outline"], prefs.overlayTextOutline, { save(prefs.copy(overlayTextOutline = it)) }) { information = "overlay" }
                                 SourceRow(tr["overlay_graph"], prefs.overlayGraph, { save(prefs.copy(overlayGraph = it)) }) { information = "frames_help" }
-                                TextButton(
+                                OutlinedButton(
                                     onClick = { overlayExpanded = !overlayExpanded },
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp),
+                                    shape = RoundedCornerShape(6.dp),
+                                    border = BorderStroke(1.dp, if (overlayExpanded) Blue else Line),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = Background,
+                                        contentColor = Blue
+                                    )
                                 ) {
                                     Text(
                                         if (overlayExpanded) "▾ ${tr["hud_customize_overlay"]}" else "▸ ${tr["hud_customize_overlay"]}",
@@ -530,11 +555,24 @@ class MainActivity : ComponentActivity() {
                                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         val accents = listOf("rtss_orange" to "RTSS Orange", "severity" to "Severity", "cyan" to "Cyan", "green" to "Green", "white" to "White")
                                         items(accents) { (id, label) ->
+                                            val selected = prefs.overlayAccent == id
                                             FilterChip(
-                                                selected = prefs.overlayAccent == id,
+                                                selected = selected,
                                                 onClick = { save(prefs.copy(overlayAccent = id)) },
                                                 label = { Text(label, fontSize = 11.sp) },
-                                                shape = RoundedCornerShape(6.dp)
+                                                shape = RoundedCornerShape(6.dp),
+                                                border = FilterChipDefaults.filterChipBorder(
+                                                    enabled = true,
+                                                    selected = selected,
+                                                    borderColor = Line,
+                                                    selectedBorderColor = Blue,
+                                                    borderWidth = 1.dp,
+                                                    selectedBorderWidth = 1.dp
+                                                ),
+                                                colors = FilterChipDefaults.filterChipColors(
+                                                    containerColor = Background,
+                                                    selectedContainerColor = Blue.copy(alpha = 0.16f)
+                                                )
                                             )
                                         }
                                     }
@@ -678,7 +716,7 @@ class MainActivity : ComponentActivity() {
     var target by remember(prefs.target) {mutableStateOf(prefs.target)}
     Section(tr["target"])
     OutlinedTextField(value=target,onValueChange={target=it.take(200)},label={Text(tr["target_package"])},placeholder={Text(tr["target_auto"])},singleLine=true,modifier=Modifier.fillMaxWidth())
-    TextButton(onClick={ if(target.isBlank() || target.matches(Regex("[A-Za-z][A-Za-z0-9_.]{1,199}"))) save(prefs.copy(target=target.trim())) }) {Text(tr["apply"])}
+    Control(tr["apply"], modifier = Modifier.padding(top = 8.dp)) { if(target.isBlank() || target.matches(Regex("[A-Za-z][A-Za-z0-9_.]{1,199}"))) save(prefs.copy(target=target.trim())) }
 }
 @Composable private fun HistoryEditor(prefs:Preferences,tr:Translations,save:(Preferences)->Unit) {
     var budget by remember(prefs.budgetMb) {mutableStateOf(prefs.budgetMb.toString())}
@@ -686,7 +724,7 @@ class MainActivity : ComponentActivity() {
     Section(tr["history_settings"])
     OutlinedTextField(value=budget,onValueChange={budget=it.filter(Char::isDigit).take(4)},label={Text(tr["budget"])},singleLine=true,modifier=Modifier.fillMaxWidth())
     OutlinedTextField(value=hours,onValueChange={hours=it.filter(Char::isDigit).take(3)},label={Text(tr["retention"])},singleLine=true,modifier=Modifier.fillMaxWidth().padding(top=8.dp))
-    TextButton(onClick={val b=budget.toIntOrNull();val h=hours.toIntOrNull();if(b!=null && b in 10..4096 && h!=null && h in 1..168) save(prefs.copy(budgetMb=b,retentionHours=h))}) {Text(tr["apply"])}
+    Control(tr["apply"], modifier = Modifier.padding(top = 8.dp)) {val b=budget.toIntOrNull();val h=hours.toIntOrNull();if(b!=null && b in 10..4096 && h!=null && h in 1..168) save(prefs.copy(budgetMb=b,retentionHours=h))}
 }
 
 private fun format(value:Double?,digits:Int=1)=value?.takeIf {it.isFinite()}?.let {String.format(Locale.ROOT,"%.${digits}f",it)} ?: "—"
