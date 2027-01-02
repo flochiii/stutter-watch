@@ -240,6 +240,7 @@ pub fn open(shared: Arc<Mutex<Dashboard>>, sender: SyncSender<Command>) -> Resul
             hIcon: LoadIconW(Some(instance), PCWSTR(std::ptr::without_provenance(1)))
                 .unwrap_or_default(),
             hCursor: LoadCursorW(None, IDC_ARROW)?,
+            hbrBackground: CreateSolidBrush(theme::BACKGROUND),
             ..Default::default()
         });
         let config = shared
@@ -397,6 +398,12 @@ pub fn open(shared: Arc<Mutex<Dashboard>>, sender: SyncSender<Command>) -> Resul
             .visible = true;
         let _ = SetTimer(Some(hwnd), 1, 500, None);
         let _ = ShowWindow(hwnd, SW_SHOW);
+        let _ = RedrawWindow(
+            Some(hwnd),
+            None,
+            None,
+            RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN,
+        );
         // A launcher may set STARTF_USESHOWWINDOW/SW_HIDE for the console.
         // Explicitly show this window independently of that first-call override.
         let _ = SetWindowPos(
@@ -592,7 +599,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                 WM_HSCROLL => {
                     let ctrl = HWND(lp.0 as *mut _);
                     let cid = GetDlgCtrlID(ctrl);
-                    if matches!(cid, 638 | 647 | 650 | 680) {
+                    if matches!(cid, 638 | 647 | 650 | 690) {
                         let pos = send(ctrl, TBM_GETPOS, WPARAM(0), LPARAM(0)).0 as i32;
                         let (opacity, gw, scale, ui_scale, before, cfg_snap) = {
                             let before = s
@@ -606,7 +613,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                                 638 => config.hud.opacity_pct = pos.clamp(0, 100) as u8,
                                 647 => config.hud.graph_width = pos.clamp(120, 600) as u16,
                                 650 => config.hud.scale_pct = pos.clamp(75, 200) as u8,
-                                680 => config.ui_scale_pct = pos.clamp(75, 150) as u8,
+                                690 => config.ui_scale_pct = pos.clamp(75, 150) as u8,
                                 _ => {}
                             }
                             (
@@ -620,7 +627,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                         };
                         match cid {
                             638 => {
-                                if let Some(ed) = control_by_id(s, 683) {
+                                if let Some(ed) = control_by_id(s, 693) {
                                     s.syncing_hud = true;
                                     set_text(ed, &opacity.to_string());
                                     let _ = RedrawWindow(
@@ -653,8 +660,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                                     );
                                 }
                             }
-                            680 => {
-                                if let Some(ed) = control_by_id(s, 682) {
+                            690 => {
+                                if let Some(ed) = control_by_id(s, 692) {
                                     s.syncing_hud = true;
                                     set_text(ed, &ui_scale.to_string());
                                     let _ = RedrawWindow(
@@ -671,7 +678,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                         let code = (wp.0 & 0xffff) as u32;
                         if code != 5 {
                             queue_slider_config(hwnd, s, before, cfg_snap);
-                            if cid == 680 {
+                            if cid == 690 {
                                 layout(hwnd, s);
                             }
                         }
@@ -965,7 +972,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                                     == 1;
                             submit_config(hwnd, s, before, cfg);
                         }
-                        682 | 683 => {
+                        692 | 693 => {
                             if s.syncing_hud || (wp.0 >> 16) as u32 != EN_CHANGE {
                                 return LRESULT(0);
                             }
@@ -983,10 +990,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                                     .config
                                     .clone();
                                 let mut config = before.clone();
-                                if cid == 682 && (75..=150).contains(&val) {
+                                if cid == 692 && (75..=150).contains(&val) {
                                     config.ui_scale_pct = val;
-                                    (true, before, config, 680)
-                                } else if cid == 683 && val <= 100 {
+                                    (true, before, config, 690)
+                                } else if cid == 693 && val <= 100 {
                                     config.hud.opacity_pct = val;
                                     (true, before, config, 638)
                                 } else {
@@ -996,9 +1003,15 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                             if valid {
                                 if let Some(sl) = control_by_id(s, slider_id) {
                                     send(sl, TBM_SETPOS, WPARAM(1), LPARAM(val as isize));
+                                    let _ = RedrawWindow(
+                                        Some(sl),
+                                        None,
+                                        None,
+                                        RDW_INVALIDATE | RDW_UPDATENOW,
+                                    );
                                 }
                                 queue_slider_config(hwnd, s, before, after);
-                                if cid == 682 {
+                                if cid == 692 {
                                     layout(hwnd, s);
                                 }
                             }
@@ -1170,6 +1183,12 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                                 && let Some(sl) = control_by_id(s, 647)
                             {
                                 send(sl, TBM_SETPOS, WPARAM(1), LPARAM(gw as isize));
+                                let _ = RedrawWindow(
+                                    Some(sl),
+                                    None,
+                                    None,
+                                    RDW_INVALIDATE | RDW_UPDATENOW,
+                                );
                             }
                             submit_config(hwnd, s, before, cfg_snap);
                         }

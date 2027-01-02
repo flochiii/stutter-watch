@@ -1,6 +1,6 @@
 [package]
 name = "stutter-watch"
-version = "0.8.8"
+version = "0.8.9"
 edition = "2024"
 rust-version = "1.97"
 description = "24/7 stutter flight recorder, hook-free FPS HUD, and frame-time analyzer for Windows, Linux, and Android"
@@ -20,8 +20,8 @@ ab_glyph = "0.2.33"
 anyhow = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 clap = { version = "4", features = ["derive"] }
-core-model = { path = "crates/core-model", version = "0.8.8" }
-core-storage = { path = "crates/core-storage", version = "0.8.8" }
+core-model = { path = "crates/core-model", version = "0.8.9" }
+core-storage = { path = "crates/core-storage", version = "0.8.9" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 toml = "1.2"

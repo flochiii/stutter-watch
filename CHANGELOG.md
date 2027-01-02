@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.8.9] - 2027-01-02
+
+### Changed
+- Double-buffered the Windows bottom-left history/rate footer (`STATIC` ID `31`) to eliminate text flicker on ARM64 and x64.
+- Bracketed Windows `scroll_host` relayout with `WM_SETREDRAW(FALSE/TRUE)` and synchronous `RDW_UPDATENOW` repaints to eliminate scroll and tab-switch artifacts on ARM64.
+- Clamped minimum desktop UI layout scale factor to `0.75`.
+
+### Fixed
+- Fixed Windows control ID collision where **Settings** UI scale and HUD opacity controls (`680..=683`) collided with **Data** monitor chart heading and comboboxes (`680..=684`), moving **Settings** controls to `690..=693`.
+- Forced immediate repaint of slider edit boxes (`692`, `693`, `648`) and trackbars (`690`, `638`, `647`) when updated from either side.
+- Fixed the **Load more** (`145`) button click filter in the Windows analysis workbench (`130..=144` → `130..=145`).
+- Details: [docs/releases/v0.8.9.md](docs/releases/v0.8.9.md)
+
 ## [0.8.6] - 2027-01-01
 
 ### Added

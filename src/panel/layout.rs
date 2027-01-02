@@ -440,6 +440,7 @@ pub(super) unsafe fn setup(hwnd: HWND, s: &mut State) {
             hInstance: instance,
             lpszClassName: host_class,
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            hbrBackground: CreateSolidBrush(theme::BACKGROUND),
             ..Default::default()
         });
         s.scroll_host = CreateWindowExW(
@@ -497,6 +498,8 @@ pub(super) unsafe fn setup(hwnd: HWND, s: &mut State) {
             usize::MAX,
         );
         s.footer = control(hwnd, s, w!("STATIC"), "", 31, WINDOW_STYLE(0), usize::MAX);
+        let _ =
+            windows::Win32::UI::Shell::SetWindowSubclass(s.footer, Some(footer_static_proc), 31, 0);
         s.tooltip = CreateWindowExW(
             WS_EX_TOPMOST,
             TOOLTIPS_CLASSW,
@@ -808,6 +811,7 @@ pub(super) unsafe fn setup(hwnd: HWND, s: &mut State) {
             hInstance: instance,
             lpszClassName: bar_class,
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            hbrBackground: CreateSolidBrush(theme::BACKGROUND),
             ..Default::default()
         });
         s.list_scroll = CreateWindowExW(
@@ -1178,7 +1182,7 @@ pub(super) unsafe fn setup(hwnd: HWND, s: &mut State) {
             s,
             w!("STATIC"),
             &format!("{}:", labels.get("ui_scale")),
-            681,
+            691,
             WINDOW_STYLE(0),
             3,
         );
@@ -1188,7 +1192,7 @@ pub(super) unsafe fn setup(hwnd: HWND, s: &mut State) {
             s,
             TRACKBAR_CLASSW,
             "",
-            680,
+            690,
             WINDOW_STYLE(TBS_HORZ | TBS_NOTICKS) | WS_TABSTOP,
             3,
         );
@@ -1198,7 +1202,7 @@ pub(super) unsafe fn setup(hwnd: HWND, s: &mut State) {
             s,
             w!("EDIT"),
             &config.ui_scale_pct.to_string(),
-            682,
+            692,
             WS_BORDER | WS_TABSTOP | WINDOW_STYLE(ES_NUMBER as u32),
             3,
         );
@@ -1281,7 +1285,7 @@ pub(super) unsafe fn setup(hwnd: HWND, s: &mut State) {
             s,
             w!("EDIT"),
             &config.hud.opacity_pct.to_string(),
-            683,
+            693,
             WS_BORDER | WS_TABSTOP | WINDOW_STYLE(ES_NUMBER as u32),
             3,
         );
@@ -1750,9 +1754,9 @@ pub(super) unsafe fn layout(hwnd: HWND, s: &mut State) {
             ry += 30;
             let ui_lbl_w = (right_w * 34 / 100).clamp(135, 180);
             let ui_edit_w = 50;
-            placed.insert(681, (right_x, ry + 3, ui_lbl_w, 20));
+            placed.insert(691, (right_x, ry + 3, ui_lbl_w, 20));
             placed.insert(
-                680,
+                690,
                 (
                     right_x + ui_lbl_w + gap,
                     ry,
@@ -1760,7 +1764,7 @@ pub(super) unsafe fn layout(hwnd: HWND, s: &mut State) {
                     24,
                 ),
             );
-            placed.insert(682, (right_x + right_w - ui_edit_w, ry, ui_edit_w, 24));
+            placed.insert(692, (right_x + right_w - ui_edit_w, ry, ui_edit_w, 24));
             ry += 32;
             placed.insert(621, (right_x, ry, right_w, 22));
             ry += 32;
@@ -1820,7 +1824,7 @@ pub(super) unsafe fn layout(hwnd: HWND, s: &mut State) {
                     24,
                 ),
             );
-            placed.insert(683, (right_x + right_w - edit_w, ry, edit_w, 24));
+            placed.insert(693, (right_x + right_w - edit_w, ry, edit_w, 24));
             ry += 28;
             // Graph width slider + edit box
             placed.insert(649, (right_x, ry + 3, lbl_w, 20));
@@ -1919,6 +1923,7 @@ pub(super) unsafe fn layout(hwnd: HWND, s: &mut State) {
         if !s.scroll_host.is_invalid() {
             let vp_top_px = (viewport_top as f64 * k).round() as i32;
             let vp_bot_px = (viewport_bottom as f64 * k).round() as i32;
+            send(s.scroll_host, WM_SETREDRAW, WPARAM(0), LPARAM(0));
             let _ = MoveWindow(
                 s.scroll_host,
                 0,
@@ -1928,7 +1933,6 @@ pub(super) unsafe fn layout(hwnd: HWND, s: &mut State) {
                 false,
             );
             let _ = ShowWindow(s.scroll_host, if scrollable { SW_SHOW } else { SW_HIDE });
-            let _ = InvalidateRect(Some(s.scroll_host), None, false);
         }
 
         let scroll = if scrollable { s.scroll_y } else { 0 };
@@ -2075,7 +2079,92 @@ pub(super) unsafe fn layout(hwnd: HWND, s: &mut State) {
                 let _ = InvalidateRect(Some(s.list_scroll), None, false);
             }
         }
-        let _ = RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE | RDW_ALLCHILDREN);
+        if !s.scroll_host.is_invalid() {
+            send(s.scroll_host, WM_SETREDRAW, WPARAM(1), LPARAM(0));
+            if scrollable {
+                let _ = RedrawWindow(
+                    Some(s.scroll_host),
+                    None,
+                    None,
+                    RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW,
+                );
+            }
+        }
+        let _ = RedrawWindow(
+            Some(hwnd),
+            None,
+            None,
+            RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW,
+        );
+    }
+}
+unsafe extern "system" fn footer_static_proc(
+    hwnd: HWND,
+    msg: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+    _uid: usize,
+    _data: usize,
+) -> LRESULT {
+    unsafe {
+        match msg {
+            WM_ERASEBKGND => LRESULT(1),
+            WM_SETTEXT => {
+                let res = windows::Win32::UI::Shell::DefSubclassProc(hwnd, msg, wp, lp);
+                let _ = InvalidateRect(Some(hwnd), None, false);
+                res
+            }
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                let dc = BeginPaint(hwnd, &mut ps);
+                let mut r = RECT::default();
+                let _ = GetClientRect(hwnd, &mut r);
+                let w = r.right.max(1);
+                let h = r.bottom.max(1);
+                let mem = CreateCompatibleDC(Some(dc));
+                let bmp = CreateCompatibleBitmap(dc, w, h);
+                let old_bmp = SelectObject(mem, HGDIOBJ(bmp.0));
+                let bg = CreateSolidBrush(theme::BACKGROUND);
+                FillRect(mem, &r, bg);
+                let _ = DeleteObject(HGDIOBJ(bg.0));
+                let font = HFONT(send(hwnd, WM_GETFONT, WPARAM(0), LPARAM(0)).0 as *mut _);
+                let old_font = if !font.is_invalid() {
+                    SelectObject(mem, HGDIOBJ(font.0))
+                } else {
+                    HGDIOBJ::default()
+                };
+                SetBkMode(mem, TRANSPARENT);
+                SetTextColor(mem, theme::FOREGROUND);
+                let mut text = wide(&window_text(hwnd));
+                if text.len() > 1 {
+                    let text_len = text.len() - 1;
+                    let _ = DrawTextW(
+                        mem,
+                        &mut text[..text_len],
+                        &mut r,
+                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                    );
+                }
+                if !old_font.is_invalid() {
+                    SelectObject(mem, old_font);
+                }
+                let _ = BitBlt(dc, 0, 0, w, h, Some(mem), 0, 0, SRCCOPY);
+                SelectObject(mem, old_bmp);
+                let _ = DeleteObject(HGDIOBJ(bmp.0));
+                let _ = DeleteDC(mem);
+                let _ = EndPaint(hwnd, &ps);
+                LRESULT(0)
+            }
+            WM_NCDESTROY => {
+                let _ = windows::Win32::UI::Shell::RemoveWindowSubclass(
+                    hwnd,
+                    Some(footer_static_proc),
+                    31,
+                );
+                windows::Win32::UI::Shell::DefSubclassProc(hwnd, msg, wp, lp)
+            }
+            _ => windows::Win32::UI::Shell::DefSubclassProc(hwnd, msg, wp, lp),
+        }
     }
 }
 pub(super) fn set_text(hwnd: HWND, text: &str) {
