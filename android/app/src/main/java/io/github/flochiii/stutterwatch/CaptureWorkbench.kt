@@ -335,27 +335,27 @@ private val MutedInk = Color(0xff9ca7b7)
                                 Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)) {
                                     Text(title, color = AccentBlue, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(listOf(stamp, meta.optString("target"), meta.optJSONArray("scenes")?.join(", ").orEmpty(), segText).filter { it.isNotBlank() }.joinToString(" · "), fontSize = 11.5.sp, color = MutedInk, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        TextButton({ selectAndAnalyze(id) }, enabled = !busy, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) { Text(tr["select"], fontSize = 12.sp) }
-                                        TextButton({
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        OutlinedButton({ selectAndAnalyze(id) }, enabled = !busy, shape = RoundedCornerShape(6.dp), border = BorderStroke(1.dp, CardBorder), colors = ButtonDefaults.outlinedButtonColors(containerColor = Color(0xff191c21), contentColor = AccentBlue), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp), modifier = Modifier.height(30.dp)) { Text(tr["select"], fontSize = 12.sp) }
+                                        OutlinedButton({
                                             before = id
                                             autoCompareIfReady(id, after)
-                                        }, enabled = !busy, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+                                        }, enabled = !busy, shape = RoundedCornerShape(6.dp), border = BorderStroke(1.dp, if (before == id) AccentBlue else CardBorder), colors = ButtonDefaults.outlinedButtonColors(containerColor = Color(0xff191c21), contentColor = if (before == id) AccentBlue else Color(0xffe1e5eb)), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp), modifier = Modifier.height(30.dp)) {
                                             Text(tr[if (before == id) "before_selected" else "set_before"], fontSize = 12.sp)
                                         }
-                                        TextButton({
+                                        OutlinedButton({
                                             after = id
                                             autoCompareIfReady(before, id)
-                                        }, enabled = !busy, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+                                        }, enabled = !busy, shape = RoundedCornerShape(6.dp), border = BorderStroke(1.dp, if (after == id) AccentBlue else CardBorder), colors = ButtonDefaults.outlinedButtonColors(containerColor = Color(0xff191c21), contentColor = if (after == id) AccentBlue else Color(0xffe1e5eb)), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp), modifier = Modifier.height(30.dp)) {
                                             Text(tr[if (after == id) "after_selected" else "set_after"], fontSize = 12.sp)
                                         }
                                         Spacer(Modifier.weight(1f))
-                                        TextButton({ pendingDeleteId = id }, enabled = !busy, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+                                        OutlinedButton({ pendingDeleteId = id }, enabled = !busy, shape = RoundedCornerShape(6.dp), border = BorderStroke(1.dp, Color(0xffff6870).copy(alpha = 0.6f)), colors = ButtonDefaults.outlinedButtonColors(containerColor = Color(0xff191c21), contentColor = Color(0xffff6870)), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp), modifier = Modifier.height(30.dp)) {
                                             Text(tr["delete_capture"], color = Color(0xffff6870), fontSize = 12.sp)
                                         }
                                     }
                                     if (showDetails) {
-                                        TextButton({ runs = if (id in runs) runs - id else (runs + id).take(16) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
+                                        OutlinedButton({ runs = if (id in runs) runs - id else (runs + id).take(16) }, shape = RoundedCornerShape(6.dp), border = BorderStroke(1.dp, CardBorder), colors = ButtonDefaults.outlinedButtonColors(containerColor = Color(0xff191c21)), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp), modifier = Modifier.height(28.dp)) {
                                             Text(tr[if (id in runs) "remove_run" else "add_run"], fontSize = 11.sp)
                                         }
                                     }
@@ -375,16 +375,30 @@ private val MutedInk = Color(0xff9ca7b7)
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     listOf("gfxinfo", "surfaceflinger_present", "android_frametimeline").forEach { source ->
+                        val selectedSource = source in sources
                         FilterChip(
-                            source in sources,
-                            { sources = if (source in sources) sources - source else sources + source },
-                            label = { Text(when (source) { "gfxinfo" -> "Gfx"; "surfaceflinger_present" -> "Present"; else -> "Timeline" }) }
+                            selectedSource,
+                            { sources = if (selectedSource) sources - source else sources + source },
+                            label = { Text(when (source) { "gfxinfo" -> "Gfx"; "surfaceflinger_present" -> "Present"; else -> "Timeline" }) },
+                            shape = RoundedCornerShape(6.dp),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = selectedSource,
+                                borderColor = CardBorder,
+                                selectedBorderColor = AccentBlue,
+                                borderWidth = 1.dp,
+                                selectedBorderWidth = 1.dp
+                            ),
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = Color(0xff191c21),
+                                selectedContainerColor = AccentBlue.copy(alpha = 0.16f)
+                            )
                         )
                     }
                 }
             }
             item { Text(tr["source_filter_help"], fontSize = 12.sp, color = MutedInk) }
-            item { TextButton({ sources = emptySet() }) { Text(tr["all_frame_sources"]) } }
+            item { OutlinedButton({ sources = emptySet() }, shape = RoundedCornerShape(6.dp), border = BorderStroke(1.dp, CardBorder), colors = ButtonDefaults.outlinedButtonColors(containerColor = Color(0xff191c21))) { Text(tr["all_frame_sources"]) } }
             item { OutlinedTextField(processFilter, { processFilter = it }, label = { Text(tr["analysis_process"]) }, singleLine = true, modifier = Modifier.fillMaxWidth()) }
             item { OutlinedTextField(streamFilter, { streamFilter = it }, label = { Text(tr["analysis_surface"]) }, singleLine = true, modifier = Modifier.fillMaxWidth()) }
             item { Text(tr["profile_collection"], fontSize = 12.sp, color = MutedInk) }
@@ -475,17 +489,17 @@ private val MutedInk = Color(0xff9ca7b7)
                         } else feedback = tr["invalid_region"]
                     }, enabled = !busy) { Text(tr["add_region"]) }
                 }
-                item { TextButton({ activeRegion = null; selectAndAnalyze(selected!!) }) { Text(tr["entire_capture"]) } }
+                item { OutlinedButton({ activeRegion = null; selectAndAnalyze(selected!!) }, shape = RoundedCornerShape(6.dp), border = BorderStroke(1.dp, CardBorder), colors = ButtonDefaults.outlinedButtonColors(containerColor = Color(0xff191c21))) { Text(tr["entire_capture"]) } }
                 items((0 until regions.length()).map { regions.getJSONObject(it) }) { region ->
-                    Row {
-                        TextButton({ activeRegion = region; val sel = JSONObject().put("id", selected).put("options", options()); run("analyze", sel) { result = it; resultSelection = sel } }) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton({ activeRegion = region; val sel = JSONObject().put("id", selected).put("options", options()); run("analyze", sel) { result = it; resultSelection = sel } }, shape = RoundedCornerShape(6.dp), border = BorderStroke(1.dp, if (activeRegion == region) AccentBlue else CardBorder), colors = ButtonDefaults.outlinedButtonColors(containerColor = Color(0xff191c21))) {
                             Text((if (activeRegion == region) "✓ " else "") + region.optString("name") + " · ${region.optDouble("start_ms")}–${region.optDouble("end_ms")} ms")
                         }
-                        TextButton({
+                        OutlinedButton({
                             val next = JSONArray()
                             for (i in 0 until regions.length()) if (regions.getJSONObject(i) != region) next.put(regions.getJSONObject(i))
                             run("save_regions", JSONObject().put("id", selected).put("regions", next)) { regions = next; activeRegion = null }
-                        }) { Text("×") }
+                        }, shape = RoundedCornerShape(6.dp), border = BorderStroke(1.dp, CardBorder), colors = ButtonDefaults.outlinedButtonColors(containerColor = Color(0xff191c21))) { Text("×") }
                     }
                 }
             }

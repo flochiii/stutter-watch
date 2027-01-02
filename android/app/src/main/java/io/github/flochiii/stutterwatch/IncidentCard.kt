@@ -7,6 +7,7 @@ import android.graphics.Typeface
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -15,9 +16,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -416,13 +416,22 @@ internal fun IncidentCardPreviewDialog(
                     .padding(top = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
             ) {
-                TextButton(onClick = onDismiss) {
+                OutlinedButton(
+                    onClick = onDismiss,
+                    shape = RoundedCornerShape(6.dp),
+                    border = BorderStroke(1.dp, Color(0xff3d4652)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = Color(0xff191c21),
+                        contentColor = CardInk,
+                    ),
+                ) {
                     Text(tr["close"], color = CardInk, fontSize = 12.sp)
                 }
-                FilledTonalButton(
+                OutlinedButton(
                     onClick = onSaveAgain,
-                    shape = RoundedCornerShape(3.dp),
-                    colors = ButtonDefaults.filledTonalButtonColors(
+                    shape = RoundedCornerShape(6.dp),
+                    border = BorderStroke(1.dp, Color(0xff3d4652)),
+                    colors = ButtonDefaults.outlinedButtonColors(
                         containerColor = CardPanel,
                         contentColor = CardInk,
                     ),

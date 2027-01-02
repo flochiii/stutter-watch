@@ -264,7 +264,15 @@ class MainActivity : ComponentActivity() {
                 Surface(color=Panel,shape=RoundedCornerShape(4.dp),border=BorderStroke(1.dp,Blue),modifier=Modifier.fillMaxWidth().padding(bottom=8.dp)) {
                     Row(Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                         Text(tr["updates_available"].replace("{version}",info.version),fontSize=12.sp,color=Ink,modifier=Modifier.weight(1f))
-                        TextButton({ installUpdate() },enabled=!updateBusy,contentPadding=PaddingValues(horizontal=8.dp,vertical=2.dp)) { Text(tr["updates_install"],fontSize=12.sp,color=Blue) }
+                        OutlinedButton(
+                            onClick = { installUpdate() },
+                            enabled = !updateBusy,
+                            shape = RoundedCornerShape(6.dp),
+                            border = BorderStroke(1.dp, Blue),
+                            colors = ButtonDefaults.outlinedButtonColors(containerColor = Background, contentColor = Blue),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                            modifier = Modifier.height(30.dp)
+                        ) { Text(tr["updates_install"], fontSize = 12.sp, color = Blue) }
                         TextButton({ save(prefs.copy(dismissedVersion=info.version)) },enabled=!updateBusy,contentPadding=PaddingValues(horizontal=4.dp,vertical=2.dp)) { Text("×",fontSize=14.sp,color=Ink.copy(alpha=.7f)) }
                     }
                 }
@@ -409,7 +417,12 @@ class MainActivity : ComponentActivity() {
                                 }
                                 Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                                     OutlinedButton({ exportTraceId=id;saveTrace.launch(id.removeSuffix(".meta.json")+if(trace.optString("file").endsWith(".gz")) ".gz" else "") },enabled=exportTraceId==null) { Text(tr["trace_export"]) }
-                                    TextButton({ deleteTraceId=id }) { Text(tr["delete_capture"],color=Red) }
+                                    OutlinedButton(
+                                        onClick = { deleteTraceId = id },
+                                        shape = RoundedCornerShape(6.dp),
+                                        border = BorderStroke(1.dp, Red.copy(alpha = 0.6f)),
+                                        colors = ButtonDefaults.outlinedButtonColors(containerColor = Background, contentColor = Red)
+                                    ) { Text(tr["delete_capture"], color = Red) }
                                 }
                             }
                             HorizontalDivider(color=Line)
@@ -667,7 +680,14 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-            if(state.detail.isNotBlank()) TextButton(onClick={information="technical"}) { Text(tr["details"],fontSize=12.sp) }
+            if(state.detail.isNotBlank()) OutlinedButton(
+                onClick = { information = "technical" },
+                shape = RoundedCornerShape(6.dp),
+                border = BorderStroke(1.dp, Line),
+                colors = ButtonDefaults.outlinedButtonColors(containerColor = Background, contentColor = Ink),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                modifier = Modifier.height(30.dp)
+            ) { Text(tr["details"], fontSize = 12.sp) }
             val usage=state.snapshot.optJSONObject("writer")?.optJSONObject("usage")
             Text("${tr["ordinary"]}: ${format(((usage?.optDouble("ordinary_bytes") ?: 0.0)+state.traceOrdinaryBytes)/1_000_000)} / ${prefs.budgetMb} MB · ${tr["protected"]}: ${format(((usage?.optDouble("protected_bytes") ?: 0.0)+state.traceProtectedBytes)/1_000_000)} MB",fontSize=11.sp,maxLines=1,modifier=Modifier.padding(vertical=8.dp),color=Ink.copy(alpha=.7f))
         }

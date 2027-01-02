@@ -136,21 +136,23 @@ object AppUpdater {
     private fun ensureOwnedDirectory(directory: File) {
         val parentFile = directory.parentFile ?: error("Update cache has no parent")
         require(parentFile.isDirectory) { "Update cache parent is not a directory" }
-        // Android may expose app cacheDir through a system symlink (e.g. /data/user/0 -> /data/data),
-        // so validate that the updates directory itself stays under the canonical parent.
-        val parent = parentFile.canonicalFile
+        val owner = File(directory, "OWNER")
         if (!directory.exists()) {
             require(directory.mkdir()) { "Could not create update cache" }
-            val owner = File(directory, "OWNER")
             owner.outputStream().use { it.write("stutter-watch-owned-android-updates-v1\n".toByteArray()) }
         }
         require(directory.isDirectory && !Files.isSymbolicLink(directory.toPath())) {
             "Update cache is not a regular private directory"
         }
-        require(directory.canonicalFile == File(parent, directory.name)) {
+        // Use kernel inode equality so Android/OEM path aliases (e.g. /data/user/0 -> /data/data)
+        // never trigger false failures from differing canonicalFile strings.
+        val dirParent = directory.toPath().parent
+        require(dirParent != null && Files.isSameFile(dirParent, parentFile.toPath())) {
             "Update cache resolved outside app cache directory"
         }
-        val owner = File(directory, "OWNER")
+        if (!owner.exists() && (directory.listFiles()?.isEmpty() == true)) {
+            owner.outputStream().use { it.write("stutter-watch-owned-android-updates-v1\n".toByteArray()) }
+        }
         require(owner.isFile && !Files.isSymbolicLink(owner.toPath())
             && owner.readText() == "stutter-watch-owned-android-updates-v1\n") {
             "Unrecognized update cache; preserving files"
