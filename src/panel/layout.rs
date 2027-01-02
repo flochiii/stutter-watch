@@ -1518,7 +1518,7 @@ pub(super) unsafe fn layout(hwnd: HWND, s: &mut State) {
             .ui_scale_pct
             .clamp(75, 150) as f64
             / 100.0;
-        let k = (crate::design::ui_scale(s.dpi, r.right, r.bottom) * user_scale).clamp(0.55, 2.25);
+        let k = (crate::design::ui_scale(s.dpi, r.right, r.bottom) * user_scale).clamp(0.75, 1.85);
         if (k - s.ui_k).abs() > 0.03 {
             s.ui_k = k;
             update_fonts(s);

@@ -623,6 +623,12 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                                 if let Some(ed) = control_by_id(s, 683) {
                                     s.syncing_hud = true;
                                     set_text(ed, &opacity.to_string());
+                                    let _ = RedrawWindow(
+                                        Some(ed),
+                                        None,
+                                        None,
+                                        RDW_INVALIDATE | RDW_UPDATENOW,
+                                    );
                                     s.syncing_hud = false;
                                 }
                             }
@@ -630,6 +636,12 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                                 if let Some(ed) = control_by_id(s, 648) {
                                     s.syncing_hud = true;
                                     set_text(ed, &gw.to_string());
+                                    let _ = RedrawWindow(
+                                        Some(ed),
+                                        None,
+                                        None,
+                                        RDW_INVALIDATE | RDW_UPDATENOW,
+                                    );
                                     s.syncing_hud = false;
                                 }
                             }
@@ -645,6 +657,12 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                                 if let Some(ed) = control_by_id(s, 682) {
                                     s.syncing_hud = true;
                                     set_text(ed, &ui_scale.to_string());
+                                    let _ = RedrawWindow(
+                                        Some(ed),
+                                        None,
+                                        None,
+                                        RDW_INVALIDATE | RDW_UPDATENOW,
+                                    );
                                     s.syncing_hud = false;
                                 }
                             }
