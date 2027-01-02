@@ -477,10 +477,12 @@ class MainActivity : ComponentActivity() {
                             ) {
                                 Section(tr["language"])
                                 LanguagePicker(prefs, tr) { save(prefs.copy(language = it)) }
-                                Text("${tr["ui_scale"]}: ${prefs.uiScalePct}%", fontSize = 13.sp, color = Ink)
+                                var uiScaleDraft by remember(prefs.uiScalePct) { mutableFloatStateOf(prefs.uiScalePct.toFloat()) }
+                                Text("${tr["ui_scale"]}: ${uiScaleDraft.toInt()}%", fontSize = 13.sp, color = Ink)
                                 Slider(
-                                    value = prefs.uiScalePct.toFloat(),
-                                    onValueChange = { save(prefs.copy(uiScalePct = it.toInt().coerceIn(75, 150))) },
+                                    value = uiScaleDraft,
+                                    onValueChange = { uiScaleDraft = it.coerceIn(75f, 150f) },
+                                    onValueChangeFinished = { save(prefs.copy(uiScalePct = uiScaleDraft.toInt().coerceIn(75, 150))) },
                                     valueRange = 75f..150f,
                                     colors = SliderDefaults.colors(
                                         thumbColor = Blue,
@@ -568,10 +570,12 @@ class MainActivity : ComponentActivity() {
                                 if (overlayExpanded) {
                                     Text(tr["overlay_drag_hint"], fontSize = 12.sp, color = Ink.copy(alpha = .7f))
                                     Control(tr["overlay_reset_pos"]) { save(prefs.copy(overlayX = 24, overlayY = 140)) }
-                                    Text("${tr["overlay_opacity"]}: ${prefs.overlayOpacity}%", fontSize = 13.sp, color = Ink)
+                                    var opacityDraft by remember(prefs.overlayOpacity) { mutableFloatStateOf(prefs.overlayOpacity.toFloat()) }
+                                    Text("${tr["overlay_opacity"]}: ${opacityDraft.toInt()}%", fontSize = 13.sp, color = Ink)
                                     Slider(
-                                        value = prefs.overlayOpacity.toFloat(),
-                                        onValueChange = { save(prefs.copy(overlayOpacity = it.toInt().coerceIn(0, 100))) },
+                                        value = opacityDraft,
+                                        onValueChange = { opacityDraft = it.coerceIn(0f, 100f) },
+                                        onValueChangeFinished = { save(prefs.copy(overlayOpacity = opacityDraft.toInt().coerceIn(0, 100))) },
                                         valueRange = 0f..100f,
                                         colors = SliderDefaults.colors(
                                             thumbColor = Blue,
@@ -581,10 +585,12 @@ class MainActivity : ComponentActivity() {
                                             inactiveTickColor = Color.Transparent
                                         )
                                     )
-                                    Text("${tr["hud_graph_width"]}: ${prefs.overlayGraphWidthDp} dp", fontSize = 13.sp, color = Ink)
+                                    var widthDraft by remember(prefs.overlayGraphWidthDp) { mutableFloatStateOf(prefs.overlayGraphWidthDp.toFloat()) }
+                                    Text("${tr["hud_graph_width"]}: ${widthDraft.toInt()} dp", fontSize = 13.sp, color = Ink)
                                     Slider(
-                                        value = prefs.overlayGraphWidthDp.toFloat(),
-                                        onValueChange = { save(prefs.copy(overlayGraphWidthDp = it.toInt().coerceIn(120, 360))) },
+                                        value = widthDraft,
+                                        onValueChange = { widthDraft = it.coerceIn(120f, 360f) },
+                                        onValueChangeFinished = { save(prefs.copy(overlayGraphWidthDp = widthDraft.toInt().coerceIn(120, 360))) },
                                         valueRange = 120f..360f,
                                         colors = SliderDefaults.colors(
                                             thumbColor = Blue,
@@ -594,10 +600,12 @@ class MainActivity : ComponentActivity() {
                                             inactiveTickColor = Color.Transparent
                                         )
                                     )
-                                    Text("${tr["hud_scale"]}: ${prefs.overlayScalePct}%", fontSize = 13.sp, color = Ink)
+                                    var scaleDraft by remember(prefs.overlayScalePct) { mutableFloatStateOf(prefs.overlayScalePct.toFloat()) }
+                                    Text("${tr["hud_scale"]}: ${scaleDraft.toInt()}%", fontSize = 13.sp, color = Ink)
                                     Slider(
-                                        value = prefs.overlayScalePct.toFloat(),
-                                        onValueChange = { save(prefs.copy(overlayScalePct = it.toInt().coerceIn(75, 160))) },
+                                        value = scaleDraft,
+                                        onValueChange = { scaleDraft = it.coerceIn(75f, 160f) },
+                                        onValueChangeFinished = { save(prefs.copy(overlayScalePct = scaleDraft.toInt().coerceIn(75, 160))) },
                                         valueRange = 75f..160f,
                                         colors = SliderDefaults.colors(
                                             thumbColor = Blue,
